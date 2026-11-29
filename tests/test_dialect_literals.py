@@ -14,7 +14,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LITERAL = re.compile(r"plateau|\bi-?ur\b|\buro\b|\budx\b|geospatial\.jp", re.IGNORECASE)
-PRODUCT = ("ci", "dialects", "scripts", "tools")
+PRODUCT = ("ci", "dialects", "kit", "scripts", "tools")
 PACK = "dialects/plateau/"
 BASELINE = Path(__file__).with_name("dialect_literals.json")
 

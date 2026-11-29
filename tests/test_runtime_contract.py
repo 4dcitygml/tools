@@ -59,7 +59,7 @@ class TestDocumentedChannels(unittest.TestCase):
             self.assertTrue(callable(getattr(hub, name, None)), name)
 
     def test_shared_modules_and_launchers_exist(self):
-        for rel in ("tools/git_sync.py", "tools/shortcuts.py", "scripts/pr_classification.py", "scripts/pr_markers.py", "scripts/building_identity.py",
+        for rel in ("tools/git_sync.py", "tools/shortcuts.py", "scripts/pr_markers.py", "scripts/building_identity.py",
                     "install/citygml.sh", "install/citygml.ps1", "install/release/citygml.sh", "install/release/citygml.ps1"):
             self.assertTrue((REPO_ROOT / rel).is_file(), rel)
             self.assertIn(Path(rel).name, DOC, rel)
@@ -78,7 +78,8 @@ class TestDocumentedChannels(unittest.TestCase):
         from tests.test_bundle import build_bundle
         for flavor in ("macos", "windows"):
             names = {arc for _, arc, _ in build_bundle.manifest(REPO_ROOT, flavor)}
-            for name in ("runtime.py", "accounts.py", "git_sync.py", "shortcuts.py", "pr_classification.py", "pr_markers.py", "building_identity.py"):
+            for name in ("runtime.py", "accounts.py", "git_sync.py", "shortcuts.py", "scripts/pr_markers.py",
+                         "scripts/building_identity.py"):
                 self.assertIn(f"{build_bundle.LIB}/{name}", names, name)
 
 
@@ -153,36 +154,11 @@ class TestGitHubApiKeepsLists(unittest.TestCase):
         self.assertEqual(self._api(b'not json')[1], {})
         self.assertEqual(self._api(b'')[1], {})
 
-    def test_review_queue_reads_open_pulls_through_the_real_helper(self):
-        # The hub's review queue over the real github_api, with GitHub's answers faked one
-        # level down (runtime.request): a list of open PRs; empty lists / objects elsewhere.
-        import json
-        from unittest.mock import patch
-        import runtime
-        from tests.support import TempHome, TOKYO, load_app, make_clone, bind_account, fresh_hub
-        hub = load_app("hub_lists_app", "tools/hub/app.py")
-        pr = {"number": 2, "title": "x", "state": "open", "draft": False, "user": {"login": "p"}, "labels": [],
-              "head": {"sha": "a" * 40, "ref": "edit/b", "repo": {"full_name": "p/sample-tokyo-station"}},
-              "base": {"sha": "b" * 40, "ref": "main"}, "updated_at": "2026-09-08T00:00:00Z", "created_at": "2026-09-08T00:00:00Z",
-              "html_url": "https://github.com/4dcitygml/sample-tokyo-station/pull/2", "body": ""}
-        def fake_request(url, method="GET", headers=None, body=None, timeout=30):
-            if "/pulls?state=open" in url:
-                return 200, json.dumps([pr] if url.endswith("page=1") else []).encode(), "application/json"
-            if "/check-runs" in url:
-                return 200, b'{"check_runs": []}', "application/json"
-            if url.endswith("/pulls/2"):
-                return 200, json.dumps(pr).encode(), "application/json"
-            if url.endswith("/user"):
-                return 200, b'{"login": "reviewer", "id": 1}', "application/json"
-            if any(f"/{part}?" in url for part in ("files", "comments", "reviews", "commits")):
-                return 200, b"[]", "application/json"            # list endpoints answer with lists
-            return 200, b"{}", "application/json"                # everything else is an object
-        with TempHome() as home:
-            root = make_clone(home / "clone", TOKYO)
-            session = fresh_hub(hub)
-            bind_account(TOKYO, "reviewer", "t", 1)
-            with patch.object(runtime, "request", fake_request):
-                session.start(root, TOKYO, sync=False)
-                queue = session.hub.review_queue()
-        self.assertTrue(queue.get("ok"), queue)
-        self.assertEqual([it["number"] for it in queue.get("items", [])], [2])
+
+class TestGitIsReadAsUtf8(unittest.TestCase):
+    def test_gits_output_is_read_as_utf8_whatever_the_computer_uses(self):
+        # a file name with non-ASCII letters read in the computer's own encoding (cp932, cp1252) would be another name
+        with patch.object(runtime.subprocess, "run") as run:
+            runtime.git(None, "status")
+        self.assertEqual(run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertTrue(run.call_args.kwargs.get("text"))

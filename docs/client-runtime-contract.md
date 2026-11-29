@@ -20,7 +20,7 @@ migration in the launcher.
 ## 1. One process per clone
 
 - A tool process is bound to exactly one city clone for its whole life. It
-  reads the city (theme, logo, language, data, sync target, fork target) from
+  reads the city (theme, logo, language, data, sync target, where proposals go) from
   that clone's `4dcitygml.json`, never from the environment after start-up.
 - Several cities are several processes of the same installed code, on
   different ports. A process never serves two clones.
@@ -86,7 +86,7 @@ Shared settings file (`~/.citygml_attr_editor.json`):
 - `cities[<owner/repo>].repo` is the clone of that city; `repo` is the last
   used clone (kept for tools that know only one clone); `lang` is the UI language.
 - `cities[<owner/repo>].login` is the GitHub account that city uses (hub-v1.3):
-  its token comes from `~/.citygml/auth/<login>.json`, its fork is `<login>/<repo>`,
+  its token comes from `~/.citygml/auth/<login>.json` (no fork: proposals go to the city itself),
   and its noreply address is written into the clone's **local** git config. A
   client never reads the computer's global git identity, credential helpers or
   the GitHub CLI on its own; `login` is set only by an explicit choice on the
@@ -124,12 +124,16 @@ Shared settings file (`~/.citygml_attr_editor.json`):
   each with the SHA-256 digest GitHub publishes for it. The zip contains one
   top-level folder `citygml-hub/program/` with the hub, the editors, the
   language and theme packs, the shared modules (`runtime.py`, `accounts.py`,
-  `git_sync.py`, `shortcuts.py`, `pr_classification.py`, `pr_markers.py`, `building_identity.py`; `common.js`, what
-  every screen shares, put into each by `runtime.page`) and the launchers
-  (`citygml.sh`, `citygml.ps1`). `runtime.py` is the one place that knows the
-  files, folders, executables, settings file, city resolution and GitHub access
-  described here; the hub and the editors import it and the other shared modules
-  by name (the program's own folder is put on `sys.path`). What the zip contains is
+  `git_sync.py`, `shortcuts.py`; `common.js`, what every screen shares, put into
+  each by `runtime.page`), the modules shared with CI in `program/scripts/`
+  (`pr_classification.py`, `pr_markers.py`, `building_identity.py`, the declaration
+  reader and the rest of what CI and the program share), the kit's packages in
+  `program/kit/` and the launchers (`citygml.sh`, `citygml.ps1`). `runtime.py` is
+  the one place that knows the files, folders, executables, settings file and city
+  resolution described here, and it asks the kit's GitHub client
+  (`kit/shared/gh_client.py`, `https_context`) how a connection to GitHub is
+  verified; the hub and the editors import it and the other shared modules by name
+  (the program's own folder, `scripts/` and `kit/` are put on `sys.path`). What the zip contains is
   listed in one place, `scripts/build_bundle.py`, and checked by
   `scripts/verify_bundle.py`; the release workflow and the tests run those two.
 - Installation = unpack into `citygml-hub/<tag>/` after the digest matched;

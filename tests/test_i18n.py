@@ -133,15 +133,16 @@ class TestConvertedScreens(unittest.TestCase):
     # app → converted screens (paths relative to tools/)
     SCREENS = {
         "attr_editor": ["attr_editor/viewer.html", "attr_editor/index.html", "attr_editor/editor.js"],
-        "hub": ["hub/index.html", "hub/review.html", "hub/setup.html", "hub/settings.html"],
+        "hub": ["hub/index.html", "hub/city-screen.html", "hub/setup.html", "hub/settings.html"],
         "tex_editor": ["tex_editor/index.html"],
         "common": ["common.js"],   # what every screen shares; its catalog lies under each app's
     }
     # app → Python sources containing server-generated messages (tr()/translate())
     PY_SOURCES = {
         "attr_editor": ["attr_editor/app.py"],
-        "hub": ["hub/app.py", "hub/review.py", "hub/session.py"],
+        "hub": ["hub/app.py", "hub/city_screen.py", "hub/session.py"],
         "tex_editor": ["tex_editor/app.py"],
+        "common": ["runtime.py"],   # the server every tool is: the refusal of a foreign request
     }
 
     # Key families built at runtime (f"label.{tag}", 'lang.' + repoLang): the

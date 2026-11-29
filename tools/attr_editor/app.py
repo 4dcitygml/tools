@@ -5,16 +5,15 @@
 
 Runs a lightweight HTTP server on top of a local clone of a city repository, and
 lets the browser UI (index.html / viewer.html) browse/edit building attributes
-and create PRs.
+and send proposals.
 
 - GML parsing happens server-side; the browser only gets lightweight JSON (memory cache).
 - Edits never re-serialize the XML: only leaf values in the original byte stream
   are replaced via string substitution (UTF-8 BOM, CRLF, indentation and element
   order preserved byte-for-byte; consistent with the W6 minimal-diff gate).
-- Change proposals are created automatically via the GitHub API after
-  branch → commit (Building: trailer) → push, reusing the OAuth connection saved
-  by the hub. Standalone use without the hub ends at a compare URL on GitHub's own
-  screen (never the computer's GitHub CLI).
+- A change proposal is a commit (Building: trailer) on a branch of the clone; the kit
+  (kit/, interface A) sends it to the city as an issue that carries it as a git bundle,
+  with the account the hub connected for the city (never the computer's GitHub CLI).
 
 Usage:
     python app.py --repo ~/<city clone> [--port <port>] [--no-browser]   # runtime.EDITOR_PORTS
@@ -29,12 +28,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
-import urllib.error
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 from xml.etree import ElementTree as ET
@@ -47,16 +48,23 @@ if _SHARED is None:
     sys.exit("runtime.py is missing next to the editor: install the tools again with the one-line command")
 sys.path.insert(0, str(_SHARED))
 import runtime  # noqa: E402
+try:   # the one parser of a file that can be a stranger's (as scripts/citygml_xml.py imports it)
+    from scripts import safe_xml  # noqa: E402
+except ImportError:
+    import safe_xml  # noqa: E402
 import building_identity  # noqa: E402
 import dialects  # noqa: E402
 import citygml_dialect  # noqa: E402
 import codelists as codelist_files  # noqa: E402
 import citygml_faces  # noqa: E402
-import pr_classification  # noqa: E402
 import pr_markers  # noqa: E402
 import pr_reason  # noqa: E402
+import judge_change  # noqa: E402  (how the city's checks judge a change, #106)
 import accounts  # noqa: E402
 import git_sync  # noqa: E402
+from interfaces import handover_app, handover_issue, handover_pull_request  # noqa: E402  (the kit, put on sys.path by runtime)
+from proposer import propose  # noqa: E402
+from shared.gh_client import GitHub  # noqa: E402
 
 
 tr = runtime.translator("attr_editor")          # server-generated text in the display language
@@ -162,6 +170,8 @@ _CREATION_RE = re.compile(rb"<(?:\w+:)?creationDate>[^<]*</(?:\w+:)?creationDate
 READONLY_TAGS = {"creationDate"}   # and the leaf of the city's stable ID (building_identity.identity_leaf)
 # Geometry tags (safety net rejected by the edit API; not shown in the UI)
 GEOMETRY_TAGS = {"posList", "pos", "lowerCorner", "upperCorner"}
+# The branch a proposal is committed on, named by the editor that makes it: wording only, nothing judges by it
+BRANCH_PREFIX = {"attribute": "edit/", "texture": "tex/"}
 
 
 def _change_key(change: dict) -> str:
@@ -289,12 +299,37 @@ def pr_summary(
     return "\n\n".join(summary_parts)
 
 
+def reason_text(
+    leaf_changes: list[dict],
+    selected_sources: dict[str, dict[str, str]],
+    src_changes: list[dict],
+    notes: str,
+    lang: str = "en",
+) -> str:
+    """The proposal's reason, as the server writes it (R1, BC15): a sentence for each source the proposer chose
+    ("Checked <source> and corrected <item> from <old> to <new>"), or, when only sources are recorded and no
+    value changes, a sentence for each of them; then the proposer's own notes, which are optional. In a city
+    that records no source per attribute there are no sentences, and the notes are the reason (they are asked).
+    The send dialog's preview and the proposal are made by this one function, so they cannot differ."""
+    sourced = [c for c in leaf_changes if _change_key(c) in selected_sources]
+    if sourced:
+        sentences = pr_summary(sourced, selected_sources, lang)
+    elif not leaf_changes:
+        blank = tr_lang(lang, "pr.blank", "(blank)")
+        sentences = "\n\n".join(
+            tr_lang(lang, "pr.source_recorded", 'Recorded the source "{new}" for "{label}" (before: "{old}").',
+                    label=_md_text(c["label"]), old=_md_text(c["old"]) or blank, new=_md_text(c["new"]) or blank)
+            for c in src_changes)
+    else:
+        sentences = ""
+    return "\n\n".join(part for part in (sentences, _md_text(notes)) if part)
+
+
 def build_pr_body(
     building_id: str,
     gid: str,
     leaf_changes: list[dict],
     selected_sources: dict[str, dict[str, str]],
-    reason: str = "",
     r28_codes: list[str] | None = None,
     lang: str = "en",
 ) -> str:
@@ -302,8 +337,8 @@ def build_pr_body(
 
     Repo-facing text: all prose and known attribute labels resolve in `lang`
     (the repository's working language), independent of the editor's UI
-    language. The `<!--sec:reason-->` anchor is appended outside the translated
-    heading so CI reason extraction stays language-independent."""
+    language. The reason is not in it: it is a field of the proposal, which the kit
+    writes into the text as the section the city's checks read (handover_issue.laid_out)."""
 
     def lbl(change: dict) -> str:
         return _pr_change_label(lang, change)
@@ -313,13 +348,13 @@ def build_pr_body(
     def cell(text: str) -> str:
         return text.replace("|", "\\|") or blank
 
+    sourced = bool(selected_sources)       # a city that records no source per attribute has no column for it
     rows = "\n".join(
         "| " + cell(lbl(c)) + " | " + _md_cell(c["old"], blank) + " | "
         + _md_cell(c["new"], blank) + " | "
-        + tr_lang(lang, "pr.source_cell", "{label} ({code})",
-                  label=_md_cell(selected_sources[_change_key(c)]["label"], blank),
-                  code=_md_cell(selected_sources[_change_key(c)]["code"], blank))
-        + " |"
+        + (tr_lang(lang, "pr.source_cell", "{label} ({code})",
+                   label=_md_cell(selected_sources[_change_key(c)]["label"], blank),
+                   code=_md_cell(selected_sources[_change_key(c)]["code"], blank)) + " |" if sourced else "")
         for c in leaf_changes
     )
     source_note = ""
@@ -329,30 +364,18 @@ def build_pr_body(
             lang, "pr.source_added",
             "Because the selected source was not in this building's source"
             " list, source code(s) {codes} were also added.", codes=codes) + "\n"
-    # The proposer's own words are the reason section (Exchange Contract A1; maintainer decision 1,
-    # 2026-10-01): the generated summary above carried the anchor, so A1 could never fail. Empty, it
-    # keeps CI's placeholder literal (as the texture editor does), which fails the reason check.
-    supplement = _md_text(reason) or "(please fill in)"
     return (
-        f"## {tr_lang(lang, 'pr.heading_summary', 'Summary of changes')}\n\n"
-        + pr_summary(leaf_changes, selected_sources, lang)
-        + source_note
-        + f"\n\n## {tr_lang(lang, 'pr.heading_reason', 'Reason and supporting evidence')} {pr_markers.SECTION_REASON}\n\n"
-        + supplement
-        + f"\n\n## {tr_lang(lang, 'pr.heading_target', 'Target building')}\n\n"
+        f"## {tr_lang(lang, 'pr.heading_target', 'Target building')}\n\n"
         + f"- {tr_lang(lang, 'pr.label_building_id', 'Building ID')}: {_md_text(building_id)}\n"
         + f"- {tr_lang(lang, 'pr.label_internal_id', 'Internal data ID')}: `{_md_text(gid)}`\n\n"
         + f"## {tr_lang(lang, 'pr.heading_details', 'Details')}\n\n"
-        + tr_lang(lang, "pr.details_columns", "| Item | Before | After | Confirmed source |")
-        + "\n|---|---|---|---|\n"
+        + (tr_lang(lang, "pr.details_columns", "| Item | Before | After | Confirmed source |") + "\n|---|---|---|---|\n"
+           if sourced else tr_lang(lang, "pr.details_columns3", "| Item | Before | After |") + "\n|---|---|---|\n")
         + rows
-        + "\n\n<sub>"
-        + tr_lang(lang, "pr.cc0_footer",
-                  "The data changes in this PR are provided under the"
-                  " [Data Contribution Policy]({url}) (CC0 1.0).",
-                  url="../blob/main/docs/data-contribution-policy.md")
-        + "</sub>\n"
+        + "\n"
+        + source_note
     )
+
 
 def _english_labels(prefix: str) -> dict:
     """Display names in English: the catalog's label.* entries, their one owner (V10: the code
@@ -449,16 +472,42 @@ def _line_indent(data: bytes, pos: int) -> bytes:
 class Edit:
     """An edit written into the working tree, ready to send (send_proposal)."""
 
-    def __init__(self, describe, added: "list[str] | None" = None, extra: "dict | None" = None):
-        self.describe = describe        # building ID -> (commit message, PR title, PR body)
+    def __init__(self, describe, added: "list[str] | None" = None, extra: "dict | None" = None, removed: "list[str] | None" = None,
+                 can_shrink: bool = True):
+        self.describe = describe        # (building ID, version of the rights text) -> (commit message, proposal's title, proposal's text, proposal's reason)
         self.added = list(added or [])  # new files the commit adds (repository paths)
+        self.removed = list(removed or [])   # files the commit removes (repository paths): written as deleted in the working tree
         self.extra = dict(extra or {})  # facts the screen shows after sending
+        self.can_shrink = can_shrink    # False: an image the edit adds cannot be made smaller (a replacement keeps the size of the image it replaces)
+
+
+class NoCopy(LookupError):
+    """The copy a page was asked to open on cannot be opened (not kept on this computer, made by the other editor, no longer readable)."""
+
+
+class SendError(RuntimeError):
+    """A send that did not end as received, after its commit and its copy exist: `commit` names the copy
+    (the page keeps the work and names this copy when it sends again)."""
+
+    def __init__(self, message: str, commit: str):
+        super().__init__(message)
+        self.commit = commit
 
 
 _sending = threading.local()   # the account a sending thread pinned (Repo._one_account)
 
 
+ci_tr = runtime.translator("ci")   # the checks' own catalog: their names
+
+
+def row_label(row: dict) -> str:
+    """A check's name in the display language."""
+    return ci_tr(row["labelKey"], row["label"])
+
+
 class Repo:
+    COPY_KIND = "attribute"   # the kind of copy this editor opens (send_proposal's `kind`)
+
     def __init__(self, root: Path, data: str | None = None):
         self.root = root.resolve()
         # The data folders the city declares (data_dirs); inside one, its dialect pack may keep the
@@ -627,7 +676,7 @@ class Repo:
             raise FileNotFoundError(code)
         raw = path.read_bytes()
         spans = building_spans(raw)
-        root = ET.fromstring(raw)
+        root = safe_xml.fromstring(raw)
         ns = ns_for_root(root)
         # Files in projected systems (UTM, state plane, etc.) are converted to WGS84 lat/lon before returning
         tf = citygml_dialect.file_transformer(root, ns, self._crs or "")
@@ -659,7 +708,7 @@ class Repo:
         return {
             "code": code,
             "file": path.name,
-            "relpath": str(path.relative_to(self.root)),
+            "relpath": self._rel(path),
             "bounds": self._tile_bounds(code, path),
             "order": order,
             "buildings": buildings,
@@ -1011,7 +1060,7 @@ class Repo:
             code, gid, changes, source_selections
         )
         try:
-            ET.fromstring(new_raw)
+            safe_xml.fromstring(new_raw)
         except ET.ParseError as exc:
             raise RuntimeError(tr(
                 "editor.err_postedit_xml",
@@ -1022,7 +1071,7 @@ class Repo:
         self._tile_cache.pop(code, None)  # invalidate cache (re-parse next time)
         return {
             "ok": True,
-            "relpath": str(path.relative_to(self.root)),
+            "relpath": self._rel(path),
             "applied": len(changes),
             "r28": list(dict.fromkeys(r28)),
         }
@@ -1062,15 +1111,6 @@ class Repo:
                 "detail": detail,
             })
 
-        # the reason is required: it is the PR's reason section, which CI checks (A1)
-        add(
-            "reason", tr("editor.check_reason_label", "Reason and evidence"),
-            pr_reason.filled(reason),
-            tr("editor.check_reason_pass", "Your reason is what reviewers read as the reason for the change")
-            if pr_reason.filled(reason)
-            else tr("editor.check_reason_fail",
-                    "Write why you changed the value and what you checked (at least 5 characters)"),
-        )
         add(
             "changes", tr("editor.check_changes_label", "Changes"), bool(changes),
             tr("editor.check_changes_pass", "There are {n} changed item(s)", n=len(changes))
@@ -1082,7 +1122,7 @@ class Repo:
             add("building", tr("editor.check_building_label", "Target building"), False,
                 tr("editor.check_building_missing", "The target building data was not found"))
             return {"ok": True, "passed": False, "checks": checks}
-        rel = str(path.relative_to(self.root))
+        rel = self._rel(path)
         source_selections = [dict(s) for s in (body.get("sourceSelections") or [])]
         try:
             tile = self.tile(code)
@@ -1091,13 +1131,21 @@ class Repo:
                 raise KeyError(gid)
             source_table = self._source_table(building)
             validate_source_selections(changes, source_selections, source_table, self._not_sources)
+            if not source_table:   # nothing to write the reason from: it is asked (R1; the reason is the record of this city's edits)
+                add(
+                    "reason", tr("editor.check_reason_label", "Reason and evidence"),
+                    pr_reason.filled(reason),
+                    tr("editor.check_reason_pass", "Your reason is what the city's people read as the reason for the change")
+                    if pr_reason.filled(reason)
+                    else tr("editor.check_reason_fail", "Write why you changed the value and what you checked"),
+                )
             checks.append({
                 "key": "source",
                 "label": tr("editor.th_source", "Source"),
                 "status": "pass" if source_table else "na",
                 "detail": tr(
                     "editor.check_source_pass",
-                    "A document you checked is selected for every changed attribute",
+                    "A document you checked is selected for every changed attribute; the reason is written from them",
                 ) if source_table else tr(
                     "editor.check_source_none",
                     "This city's data records no source per attribute; your reason is the record",
@@ -1126,16 +1174,6 @@ class Repo:
             add("building", tr("editor.check_building_label", "Target building"),
                 False, str(exc))
             return {"ok": True, "passed": False, "checks": checks}
-
-        try:
-            ET.fromstring(new_raw)
-            add("xml", tr("editor.check_xml_label", "CityGML format"), True,
-                tr("editor.check_xml_pass",
-                   "The file still parses correctly as XML after the change"))
-        except ET.ParseError as exc:
-            add("xml", tr("editor.check_xml_label", "CityGML format"), False,
-                tr("editor.check_xml_fail",
-                   "The changed XML cannot be parsed: {exc}", exc=exc))
 
         others = self._other_data_changes(rel)
         add(
@@ -1290,15 +1328,16 @@ class Repo:
     @property
     def login(self) -> "str | None":
         """The account this editor works as for this clone (accounts.login_for_clone), read
-        fresh, except in a sending thread: one account for the push and the PR (D-3c6)."""
+        fresh, except in a sending thread: one account for the fetch, the commit and the send (D-3c6)."""
         pinned = getattr(_sending, "login", None)
         return pinned[0] if pinned else accounts.login_for_clone(self.root)
 
     @contextlib.contextmanager
     def _one_account(self):
         """A send reads the clone's account once, under the send lock: a rebind mid-send cannot
-        split push and PR. The pin belongs to the sending thread alone, so a second request (the
-        server answers each in its own thread) neither overwrites it nor clears it (B04)."""
+        split the commit's author and the account that sends it. The pin belongs to the sending
+        thread alone, so a second request (the server answers each in its own thread) neither
+        overwrites it nor clears it (B04)."""
         _sending.login = (accounts.login_for_clone(self.root),)
         try:
             yield
@@ -1306,12 +1345,11 @@ class Repo:
             _sending.login = None
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        net = bool(args) and args[0] in ("push", "fetch", "pull")
-        r = runtime.git(self.root, *args, net=net, store=accounts.store_for(self.login) if net else None)
+        r = runtime.git(self.root, *args)   # local only: the fetch goes through git_sync, the send through the kit
         if check and r.returncode != 0:
             raise RuntimeError(tr(
                 "editor.err_git_failed", "git {args} failed:\n{stderr}",
-                args=" ".join(args), stderr=r.stderr.strip(),
+                args=" ".join(args[:1]), stderr=self._scrub(r.stderr.strip()),
             ))
         return r
 
@@ -1345,18 +1383,143 @@ class Repo:
             ))
         return base
 
-    def _checkout_pr_branch(self, branch: str, base: "str | None") -> None:
-        """Create the edit branch from the fetched upstream main (fallback: HEAD).
+    def _plumb(self, *args: str, env: "dict | None" = None, text: "str | None" = None) -> str:
+        """One git plumbing command in the clone (stdout, stripped); RuntimeError with the same sentence as _git
+        when it fails. `env`: variables added for this one command (a temporary index). `text` reaches git as UTF-8
+        bytes exactly as given, and git's answer is read as UTF-8: in bytes, so neither depends on the computer's
+        encoding or line ends."""
+        r = subprocess.run([*runtime.git_args(), "-C", str(self.root), *args], input=None if text is None else text.encode("utf-8"),
+                           capture_output=True, env={**os.environ, **(env or {})})
+        if r.returncode != 0:
+            raise RuntimeError(tr("editor.err_git_failed", "git {args} failed:\n{stderr}", args=" ".join(args[:1]),
+                                  stderr=self._scrub(r.stderr.decode("utf-8", "replace").strip())))
+        return r.stdout.decode("utf-8", "replace").strip()
 
-        The working tree keeps the just-applied edit (the target file is known
-        to be identical between HEAD and base). If unrelated local changes make
-        git refuse the switch, cut from HEAD as before (fail-open).
-        """
-        if base:
-            r = self._git("checkout", "-b", branch, base, check=False)
-            if r.returncode == 0:
-                return
-        self._git("checkout", "-b", branch)
+    def _rel(self, path: Path) -> str:
+        """The repository path of `path`, as git names it (forward slashes on every system: `<commit>:<path>` takes no other)."""
+        return path.relative_to(self.root).as_posix()
+
+    def _scrub(self, text: str) -> str:
+        """An error text for the page without the clone's path and the home folder (they carry the OS user name)."""
+        for root in sorted({str(self.root), str(self.root.resolve())}, key=len, reverse=True):
+            text = text.replace(root, "<clone>")
+        return runtime.public_message(RuntimeError(text))
+
+    def _write_commit(self, base: str, branch: str, paths: "list[str]", message: str) -> str:
+        """The proposal's commit, built without touching the person's index, working tree or branch: a temporary index
+        read from `base`, the edit's paths taken from the working tree into it, a tree written from it, a commit on
+        `base` and the new branch pointing at it (`update-ref` refuses a name that exists). Nothing needs rolling back."""
+        tmp = Path(tempfile.mkdtemp(prefix="citygml-index-"))
+        try:
+            env = {"GIT_INDEX_FILE": str(tmp / "index")}
+            self._plumb("read-tree", base, env=env)
+            self._plumb("update-index", "--add", "--remove", "--", *paths, env=env)
+            tree = self._plumb("write-tree", env=env)
+            if tree == self._plumb("rev-parse", base + "^{tree}"):
+                raise ValueError(tr("editor.err_nothing_changed", "The edit changes nothing in the data: there is no change to send."))
+            lines = [ln.rstrip() for ln in message.strip().splitlines()]
+            clean = "\n".join(ln for i, ln in enumerate(lines) if ln or (lines[i - 1] if i else "")) + "\n"   # as `git commit -m` leaves it
+            commit = self._plumb("commit-tree", tree, "-p", base, text=clean)
+            self._plumb("update-ref", f"refs/heads/{branch}", commit, "")
+            return commit
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    # ---- the way back: what a send wrote, and nothing else ----
+    def _scope(self, rel: str) -> "list[str]":
+        """The places a send may write: the declared data folders and the tile's own folder."""
+        return sorted({*(d.relative_to(self.root).as_posix() for d in runtime.data_dirs(self.root)), Path(rel).parent.as_posix()})
+
+    def _untracked(self, scope: "list[str]") -> "set[str]":
+        return {p for p in self._git("ls-files", "--others", "--exclude-standard", "-z", "--", *scope).stdout.split("\0") if p}
+
+    def _journal(self) -> Path:
+        return Path(self._plumb("rev-parse", "--absolute-git-dir")) / "citygml-send.json"
+
+    def _put_back(self, rel: str, before: "set[str]") -> None:
+        """Return the data folders to what they were before the edit was written: tracked files that differ from the index
+        come back from it (the tile and every other tracked file there were clean when the send began), files that were not
+        there before are removed (and a folder the edit made, when empty). Not hidden: a failure here raises."""
+        scope = self._scope(rel)
+        changed = [p for p in self._git("diff", "--name-only", "-z", "--", *scope).stdout.split("\0") if p]
+        if changed:
+            self._git("checkout", "--", *changed)
+        tile_dir = (self.root / rel).parent
+        for name in sorted(self._untracked(scope) - before):
+            path = self.root / name
+            path.unlink(missing_ok=True)
+            if path.parent != tile_dir and path.parent.is_dir() and not any(path.parent.iterdir()):
+                path.parent.rmdir()   # a folder the edit created (new texturing's appearance folder)
+        self._tile_cache.clear()
+        self._journal().unlink(missing_ok=True)   # the way back is done: nothing is left to recover
+
+    def _recover(self) -> None:
+        """A send killed after it wrote the edit (the journal it kept is still there) left the data folders dirty: put them
+        back to what they were when it began, before this send looks at them."""
+        journal = self._journal()
+        if not journal.is_file():
+            return
+        try:
+            kept = json.loads(journal.read_text(encoding="utf-8"))
+            rel, before = str(kept["rel"]), {str(p) for p in kept["untracked"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            journal.unlink(missing_ok=True)   # nothing says what was there: the checks that follow judge the folders as they are
+            return
+        print(f"A send that did not finish left changes in {rel} and its folder; they are put back before this send.")
+        self._put_back(rel, before)
+
+    def _copy(self, commit: str) -> dict:
+        """The copy kept of a send (runtime.update_copy) that this editor can open; NoCopy, one sentence, when there is none."""
+        copy = runtime.read_copies(runtime.github_nwo(runtime.city_of(self.root))).get(commit) if re.fullmatch(r"[0-9a-f]{40}", commit or "") else None
+        if not isinstance(copy, dict):
+            raise NoCopy(tr("editor.err_no_copy", "This computer holds no copy of that proposal: a copy is kept only on the computer that sent it."))
+        if copy.get("kind") != self.COPY_KIND:
+            raise NoCopy(tr("editor.err_copy_other_editor", "That copy was made by the other editor."))
+        return copy
+
+    def copy_json(self, commit: str) -> dict:
+        """What the page needs to open on a copy (batch 2; nothing is written, not to the clone either): the copy's
+        building, the proposer's notes, and each change and source of it that still fits today's data. A value
+        that no longer matches (the data now says something else, or the value is gone) is left out and named in
+        `left`, never put back silently."""
+        copy = self._copy(commit)
+        body = copy.get("input") or {}
+        try:
+            building = self.tile(str(copy["tile"]))["buildings"][str(copy["building"])]
+        except (KeyError, FileNotFoundError) as exc:
+            raise NoCopy(tr("editor.err_copy_building", "The building of that proposal is no longer in the data on this computer.")) from exc
+        today = {f"{lf['tag']}#{lf['index']}": lf for item in building["items"] for lf in item["leaves"]
+                 if lf.get("index") is not None and not lf.get("readonly")}
+        notes = (building.get("src") or {}).get("specific") or {}
+        keep, left, owned = [], [], []
+        for change in body.get("changes") or []:
+            if not isinstance(change, dict):
+                continue
+            if change.get("kind") == "src":
+                owned.append(change)   # a source's note follows the change that chose it; one chosen alone is judged below
+                continue
+            try:
+                now = today[_change_key(change)]["value"]
+            except (KeyError, ValueError):
+                now = None
+            if now is not None and now == str(change.get("old") or ""):
+                keep.append(change)
+            else:
+                left.append({"label": str(change.get("label") or change.get("tag") or ""), "old": str(change.get("old") or ""),
+                             "new": str(change.get("new") or ""), "now": now})
+        kept_keys = {_change_key(c) for c in keep}
+        for change in owned:
+            alone = not change.get("ownerKey")
+            if alone and str(notes.get(str(change.get("qname")) or "") or "") == str(change.get("old") or ""):
+                keep.append(change)
+            elif alone:
+                left.append({"label": str(change.get("label") or ""), "old": str(change.get("old") or ""),
+                             "new": str(change.get("new") or ""), "now": str(notes.get(str(change.get("qname")) or "") or "")})
+            elif change["ownerKey"] in kept_keys and str(notes.get(str(change.get("qname")) or "") or "") == str(change.get("old") or ""):
+                keep.append(change)    # its source is chosen again with the change; where the note changed meanwhile the send writes it anew
+        return {"ok": True, "tile": copy["tile"], "building": copy["building"], "reason": str(body.get("reason") or ""),
+                "changes": keep, "left": left,
+                "sourceSelections": [s for s in body.get("sourceSelections") or [] if isinstance(s, dict) and s.get("key") in kept_keys]}
 
     def git_status(self) -> dict:
         branch = self._git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
@@ -1366,7 +1529,7 @@ class Repo:
         return {"branch": branch, "dirty": dirty}
 
     def submission_info(self) -> dict:
-        """What a send would do, for the confirmation shown before commit / push / PR (hub-v1.2.1).
+        """What a send would do, for the confirmation shown before it (hub-v1.2.1).
 
         Everything here is read from the clone and the account store; nothing is
         guessed from the computer's global Git configuration."""
@@ -1375,85 +1538,80 @@ class Repo:
             "ok": True,
             "account": login,
             "identity": accounts.clone_identity(self.root),
-            "origin": self._origin_nwo(),
-            "originOk": self._origin_ok(login),
             "upstream": runtime.upstream_nwo(self.root),
-            "branchPattern": "edit/<building id>-<date>-<time>",
-            "autoPr": bool(accounts.token_for(login)),
-            "blocked": self._send_blocked(login),
+            "blocked": runtime.not_moved(self.root) or self._send_blocked(login),
+            "policy": self.policy(),   # what the person agrees to by sending: the city's own text, and the version the send records
         }
 
-    def _origin_ok(self, login: "str | None") -> bool:
-        """origin is the account's copy on GitHub (over HTTPS): where a push as this account goes."""
-        origin = self._origin_nwo()            # the seam tests use for the GitHub-facing name
-        return bool(login and origin and self._origin_url().startswith("https://github.com/")
-                    and origin.split("/")[0].lower() == login.lower())
+    def policy(self) -> "dict | None":
+        """The city's data contribution policy as the send reads it (rights_version): its version and its text; None when it names no version."""
+        try:
+            version = self.rights_version()
+            return {"version": version, "text": (self.root / building_identity.POLICY_PATH).read_text(encoding="utf-8")}
+        except (RuntimeError, OSError, ValueError):
+            return None
+
+    def rights_version(self, rev: "str | None" = None) -> str:
+        """The version of the rights text a send records: the date the city's data contribution policy
+        names (`version: <date>`, the one owner), in the policy of `rev` (the commit a proposal is built
+        on) or of the working tree. RuntimeError, one sentence, when the policy names none: an agreement
+        to a text without a version cannot be recorded."""
+        if rev:
+            shown = self._git("show", f"{rev}:{building_identity.POLICY_PATH}", check=False)
+            text = shown.stdout if shown.returncode == 0 else ""
+        else:
+            try:
+                text = (self.root / building_identity.POLICY_PATH).read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                text = ""
+        version = building_identity.policy_version(text)
+        if not version:
+            raise RuntimeError(tr("editor.err_no_policy_version", "This city's data contribution policy ({path}) has no line \"version: <date>\", so your agreement cannot be recorded and no proposal can be sent to this city from here. Tell the city that its policy needs a \"version:\" line.", path=building_identity.POLICY_PATH))
+        return version
 
     def _send_blocked(self, login: "str | None") -> str:
         """Why nothing can be sent yet ("" when a send can go): the one rule the confirmation shows
-        and the send itself checks under its lock (V6, P1). A send therefore never pushes without an
-        account, without the account's author in the clone, or to a copy that is not the account's."""
-        if not (login and all(accounts.clone_identity(self.root).values())):
+        and the send itself checks under its lock (V6, P1). A send therefore never goes without an
+        account or without that account's author in the clone, whose name is the login (a rebind
+        mid-way left the other account's: the intake takes a commit from its sender only). The city
+        it goes to is the clone's own, checked before; where the clone was cloned from plays no part."""
+        identity = accounts.clone_identity(self.root)
+        if not (login and all(identity.values()) and identity["name"].lower() == login.lower()):
             return tr("editor.confirm_blocked", "Nothing can be sent yet. Open the hub, choose the GitHub account for this "
                       "city (Settings → GitHub account), then open this screen again.")
-        if not self._origin_ok(login):
-            return tr("editor.confirm_origin_bad", "Nothing can be sent yet: the upload target of this data folder is not "
-                      "your copy under this account. Open the hub and choose the account again (Settings → Change); "
-                      "the hub sets the upload target.")
+        account = accounts.load_account(login) or {}
+        if identity["email"].lower() != accounts.noreply_email(login, account.get("id")).lower():
+            return tr("editor.confirm_blocked_email", "The e-mail address set for this city's copy of the data is not the GitHub "
+                      "noreply address of the account, so it would be published with your proposal. Open the hub, choose the GitHub "
+                      "account for this city again (Settings → GitHub account), then open this screen again.")
+        try:
+            self.rights_version()
+        except RuntimeError as exc:
+            return str(exc)
         return ""
 
-    def _origin_url(self) -> str:
-        r = self._git("remote", "get-url", "origin", check=False)
-        return r.stdout.strip() if r.returncode == 0 else ""
-
-    def _origin_nwo(self) -> "str | None":
-        return runtime.github_nwo(self._origin_url())
-
-    def _head(self, branch: str) -> "str | None":
-        """The proposal's head as GitHub names it, `<fork owner>:<branch>` (None without a fork)."""
-        origin = self._origin_nwo()
-        return f"{origin.split('/', 1)[0]}:{branch}" if origin else None
-
-    def _compare_url(self, branch: str) -> "str | None":
-        """GitHub screen for proposing changes upstream. Never a fork-internal-only compare."""
-        head = self._head(branch)
-        return (f"https://github.com/{runtime.upstream_nwo(getattr(self, 'root', None))}/compare/main...{head}?expand=1"
-                if head else None)
-
-    def _create_pr_api(self, branch: str, title: str,
-                       body: str) -> "tuple[str | None, str | None]":
-        """Reuse the hub's OAuth connection to create the proposal without a GitHub screen."""
-        token = accounts.token_for(self.login)
-        head = self._head(branch)
-        if not token or not head:
-            return None, None
-        try:
-            code, data = runtime.github_api(
-                f"/repos/{runtime.upstream_nwo(self.root)}/pulls", token, method="POST",
-                payload={"title": title, "head": head, "base": "main", "body": body})
-        except (urllib.error.URLError, OSError) as exc:
-            code, data = 0, {"message": tr("editor.api_conn_error", "Connection error: {reason}",
-                                           reason=getattr(exc, "reason", exc))}
-        if code == 201 and data.get("html_url"):
-            return str(data["html_url"]), None
-        message = runtime.api_error(code, data)
-        if accounts.is_org_restriction(code, data):
-            message = tr("editor.err_org_restricted",
-                         "The organization that hosts this city has not approved this tool yet. "
-                         "Ask an organization owner to grant it access (GitHub → Settings → "
-                         "Applications → this app → Organization access). Your upload is kept; "
-                         "the proposal can be opened later.")
-        return None, tr(
-            "editor.err_pr_auto_failed",
-            "Could not automatically create the change proposal for the maintainer"
-            " ({message}).",
-            message=message,
-        )
+    def _identity_problem(self, commit: str, login: str, user_id) -> "str | None":
+        """Why the commit may not travel in the public bundle, None when it may: author and committer must be the account's
+        noreply address (the gate's rule, kit/issue_stage/issue_publishable.py) and the commit must carry no signature."""
+        head = self._plumb("cat-file", "commit", commit).split("\n\n", 1)[0]
+        expected = accounts.noreply_email(login, user_id).lower()
+        for line in head.splitlines():
+            key, _, rest = line.partition(" ")
+            if key in ("gpgsig", "gpgsig-sha256"):
+                return tr("editor.err_commit_signature", "The proposal's commit would carry a signature, which is not published. "
+                          "Turn off commit signing for this city's copy of the data and send again.")
+            if key in ("author", "committer"):
+                found = re.search(r"<([^>]*)>", rest)
+                if not found or found.group(1).lower() != expected:
+                    return tr("editor.err_commit_email", "The proposal's commit would carry an e-mail address that is not the account's "
+                              "GitHub noreply address. Nothing was sent. Open the hub, choose the GitHub account for this city again, "
+                              "and make sure no e-mail address is set in the environment of this program.")
+        return None
 
     def preview_pr(self, body: dict) -> dict:
-        """Dry-run of the auto-generated PR summary for the send dialog.
+        """Dry-run of the proposal's reason for the send dialog.
 
-        Rendered by the same pr_summary() as the posted PR body (repo
+        Rendered by the same reason_text() as the proposal's reason (repo
         language), so the preview cannot drift from the real text. Lenient by
         design: changes without a selected source are skipped here; create_pr
         still enforces full validation before anything is sent."""
@@ -1488,8 +1646,8 @@ class Repo:
                 "code": source_code,
                 "label": str(source_table.get(source_code) or source_code),
             }
-        summary = (pr_summary(leaf_changes, selected_sources, rlang)
-                   if leaf_changes else "")
+        summary = reason_text(leaf_changes, selected_sources, [c for c in changes if c.get("kind") == "src"],
+                              str(body.get("reason") or ""), rlang)
         # City display name in the UI language, for the "written in <lang>" note
         city = ""
         try:
@@ -1504,24 +1662,55 @@ class Repo:
             pass
         return {"ok": True, "summary": summary, "repoLang": rlang, "city": city}
 
-    def send_proposal(self, kind: str, code: str, gid: str, rel: str, apply) -> dict:
-        """The one way both editors send a proposal (S10; before, each had its own copy and they
-        differed: the attribute editor committed without a pathspec, so it could sweep in another
-        editor's staged files, D18, and its rollback kept nothing of the texture editor's cleanup).
+    def judge(self, base: str, commit: str, title: str, text: str) -> list:
+        """The rows the city's analysis judges from the commit alone, on the commit before it is sent
+        (scripts/judge_change.py, in a worktree of its own beside the clone)."""
+        return judge_change.judge_commit(self.root, commit, base, title, text, git=runtime.git_exe(), as_proposal=True)
 
-        Under the send lock: a base fetched just now, no other change in the data folders, `apply()`
-        validates and writes the edit and returns an Edit; the stable building ID from the written
-        file; a branch named by the A5 prefix of `kind`; a path-limited commit with the Building
-        trailer; push to the account's fork; the PR through the API (or GitHub's compare page).
-        Any failure before the PR returns the clone to where it was."""
+    def kit_send(self, request: dict, token: str, say) -> None:
+        """The kit's send (interface A), the one place an editor reaches GitHub: tests hand in the
+        kit's in-memory GitHub and a wait that does not sleep."""
+        propose.run(request, GitHub(token), say)
+
+    def send_proposal(self, kind: str, code: str, gid: str, rel: str, apply, body: "dict | None" = None) -> dict:
+        """The one way both editors send a proposal (S10). Under the send lock: a base fetched just now, no other
+        change in the data folders, `apply()` validates and writes the edit and returns an Edit; a branch named by
+        `kind`; a path-limited commit with the Building and Rights-Text trailers; the copy of the send (the
+        editor's input, kept beside the settings and never deleted); back on the branch the clone was on. Any
+        failure from `apply()` on returns the clone to where it was (R1). Then, outside the lock, the city's checks
+        judge the commit (a failing row stops the send) and the kit sends it as an issue (two minutes and more).
+        The branch stays whatever comes of the send; one that did not end as received raises a SendError naming
+        the copy, so the page keeps the work. `body` is the page's input, kept in the copy without the images and
+        without `earlier` (the copy this send takes the place of: one of the same tile, building and kind, else
+        the send is a new proposal and that copy's proposal is left alone; a copy of which nothing was sent
+        stands for the copy it named itself)."""
         runtime.require_min_hub(self.root)
-        if not runtime.city_of(self.root):   # V1, D-3c1: a clone that names no city sends nowhere
-            raise RuntimeError(tr("editor.no_city", "This copy of the data does not name its city "
-                                  "(4dcitygml.json repo), so it cannot send a proposal. Open the "
-                                  "city's copy from the dashboard."))
+        city = runtime.github_nwo(runtime.city_of(self.root))
+        if not city:   # V1, D-3c1: a clone that names no city sends nowhere
+            raise RuntimeError(tr("editor.no_city", "This copy of the data does not name its city (4dcitygml.json repo), so it cannot send a proposal. Open the city's copy from the hub."))
+        not_moved = runtime.not_moved(self.root)   # before anything is fetched or written (B1)
+        if not_moved:
+            raise RuntimeError(not_moved)
+        body = dict(body or {})
+        copies = runtime.read_copies(city)
+
+        def same(name) -> "dict | None":
+            """The copy of that name; only one this computer holds for this city, of this very building and editor, can be taken
+            the place of: the page may still name the copy it was opened on after the person went on to another building."""
+            copy = copies.get(name) if re.fullmatch(r"[0-9a-f]{40}", str(name or "")) else None
+            return copy if isinstance(copy, dict) and [copy.get(k) for k in ("kind", "tile", "building")] == [kind, code, gid] else None
+        named = body.pop("earlier", "")
+        past = same(named) or {}
+        earlier = named = named if past else ""   # `named` is kept in this send's copy, `earlier` and `past` are what the kit is told
+        for _ in copies:   # a copy of which nothing was sent stands for the one it followed: back to the send GitHub may hold
+            if past.get("receipt") or not (past.get("stopped") or past.get("not_sent")) or not same(past.get("earlier")):
+                break
+            earlier, past = past["earlier"], same(past["earlier"])
+        body.pop("images", None)
         with git_sync.clone_lock(self.root), self._one_account():   # one lock with the other editor and the hub's sync (D18)
+            self._recover()   # a send that was killed after it wrote the edit: put right before this one looks at the folders
             # The edit branch is cut from the freshly fetched upstream main, so the
-            # PR base cannot be stale (the practice repo rewrites main every day).
+            # proposal's base cannot be stale (the practice repo rewrites main every day).
             pr_base = self._fresh_pr_base(rel)
             # Working-tree check: no tracked file in the data folders changed other than the target
             # (the commit takes only its own paths, so other and untracked changes are tolerated)
@@ -1529,84 +1718,162 @@ class Repo:
             if others:
                 raise RuntimeError(tr(
                     "editor.err_data_dirty",
-                    "Other files in the city's data have changes that are not sent."
-                    " Please undo or send them first:\n{list}",
+                    "Files in your copy of the city's data have changes you have not sent: undo or send them first:\n{list}",
                     list="\n".join(others[:10]),
                 ))
+            # The tile itself holds nothing of the person's: a send never destroys what it did not write (F1)
+            if self._git("status", "--porcelain", "-z", "--untracked-files=no", "--", rel).stdout.strip("\0"):
+                raise RuntimeError(tr("editor.err_tile_dirty", "This building's file ({path}) has changes of your own that are not "
+                                      "part of this proposal. Please undo or send them first, then try again.", path=rel))
             # The confirmation's rule, under the lock with the pinned account, before the edit is
-            # written (D-3b1): an account, its author in the clone (else git would put the computer's
-            # global name and e-mail into a public commit) and origin = the account's copy.
+            # written (D-3b1): an account and its author in the clone (else git would put the
+            # computer's global name and e-mail into a public commit).
             blocked = self._send_blocked(self.login)
             if blocked:
                 raise RuntimeError(blocked)
-            edit = apply()
+            rights = self.rights_version(pr_base)   # the policy of the commit the proposal is built on
+            shown = str(body.pop("policyVersion", "") or "")   # what the dialog showed: the person agreed to that text
+            if shown and shown != rights:
+                raise RuntimeError(tr("editor.err_policy_changed", "The city's data contribution policy is now at version {now}, but the "
+                                      "version shown to you was {shown}. Please open this screen again, read the policy and send again.",
+                                      now=rights, shown=shown))
 
-            # The stable building ID, from the written file (same rule as suggest_commit.py)
-            raw = (self.root / rel).read_bytes()
-            spans = building_spans(raw)
-            building_id = gid
-            if gid in spans:
-                s, e = spans[gid]
-                building_id = self.stable_id(raw[s:e], gid)
-            safe_bid = re.sub(r"[^A-Za-z0-9._-]", "-", building_id)
-            branch = f"{pr_classification.BRANCH_PREFIXES[kind][0]}{safe_bid}-{datetime.now():%Y%m%d-%H%M%S}"
-            message, pr_title, pr_body = edit.describe(building_id)
-            paths = [rel] + list(edit.added)
+            # What was there before the edit is written: the way back is exactly this (`_put_back`), kept in a journal
+            # beside the clone's git files so that a kill cannot leave it unknown
+            scope = self._scope(rel)
+            before = self._untracked(scope)
+            self._journal().write_text(json.dumps({"rel": rel, "untracked": sorted(before)}), encoding="utf-8")
+            edit = None
+            try:   # from the edit on: whatever raises (a kill apart) leaves the folders as they were; the commit touches neither the index, the tree nor the branch
+                edit = apply()
 
-            # the way back: the branch, or the commit of a detached clone (D-3b5: "HEAD" was taken)
-            prev = (self._git("symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip()
-                    or self._git("rev-parse", "HEAD").stdout.strip())
+                # The stable building ID, from the written file (same rule as suggest_commit.py)
+                raw = (self.root / rel).read_bytes()
+                spans = building_spans(raw)
+                building_id = gid
+                if gid in spans:
+                    s, e = spans[gid]
+                    building_id = self.stable_id(raw[s:e], gid)
+                safe_bid = re.sub(r"[^A-Za-z0-9._-]", "-", building_id)
+                stamp = f"{BRANCH_PREFIX[kind]}{safe_bid}-{datetime.now():%Y%m%d-%H%M%S}"
+                branch, n = stamp, 1
+                while self._plumb("for-each-ref", f"refs/heads/{branch}"):   # two for one building in one second (as runtime._set_aside names them)
+                    n += 1
+                    branch = f"{stamp}-{n}"
+                message, pr_title, pr_body, pr_reason_text = edit.describe(building_id, rights)
+                paths = [rel] + list(edit.added) + list(edit.removed)
+                base = pr_base or self._plumb("rev-parse", "HEAD")
+                commit = self._write_commit(base, branch, paths, message)
+                problem = self._identity_problem(commit, self.login, (accounts.load_account(self.login) or {}).get("id"))
+                if problem:
+                    self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)   # nothing that would publish an address stays
+                    raise RuntimeError(problem)
+                try:   # the copy, right after the commit and before the local checks: what a later "open again" starts from
+                    runtime.update_copy(city, commit, version=1, kind=kind, time=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                        clone=str(self.root), login=self.login, tile=code, building=gid, branch=branch, base=base,
+                                        receipt=None, earlier=named or None, input=body, images=list(edit.added), removed=list(edit.removed),
+                                        replaced=[{"orig": r.get("orig"), "new": r.get("new")} for r in edit.extra.get("replaced") or [] if isinstance(r, dict)])
+                except OSError as exc:
+                    self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)   # no copy, no commit left behind
+                    raise RuntimeError(tr("editor.err_copy_not_kept", "Your proposal was not sent: this computer could not keep a copy of it "
+                                          "({error}). Your edits remain on this screen.", error=f"{type(exc).__name__}: {runtime.public_message(exc)}")) from exc
+            finally:
+                self._put_back(rel, before)   # on success too: the edit is the branch's commit now, not the tree's
+            token = accounts.token_for(self.login)
 
-            def rollback() -> None:
-                self._git("checkout", prev, check=False)
-                self._git("checkout", "--", rel, check=False)
-                target_dir = (self.root / rel).parent
-                # new files are untracked here: delete them by hand, but never an image main has
-                kept = {Path(t) for t in self._git("ls-files", "--", *edit.added).stdout.splitlines()} if edit.added else set()
-                for p in {self.root / a for a in edit.added if Path(a) not in kept}:
-                    p.unlink(missing_ok=True)
-                    if p.parent != target_dir and p.parent.is_dir() and not any(p.parent.iterdir()):
-                        p.parent.rmdir()   # a folder the edit created (new texturing's appearance folder)
-                self._tile_cache.pop(code, None)
-
+        # The city's checks judge the commit before anything is sent, as they will on the pull
+        # request (#106): a row that would fail there stops the send, and the clone is as after any
+        # send that did not go; a row's note is shown with the result.
+        try:
+            rows = self.judge(base, commit, pr_title, handover_issue.laid_out(handover_issue.words(pr_title, pr_body, pr_reason_text)))
+        except Exception as exc:  # noqa: BLE001 - not judged, not sent
+            rows, failed = [], tr("editor.checks_not_run", judge_change.NOT_RUN, error=f"{type(exc).__name__}: {exc}")
+        else:
+            failed = (judge_change.explain(tr("editor.checks_not_sent", judge_change.NOT_SENT), judge_change.blocking(rows),
+                                           row_label) if judge_change.blocking(rows) else "")
+        if failed:
             try:
-                self._checkout_pr_branch(branch, pr_base)
-                self._git("add", *paths)
-                # Path-limited commit: unrelated staged changes in the index are not swept in
-                self._git("commit", "-m", message, "--", *paths)
-                commit = self._git("rev-parse", "--short", "HEAD").stdout.strip()
-            except RuntimeError:
-                rollback()
-                raise
+                runtime.update_copy(city, commit, stopped=True)   # nothing was sent: the list says so
+            except OSError:
+                pass
+            raise SendError(failed, commit)
+        notes = judge_change.noted(rows)
+        replies: list = []
 
-            result: dict = {"ok": True, "branch": branch, "commit": commit, "buildingID": building_id, **edit.extra}
-            push = self._git("push", "-u", "origin", branch, check=False)
-            if push.returncode != 0:
-                rollback()
-                self._git("branch", "-D", branch, check=False)
-                raise RuntimeError(tr(
-                    "editor.err_push_failed",
-                    "Could not send to GitHub. Your edits remain on this screen."
-                    " Check your internet connection and try again.\n{stderr}",
-                    stderr=push.stderr.strip(),
-                ))
-            result["pushed"] = True
-
-            pr_url, api_note = self._create_pr_api(branch, pr_title, pr_body)
-            # hub-v1.2.1: the proposal is opened with the city's account or by the person on
-            # GitHub's own screen — never through the computer's GitHub CLI (another identity).
-            if pr_url:
-                result["prUrl"] = pr_url
-            else:
-                # Standalone use without the hub keeps a fallback of confirming via the GitHub screen.
-                result["compareUrl"] = self._compare_url(branch)
-                if api_note:
-                    result["note"] = api_note
-
-            # Return to main (the original branch)
-            self._git("checkout", prev, check=False)
-            self._tile_cache.pop(code, None)
+        def say(reply: dict) -> None:   # the receipt goes into the copy as soon as the issue exists (outside the clone's lock, under the file's own)
+            first = reply["kind"] != "error" and reply.get("receipt") and not any(r.get("receipt") for r in replies)   # an error's number may be the earlier send's
+            replies.append(reply)
+            if first:
+                try:
+                    runtime.update_copy(city, commit, receipt=reply["receipt"])
+                except OSError:
+                    pass   # the proposal is on its way; the copy is found by its commit
+        self.kit_send({"op": "send", "id": branch, "repository": city, "proposal": {
+            "clone": str(self.root), "branch": branch, "base": base, "tile": code, "building": gid,
+            "title": pr_title, "text": pr_body, "reason": pr_reason_text},
+            **({"earlier": earlier, **({"earlier_receipt": past["receipt"]} if past.get("receipt") else {}),
+                **({"earlier_time": past["time"]} if past.get("time") else {})} if earlier else {})}, token, say)
+        last = replies[-1]
+        result: dict = {"ok": True, "branch": branch, "commit": commit, "buildingID": building_id, **edit.extra}
+        if notes:
+            result["checks"] = judge_change.explain(tr("editor.checks_notes", judge_change.NOTES), notes, row_label)
+        receipt = last.get("receipt")
+        if receipt:
+            result.update(receipt=receipt, issueUrl=f"https://github.com/{city}/issues/{receipt}")
+        if last["kind"] == "sent":
+            if last.get("arrived"):   # the earlier send had arrived: nothing was sent now, the number is the earlier copy's
+                result["arrived"] = last["arrived"]
+                if earlier and not past.get("receipt"):
+                    try:
+                        runtime.update_copy(city, earlier, receipt=last["arrived"])
+                    except OSError:
+                        pass
+            if last.get("closed"):
+                result["earlierNote"] = tr("editor.earlier_closed", "Your earlier proposal (No. {n}) was closed: this one takes its place.", n=last["closed"])
+            elif last.get("not_closed") and past.get("receipt"):   # the kit does not say which issue it meant; without the copy's number there is nothing true to print
+                result["earlierNote"] = tr("editor.earlier_not_closed", "Your earlier proposal (No. {n}) was left open: {why}",
+                                           n=past.get("receipt"), why=last["not_closed"])
             return result
+        own = next((r["receipt"] for r in replies if r["kind"] != "error" and r.get("receipt")), None)   # an issue of THIS send
+        # the kit's failed look answers outcome-unknown with the earlier send's number (`earlier_receipt`): nothing was sent now
+        looked = last["code"] == handover_app.UNKNOWN and not own and last.get("receipt") is not None and last.get("receipt") == past.get("receipt")
+        if last["code"] == handover_app.UNKNOWN and not looked:   # it may have arrived: what is known, and what a second send does about it
+            raise SendError(tr("editor.err_send_unknown_number_replace", "The connection was lost while sending. Your proposal may have arrived "
+                               "(No. {n}). Your edits remain on this screen. If you send again, that proposal is closed and the new one takes its place.",
+                               n=own) if own else
+                            tr("editor.err_send_unknown_look", "The connection was lost while sending. Your proposal may have arrived. Your edits remain "
+                               "on this screen. If you send again, this computer first looks whether it arrived and sends nothing a second time if it did."), commit)
+        try:
+            runtime.update_copy(city, commit, not_sent=True)   # nothing was sent: a later send that names this copy follows the one before it
+        except OSError:
+            pass
+        if "size" in last:
+            if edit.can_shrink:
+                raise SendError(tr("editor.err_too_large", "This proposal is too large to send ({size} KB; at most "
+                                   "{limit} KB can be sent).", size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
+            raise SendError(tr("editor.err_too_large_replacement", "This proposal is too large to send ({size} KB; at most "
+                               "{limit} KB can be sent). A replacement image keeps the size of the image it replaces and cannot be made smaller here.",
+                               size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
+        if last["code"] == handover_app.GITHUB:
+            raise SendError(tr(
+                "editor.err_push_failed",
+                'Could not send to GitHub; nothing was sent. Your edits remain on this screen. Send again in a moment; if it keeps failing, tell the city. (Detail: {stderr})',
+                stderr=self._scrub(last["message"]),
+            ), commit)
+        raise SendError(last["message"], commit)
+
+    def _check_words(self, fields: "list[tuple[str | None, str]]") -> None:
+        """The words the proposer typed (`fields`: label, text) before they are written into the commit message: the
+        kit's gate refuses a message that closes an issue or names an account, so the editor asks the kit's own two
+        functions and names the field, at once, before anything is written."""
+        for label, text in fields:
+            label = label if label is not None else tr("editor.field_reason", "The reason")   # None: the reason
+            if handover_pull_request.closes_an_issue(text):
+                raise ValueError(tr("editor.err_words_closes", "{field}: words like \"fixes #12\" would close an issue on GitHub "
+                                    "when the proposal is taken up. Please write it without the word before the number.", field=label))
+            if handover_pull_request.mentions(text):
+                raise ValueError(tr("editor.err_words_mention", "{field}: an @ followed by a name would notify that GitHub account. "
+                                    "Please take the @ out.", field=label))
 
     def create_pr(self, body: dict) -> dict:
         code = body["tile"]
@@ -1616,11 +1883,13 @@ class Repo:
         reason = (body.get("reason") or "").strip()
         if not changes:
             raise ValueError(tr("editor.err_no_changes", "There are no changes"))
+        self._check_words([(None, reason)] + [
+            (str(c.get("label") or c.get("tag") or c.get("qname") or ""), str(c.get("new") or "")) for c in changes])
 
         path = self.tile_files().get(code)
         if path is None:
             raise FileNotFoundError(code)
-        rel = str(path.relative_to(self.root))
+        rel = self._rel(path)
 
         def apply() -> Edit:
             # inside the send lock, on the freshly fetched base: validate, then write the edit
@@ -1634,7 +1903,7 @@ class Repo:
                 ]
                 raise ValueError(tr(
                     "editor.err_pretest_not_passed",
-                    "The pre-submission check has not passed: {list}",
+                    'The check before sending has not passed: {list}',
                     list=tr("editor.fail_sep", " / ").join(failed),
                 ))
 
@@ -1714,7 +1983,7 @@ class Repo:
             # Apply the changes (preserving original bytes)
             applied = self.apply_edits(code, gid, changes, normalized_selections)
 
-            def describe(building_id: str) -> "tuple[str, str, str]":
+            def describe(building_id: str, rights: str) -> "tuple[str, str, str, str]":
                 # Commit message: Update attributes (<attr name>): <old> → <new>, plus a Building: trailer.
                 # History stays English (greppable, language-independent contract), so labels
                 # resolve as "en" here even when the repo/UI language differs.
@@ -1734,9 +2003,15 @@ class Repo:
                 if len(changes) > 1:
                     lines += [f"- {commit_label(c)}: {c['old']} → {c['new']}" for c in changes]
                     lines.append("")
-                if reason:
-                    lines += [reason, ""]
+                # The proposal's reason is written here, once, in the repository's working language: the
+                # sentences of the sources the proposer chose and, under them, the proposer's own notes.
+                # The commit message carries it, and the proposal's `reason` field is the same text.
+                rlang = getattr(self, "_repo_lang", "en")
+                reason_out = reason_text(leaf_changes, selected_sources, [c for c in changes if c.get("kind") == "src"], reason, rlang)
+                if reason_out:
+                    lines += [reason_out, ""]
                 lines.append(f"Building: {building_id}")
+                lines.append(building_identity.rights_text_trailer(rights))
                 lines.append(created_by_trailer(self.root, "citygml-attr-editor"))
                 message = "\n".join(lines)
 
@@ -1745,7 +2020,6 @@ class Repo:
                 # language. Classification stays safe in any language via the edit/
                 # branch prefix; the ja/de title prefixes also match hub/CI title
                 # fallbacks for manual PRs. Commit subject stays English (above).
-                rlang = getattr(self, "_repo_lang", "en")
                 if leaf_changes:
                     title_label = label_in(rlang, str(first.get("tag") or ""),
                                            str(first.get("label") or ""))
@@ -1762,7 +2036,6 @@ class Repo:
                         gid,
                         leaf_changes,
                         selected_sources,
-                        reason,
                         applied.get("r28") or [],
                         lang=rlang,
                     )
@@ -1788,16 +2061,13 @@ class Repo:
                         f"## {tr_lang(rlang, 'pr.heading_source_update', 'Source information update')}"
                         f" ({_md_text(building_id)} / `{_md_text(gid)}`)\n\n"
                         + tr_lang(rlang, "pr.details_columns3", "| Item | Before | After |")
-                        + f"\n|---|---|---|\n{rows}\n\n"
-                        f"## {tr_lang(rlang, 'pr.heading_reason', 'Reason and supporting evidence')}"
-                        f" {pr_markers.SECTION_REASON}\n\n"
-                        f"{_md_text(reason) or '(please fill in)'}\n"
+                        + f"\n|---|---|---|\n{rows}\n"
                     )
-                return message, pr_title, pr_body
+                return message, pr_title, pr_body, reason_out
 
             return Edit(describe)
 
-        return self.send_proposal("attribute", code, gid, rel, apply)
+        return self.send_proposal("attribute", code, gid, rel, apply, body)
 
 # --------------------------------------------------------------------------
 # HTTP server (the hub starts the editor with --repo <clone>)
@@ -1829,6 +2099,8 @@ class Handler(runtime.LocalHandler):
         try:
             if not self.route_get(urlparse(self.path).path):
                 self._error("not found", 404)
+        except NoCopy as e:
+            self._error(runtime.public_message(e), 404)
         except FileNotFoundError as e:
             self._error(tr("editor.err_tile_not_found", "Tile not found: {exc}", exc=e), 404)
         except KeyError as e:
@@ -1862,6 +2134,8 @@ class Handler(runtime.LocalHandler):
             self._json({"ok": True, **self.repo.git_status()})
         elif path == "/api/submission":
             self._json(self.repo.submission_info())
+        elif path.startswith("/api/copy/"):
+            self._json(self.repo.copy_json(path.rsplit("/", 1)[-1]))
         elif path == "/api/repo":
             # Self-report so the hub can check which city the editor on this port serves
             self._json({"ok": True, "root": str(self.repo.root),
@@ -1907,12 +2181,12 @@ class Handler(runtime.LocalHandler):
             else:
                 self._error("not found", 404)
         except (ValueError, RuntimeError) as e:
-            self._error(str(e))
+            self._json({"ok": False, "error": runtime.public_message(e), **({"copy": e.commit} if isinstance(e, SendError) else {})}, 400)
         except FileNotFoundError as e:
             self._error(tr("editor.err_tile_not_found", "Tile not found: {exc}", exc=e), 404)
         except KeyError as e:
             self._error(tr("editor.err_missing_field",
-                           "A required field is missing: {exc}", exc=e), 400)
+                           'The editor did not get everything it needs ({exc}). Reload the page and try again.', exc=e), 400)
         except BrokenPipeError:
             pass
         except Exception as e:  # noqa: BLE001

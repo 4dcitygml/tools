@@ -44,6 +44,10 @@ class CommonToolsArchiveTest(unittest.TestCase):
         (self.root / 'dialects/plateau/lod0_semantic_manifest.py').unlink()
         with self.assertRaises(ValueError): B.build(self.root, self.archive)
 
+    def test_the_kits_client_that_runtime_reads_is_required(self):
+        (self.root / 'kit/shared/gh_client.py').unlink()
+        with self.assertRaises(ValueError): B.build(self.root, self.archive)
+
     def test_existing_output_is_not_overwritten(self):
         B.build(self.root, self.archive); raw = self.archive.read_bytes()
         with self.assertRaises(FileExistsError): B.build(self.root, self.archive)

@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.support import TempHome, load_app, runtime
+from shared import gh_client  # noqa: E402  (the kit's client owns how a connection is verified; runtime puts kit/ on sys.path)
 
 hub = load_app("hub_https_tests", "tools/hub/app.py")
 
@@ -36,12 +37,12 @@ class TestCertificateSelection(unittest.TestCase):
             os.environ.pop(key, None)
 
     def test_macos_roots_work_with_the_reported_empty_python_store(self):
-        if not Path(runtime.MACOS_CA_FILE).is_file():
+        if not Path(gh_client.MACOS_CA_FILE).is_file():
             self.skipTest("macOS system bundle not available")
         with patch.object(runtime.sys, "platform", "darwin"), \
                 patch.object(runtime.ssl, "create_default_context", side_effect=empty_context), \
                 patch.object(runtime.ssl, "get_default_verify_paths", return_value=SimpleNamespace(capath=None)):
-            ctx = runtime.https_context()
+            ctx = gh_client.https_context()
         self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)
@@ -55,8 +56,8 @@ class TestCertificateSelection(unittest.TestCase):
                     patch.dict(os.environ, env), patch.object(runtime.sys, "platform", platform), \
                     patch.object(runtime.ssl, "create_default_context", side_effect=empty_context), \
                     patch.object(runtime.ssl, "get_default_verify_paths", return_value=SimpleNamespace(capath=capath)), \
-                    patch.object(runtime, "MACOS_CA_FILE", "/must-not-be-read"):
-                ctx = runtime.https_context()
+                    patch.object(gh_client, "MACOS_CA_FILE", "/must-not-be-read"):
+                ctx = gh_client.https_context()
                 self.assertEqual(ctx.cert_store_stats()["x509_ca"], 0)
                 self.assertTrue(ctx.check_hostname)
                 self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
@@ -65,20 +66,20 @@ class TestCertificateSelection(unittest.TestCase):
         with patch.object(runtime.sys, "platform", "darwin"), \
                 patch.object(runtime.ssl, "create_default_context", side_effect=empty_context), \
                 patch.object(runtime.ssl, "get_default_verify_paths", return_value=SimpleNamespace(capath=None)), \
-                patch.object(runtime, "MACOS_CA_FILE", "/missing-test-ca.pem"):
+                patch.object(gh_client, "MACOS_CA_FILE", "/missing-test-ca.pem"):
             with self.assertRaises(ssl.SSLCertVerificationError):
-                runtime.https_context()
+                gh_client.https_context()
 
     def test_existing_roots_are_kept(self):
-        if not Path(runtime.MACOS_CA_FILE).is_file():
+        if not Path(gh_client.MACOS_CA_FILE).is_file():
             self.skipTest("system bundle not available")
         ctx = empty_context()
-        ctx.load_verify_locations(runtime.MACOS_CA_FILE)
+        ctx.load_verify_locations(gh_client.MACOS_CA_FILE)
         count = ctx.cert_store_stats()
         with patch.object(runtime.sys, "platform", "darwin"), \
                 patch.object(runtime.ssl, "create_default_context", return_value=ctx), \
-                patch.object(runtime, "MACOS_CA_FILE", "/must-not-be-read"):
-            self.assertIs(runtime.https_context(), ctx)
+                patch.object(gh_client, "MACOS_CA_FILE", "/must-not-be-read"):
+            self.assertIs(gh_client.https_context(), ctx)
         self.assertEqual(ctx.cert_store_stats(), count)
 
 
@@ -136,7 +137,7 @@ class TestVerifiedHTTPS(unittest.TestCase):
         self.enterContext(patch.object(runtime.sys, "platform", "darwin"))
         self.enterContext(patch.object(runtime.ssl, "create_default_context", side_effect=empty_context))
         self.enterContext(patch.object(runtime.ssl, "get_default_verify_paths", return_value=SimpleNamespace(capath=None)))
-        self.enterContext(patch.object(runtime, "MACOS_CA_FILE", str(self.root / "server.pem")))
+        self.enterContext(patch.object(gh_client, "MACOS_CA_FILE", str(self.root / "server.pem")))
 
     def test_empty_default_store_fails_but_tool_request_succeeds(self):
         with self.assertRaises(urllib.error.URLError) as err:
@@ -153,7 +154,7 @@ class TestVerifiedHTTPS(unittest.TestCase):
         self.assertEqual(json.loads(dest.read_bytes())["id"], 1)
 
     def test_unknown_issuer_is_rejected_and_download_not_written(self):
-        with patch.object(runtime, "MACOS_CA_FILE", str(self.root / "other.pem")):
+        with patch.object(gh_client, "MACOS_CA_FILE", str(self.root / "other.pem")):
             for call in (lambda: runtime.request(self.url, timeout=3),
                          lambda: runtime.post_form(self.url, {}, timeout=3),
                          lambda: runtime.download(self.url, runtime.home() / "blocked", timeout=3)):
@@ -161,6 +162,19 @@ class TestVerifiedHTTPS(unittest.TestCase):
                     call()
                 self.assertTrue(runtime.is_certificate_error(err.exception))
         self.assertFalse((runtime.home() / "blocked").exists())
+
+    def test_the_kits_client_verifies_as_the_product_does(self):
+        with patch.object(gh_client, "API", self.url):
+            status, data, _ = gh_client.http_call("/user", "test-token")
+            self.assertEqual((status, data["login"]), (200, "tester"))
+            with patch.object(gh_client, "MACOS_CA_FILE", str(self.root / "other.pem")):
+                with self.assertRaises(urllib.error.URLError) as err:
+                    gh_client.http_call("/user", "test-token")
+            self.assertTrue(runtime.is_certificate_error(err.exception))
+        with patch.object(gh_client, "API", self.url.replace("localhost", "127.0.0.1")), \
+                self.assertRaises(urllib.error.URLError) as err:
+            gh_client.http_call("/user", "test-token")
+        self.assertTrue(runtime.is_certificate_error(err.exception))
 
     def test_wrong_hostname_is_rejected(self):
         with self.assertRaises(urllib.error.URLError) as err:
@@ -241,7 +255,7 @@ class TestPublicCertificateReport(unittest.TestCase):
                 patch.object(runtime, 'running_hub_tag', return_value='hub-v1.3.2'), \
                 patch.object(runtime.ssl.SSLContext, 'load_default_certs'), \
                 patch.object(runtime.ssl, 'get_default_verify_paths', return_value=SimpleNamespace(capath=None)):
-            if not Path(runtime.MACOS_CA_FILE).is_file():
+            if not Path(gh_client.MACOS_CA_FILE).is_file():
                 self.skipTest('macOS root bundle unavailable')
             report = runtime.certificate_diagnostics()
         self.assertIn('hub: hub-v1.3.2\n', report)

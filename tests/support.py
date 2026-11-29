@@ -116,9 +116,11 @@ class TempHome:
 
 def make_clone(root: Path, city: str = TOKYO, origin: "str | None" = None) -> Path:
     """A minimal clone: 4dcitygml.json naming the city and one building file; a git
-    repository with the given origin when origin is not None (git must be installed)."""
+    repository with the given origin when origin is not None (git must be installed). The city has
+    moved to v3, so the editors send to it (#99)."""
     root.mkdir(parents=True, exist_ok=True)
-    (root / "4dcitygml.json").write_text(json.dumps({"repo": city, "data_dirs": ["d"]}), encoding="utf-8")
+    (root / "4dcitygml.json").write_text(json.dumps({"repo": city, "data_dirs": ["d"], "min_hub": "hub-v3.0.0"}),
+                                         encoding="utf-8")
     (root / "d").mkdir(exist_ok=True)
     (root / "d" / "a.gml").write_text("<x/>", encoding="utf-8")
     if origin is not None:
@@ -129,17 +131,14 @@ def make_clone(root: Path, city: str = TOKYO, origin: "str | None" = None) -> Pa
 
 
 class FakeGitHub:
-    """GitHub behind runtime.github_api: users by token, forks by login, an offline switch.
+    """GitHub behind runtime.github_api: users by token, the one city repository, an offline switch.
 
-    tokens: {token: {"login", "id"}}; forks: logins that own a copy of the upstream city.
-    Every call is recorded in `calls` as (method, path)."""
+    tokens: {token: {"login", "id"}}. Every call is recorded in `calls` as (method, path)."""
 
-    def __init__(self, tokens=None, forks=(), upstream: str = TOKYO):
+    def __init__(self, tokens=None, upstream: str = TOKYO):
         self.tokens = dict(tokens or {"tok-a": {"login": "alice", "id": 1}, "tok-b": {"login": "bob", "id": 2},
                                       "tok-m": {"login": "mach", "id": 3}})
-        self.forks = set(forks or {"alice"})
         self.upstream = upstream
-        self.repo = upstream.split("/")[-1]
         self.offline = False
         self.calls: list = []
 
@@ -150,16 +149,8 @@ class FakeGitHub:
         user = self.tokens.get(token)
         if path == "/user":
             return (200, dict(user)) if user else (401, {"message": "Bad credentials"})
-        if path == f"/repos/{self.upstream}/forks" and method == "POST":
-            self.forks.add(user["login"])
-            return 202, {"full_name": f"{user['login']}/{self.repo}"}
         if path == f"/repos/{self.upstream}":
             return 200, {"full_name": self.upstream}
-        parts = path.split("/")
-        if len(parts) == 4 and parts[1] == "repos" and parts[3] == self.repo:
-            if parts[2] in self.forks:
-                return 200, {"fork": True, "full_name": f"{parts[2]}/{self.repo}", "parent": {"full_name": self.upstream}}
-            return 404, {}
         return 404, {}
 
     def install(self):
@@ -187,6 +178,37 @@ def fresh_hub(hub):
     return hub.SESSION
 
 
+def kit_fake(city: str = TOKYO, users=(("tok-a", "alice", 1),)):
+    """The kit's in-memory GitHub, kit/tests/fake_github.py, for `city`, whose accounts are `users`
+    (token, login, id), and a client of the kit's for a token on it: (FakeGitHub, client(token))."""
+    for folder in (REPO_ROOT / "kit", REPO_ROOT / "kit" / "tests"):
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
+    from fake_github import FakeGitHub
+    from shared.gh_client import GitHub
+    hub = FakeGitHub(city)
+    for token, login, user_id in users:
+        hub.add_user(token, login, user_id)
+    return hub, lambda token: GitHub(token, call=hub.call, pause=0, sleep=lambda _s: None)
+
+
+@contextlib.contextmanager
+def kit_github(*repo_classes, city: str = TOKYO, users=(("tok-a", "alice", 1),)):
+    """The editors' send (Repo.kit_send) against the kit's in-memory GitHub (kit_fake) for each of
+    `repo_classes`; the kit's wait before the data goes in is recorded in `hub.waits`, not slept.
+    Yields the FakeGitHub."""
+    hub, client = kit_fake(city, users)
+    from proposer import propose
+    hub.waits = []
+
+    def kit_send(_repo, request, token, say):
+        propose.run(request, client(token), say, sleep=hub.waits.append)
+    with contextlib.ExitStack() as stack:
+        for cls in repo_classes:
+            stack.enter_context(patch.object(cls, "kit_send", kit_send))
+        yield hub
+
+
 def bind_account(city: str, login: str, token: str, user_id: int) -> None:
     """A stored account bound to a city (what the account screen does)."""
     accounts.save_account(login, token, user_id)
@@ -194,11 +216,7 @@ def bind_account(city: str, login: str, token: str, user_id: int) -> None:
 
 
 def ready_to_send(repo, city: str = TOKYO, login: str = "alice", token: str = "tok-a", user_id: int = 1) -> None:
-    """What the send asks for (Repo._send_blocked): the account bound to the city, its author in the
-    clone, and origin standing for the account's copy on GitHub. The push itself still goes to the
-    fixture's local remote: only the GitHub-facing names are replaced."""
+    """What the send asks for (Repo._send_blocked): the account bound to the city and its author in
+    the clone (where the clone was cloned from plays no part)."""
     bind_account(city, login, token, user_id)
     accounts.apply_clone_identity(repo.root, login, user_id)
-    nwo = f"{login}/{city.split('/')[-1]}"
-    repo._origin_nwo = lambda: nwo
-    repo._origin_url = lambda: f"https://github.com/{nwo}.git"

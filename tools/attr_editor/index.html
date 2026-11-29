@@ -177,25 +177,25 @@
       <li data-i18n="editor.guide_step3">Click one of the light-blue buildings shown inside the square.</li>
       <li data-i18n="editor.guide_step4">Attributes appear on the right. Click an editable value to change it.</li>
     </ol>
-    <p class="guideNote" data-i18n="editor.guide_note">Changing a value does not send anything by itself. When you change a value, a source selector opens right below it. Only after you choose a source and press "Send changes" is your proposal delivered to the maintainer.</p>
+    <p class="guideNote" data-i18n="editor.guide_note">Changing a value does not send anything by itself. When you change a value, a source selector opens right below it. Only after you choose a source and press "Send changes" is your proposal sent to the city.</p>
     <button id="firstGuideClose" type="button" data-i18n="editor.guide_close">Start with the map</button>
   </div>
 </div>
 
 <div id="modalBack">
   <div id="modal">
-    <h2 data-i18n="editor.modal_title">Send changes to the maintainer</h2>
-    <div class="sub" data-i18n="editor.modal_sub">The source data is not modified directly; a readable summary for the maintainer is generated from the selected sources and the before/after values.</div>
+    <h2 data-i18n="editor.modal_title">Send your proposal to the city</h2>
+    <div class="sub" data-i18n="editor.modal_sub">The source data is not modified directly; a readable summary for the city's people is generated from the selected sources and the before/after values.</div>
     <div class="sub" id="modalTarget"></div>
     <div id="prPreview"></div>
     <table id="modalTable"><thead><tr><th data-i18n="editor.th_item">Item</th><th data-i18n="editor.th_old">Before</th><th data-i18n="editor.th_new">After</th><th data-i18n="editor.th_source">Source</th></tr></thead><tbody></tbody></table>
-    <label style="font-weight:600; font-size:12px;" data-i18n="editor.reason_label">Reason and supporting evidence (required)</label>
-    <textarea id="prReason" data-i18n-placeholder="editor.reason_placeholder" placeholder="e.g. survey date, URLs of documents you checked, anything the maintainer should know"></textarea>
+    <label id="prReasonLabel" style="font-weight:600; font-size:12px;">Reason and supporting evidence (required)</label>
+    <textarea id="prReason"></textarea>
     <div id="pretestResult"><div class="pretestNote" data-i18n="editor.pretest_note_initial">Before sending, your changes are checked on this computer.</div></div>
     <div id="submitConfirm" style="display:none"></div>
     <div id="modalBtns">
       <button id="btnCancel" data-i18n="editor.btn_cancel">Cancel</button>
-      <button id="btnPretest" data-i18n="editor.btn_pretest">Pre-submission check</button>
+      <button id="btnPretest" data-i18n="editor.btn_pretest">Check before sending</button>
       <button id="btnReview" class="primary" disabled data-i18n="editor.btn_review">Review before sending</button>
       <button id="btnSubmit" class="primary" disabled style="display:none" data-i18n="editor.btn_send_confirmed">Send as shown</button>
       <button id="btnDoneClose" class="primary" style="display:none;" data-i18n="editor.btn_done_close">Close and return to the attribute editor</button>
@@ -276,7 +276,7 @@ async function refreshGitStatus() {
   try {
     const s = await api('/api/status');
     $('gitStatus').textContent =
-      `branch: ${s.branch}${s.dirty.length ? ` / ${t('editor.git_dirty', 'uncommitted changes: {n}', {n: s.dirty.length})}` : ''}`;
+      `branch: ${s.branch}${s.dirty.length ? ` / ${t('editor.git_dirty', 'changes not sent yet: {n}', {n: s.dirty.length})}` : ''}`;
   } catch (e) { $('gitStatus').textContent = ''; }
 }
 
@@ -302,7 +302,7 @@ async function loadTile(code) {
 // ---- Building selection ----
 function confirmDiscard() {
   if (changes.size + srcChanges.size === 0) return true;
-  return confirm(t('editor.confirm_discard_move', 'You have edits in progress. Discard them and move on? (PRs are per building)'));
+  return confirm(t('editor.confirm_discard_move', 'You have edits in progress. Discard them and move on? (one proposal covers one building)'));
 }
 
 function clearSelection() {
@@ -612,7 +612,7 @@ function srcControl(td, leaf, group) {
     if (v === orig) {
       srcChanges.delete(leaf.qname);
     } else if (v === '') {
-      alert(t('editor.src_delete_unsupported', 'Removing an existing item-specific source is not supported yet (you can revert pre-PR changes with "Discard changes")'));
+      alert(t('editor.src_delete_unsupported', 'Removing an existing item-specific source is not supported yet (changes you have not sent yet can be undone with "Discard changes")'));
       sel.value = cur;
       return;
     } else {
@@ -718,6 +718,22 @@ function proposalPayload() {
   };
 }
 
+// A copy of an earlier send (openFromUrl, editor.js): what still fits today's data is put back and nothing is sent;
+// each value that no longer matches is named
+function showCopy(copy) {
+  for (const c of copy.changes) {
+    if (c.kind === 'src') srcChanges.set(c.qname, c); else changes.set(c.key, c);
+  }
+  for (const s of copy.sourceSelections) sourceSelections.set(s.key, s);
+  $('prReason').value = copy.reason;
+  renderCards();
+  renderChangeBar();
+  copyNote([t('common.copy_note', 'This is the copy of a proposal you sent earlier. Nothing is sent until you send it again; it then becomes a new proposal.'),
+    ...copy.left.map(c => c.now === null
+      ? t('editor.copy_left_gone', 'Not carried over: {label} (you changed "{old}" to "{new}"); this value is no longer in the data.', c)
+      : t('editor.copy_left', 'Not carried over: {label} (you changed "{old}" to "{new}"); the data now says "{now}".', c))]);
+}
+
 function sourceLabelFor(key) {
   const selectedSource = sourceSelections.get(key);
   if (!selectedSource || !selected || !selected.src) return '';
@@ -728,15 +744,19 @@ function sourceLabelFor(key) {
 // The preview text is rendered by the server (/api/pr-preview) through the
 // same code that builds the real PR body, so it cannot drift from what is
 // posted and it speaks the repository's working language.
+let previewShown = null;   // [the preview's text element, its container]: what the notes below it are added to
 function loadPrPreview(previewText, container) {
+  previewShown = [previewText, container];
+  previewText.style.whiteSpace = 'pre-wrap';
   api('/api/pr-preview', proposalPayload()).then(res => {
     previewText.textContent = res.summary ||
-      t('editor.preview_src_only', 'Updating source information.');
+      t('editor.preview_none', 'Nothing is generated for this change: the reason you write below is the reason.');
+    container.querySelectorAll('.pretestNote').forEach(old => old.remove());
     if (res.repoLang && window.LANG && res.repoLang !== window.LANG) {
       const note = document.createElement('div');
       note.className = 'pretestNote';
       note.textContent = t('editor.pr_lang_note',
-        "This proposal will be written in {lang} — the working language of {city}'s reviewers. Your screen language is not affected.",
+        "This proposal will be written in {lang} — the working language of {city}'s people. Your screen language is not affected.",
         {lang: t('lang.' + res.repoLang, res.repoLang),
          city: res.city || t('editor.this_city', 'this city')});
       container.appendChild(note);
@@ -797,6 +817,13 @@ $('btnPr').onclick = () => {
       tr.insertCell().textContent = '—';
     }
   }
+  // the reason is written from the sources the proposer chose, and what the proposer writes is optional notes; a city whose data
+  // records no source per attribute has nothing to write it from, so the reason is asked (the server decides the same: _pretest)
+  const reasonAsked = !selected.src;
+  $('prReasonLabel').textContent = reasonAsked ? t('editor.reason_label', 'Reason and supporting evidence (required)')
+                                               : t('editor.notes_label', 'Notes for the city\'s people (optional)');
+  $('prReason').placeholder = reasonAsked ? t('editor.reason_placeholder', 'e.g. survey date, URLs of documents you checked, anything the city\'s people should know')
+                                          : t('editor.notes_placeholder', 'e.g. survey date, a link to a document, anything the city\'s people should know. The reason itself is written from the sources you chose.');
   $('prPreview').innerHTML = '<b>' + t('editor.preview_title', 'Automatically generated description') + '</b>';
   const previewText = document.createElement('span');
   previewText.textContent = t('editor.preview_loading', 'Generating the description…');
@@ -840,13 +867,12 @@ async function showConfirm() {
   }
   const n = changes.size + srcChanges.size;
   const rows = submissionRows(s, [
-    [t('editor.confirm_branch', 'Branch'), `<code>${esc(s.branchPattern || '')}</code>`],
     [t('editor.confirm_changes', 'Changes'), t('editor.confirm_changes_n', '{n} item(s) of one building', {n})],
-  ]).map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('');
+  ]).map(row => confirmRow(row)).join('');
   const blocked = Boolean(s.blocked);   // the server says why nothing can be sent yet
   box.innerHTML = `<div class="pretestLead ${blocked ? 'fail' : 'pass'}">${blocked ? esc(s.blocked)
       : t('common.confirm_lead', 'This is what will happen when you press "Send as shown":')}</div>` +
-    `<table class="confirmTable">${rows}</table>`;
+    `<table class="confirmTable">${rows}</table>` + (blocked ? '' : policyHtml(s));
   $('btnReview').style.display = 'none';
   $('btnSubmit').style.display = '';
   $('btnSubmit').disabled = blocked;
@@ -859,11 +885,14 @@ function closePrModal() {
 }
 $('btnCancel').onclick = closePrModal;
 $('btnDoneClose').onclick = closePrModal;
+let previewTimer = null;
 $('prReason').oninput = () => {
+  clearTimeout(previewTimer);      // the preview is the reason as it will be sent: the notes are part of it
+  if (previewShown) previewTimer = setTimeout(() => loadPrPreview(...previewShown), 400);
   pretestPassed = false;
   resetConfirm();
   $('pretestResult').innerHTML = '<div class="pretestNote">' +
-    t('editor.pretest_note_rerun', 'Because the description changed, the pre-submission check runs again.') + '</div>';
+    t('editor.pretest_note_rerun', 'Because the description changed, the check before sending runs again.') + '</div>';
 };
 
 $('btnPretest').onclick = async () => {
@@ -876,7 +905,7 @@ $('btnPretest').onclick = async () => {
     const res = await api('/api/pretest', proposalPayload());
     pretestPassed = Boolean(res.passed);
     const lead = pretestPassed
-      ? t('editor.pretest_pass', '✅ Passed the pre-submission check. You can send this.')
+      ? t('editor.pretest_pass', '✅ Passed the check before sending. You can send this.')
       : t('editor.pretest_fail', '❌ Some items need attention. Please fix the items shown in red.');
     const items = (res.checks || []).map(c => {
       const icon = c.status === 'pass' ? '✓' : c.status === 'na' ? '−' : '✕';
@@ -899,46 +928,37 @@ $('btnSubmit').onclick = async () => {
   if (!pretestPassed) return;
   $('btnSubmit').disabled = true;
   $('btnPretest').disabled = true;
-  $('modalResult').innerHTML = '<span class="spinner"></span> ' +
-    t('editor.sending', 'Sending your changes. Please keep the browser open…');
+  $('modalResult').innerHTML = sendingHtml();
   try {
-    const res = await api('/api/pr', proposalPayload());
-    let html = '';
-    if (res.prUrl) {
-      html = `<b>${t('editor.sent_done', '✅ Sending complete.')}</b><br>` +
-        t('editor.sent_wait_review', 'Awaiting review by the maintainer. You can close this screen.') +
-        `<br><a href="${res.prUrl}" target="_blank" rel="noopener">${t('editor.sent_view_github', 'View your submission on GitHub')}</a>`;
-    } else if (res.compareUrl) {
-      html = `<b>${t('editor.sent_needs_confirm', '⚠ Your change data reached GitHub. Only the final send confirmation is needed.')}</b>` +
-        `<br><a href="${res.compareUrl}" target="_blank" rel="noopener">${t('editor.sent_open_github', 'Open GitHub to finish sending')}</a>` +
-        `<br>` + t('editor.sent_github_steps', 'On the page that opens, press the green "Create pull request" button, then press the same button again on the confirmation screen.');
-    }
-    if (res.note) html += `<details><summary>${t('editor.details_summary', 'Details')}</summary>${esc(res.note)}</details>`;
-    $('modalResult').innerHTML = html;
+    const res = await api('/api/pr', {...proposalPayload(), earlier, policyVersion: shownPolicy});
+    $('modalResult').innerHTML = sentHtml(res);
     pretestPassed = false;
-    if (res.prUrl) {
-      $('btnCancel').style.display = 'none';
-      $('btnPretest').style.display = 'none';
-      $('btnReview').style.display = 'none';
-      $('btnSubmit').style.display = 'none';
-      $('btnDoneClose').style.display = '';
-      $('btnDoneClose').focus();
-    }
+    // received: nothing on the screen sends it again
+    $('btnCancel').style.display = 'none';
+    $('btnPretest').style.display = 'none';
+    $('btnReview').style.display = 'none';
+    $('btnSubmit').style.display = 'none';
+    $('btnDoneClose').style.display = '';
+    $('btnDoneClose').focus();
     changes.clear();
     srcChanges.clear();
     sourceSelections.clear();
     $('prReason').value = '';
     renderChangeBar();
     refreshGitStatus();
-    // Reload the tile after editing to refresh the display (modal stays open)
-    const code = currentTile.code, gid = selected.gid;
-    const r2 = await api(`/api/tile/${code}`);
-    currentTile = r2.tile;
-    Object.assign(codelists, currentTile.codelists);
-    drawFootprints();
-    const b = currentTile.buildings.find(x => x.gid === gid);
-    if (b) selectBuilding(b, true);
+    // Reload the tile after editing to refresh the display (modal stays open); a failure here must not
+    // overwrite the message that the proposal was received
+    try {
+      const code = currentTile.code, gid = selected.gid;
+      const r2 = await api(`/api/tile/${code}`);
+      currentTile = r2.tile;
+      Object.assign(codelists, currentTile.codelists);
+      drawFootprints();
+      const b = currentTile.buildings.find(x => x.gid === gid);
+      if (b) selectBuilding(b, true);
+    } catch (_) { /* the display stays as it is */ }
   } catch (e) {
+    earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
     $('modalResult').innerHTML = `<span style="color:var(--danger)">❌ ${esc(e.message)}</span>`;
     resetConfirm();
     $('btnPretest').disabled = false;

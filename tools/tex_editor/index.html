@@ -119,7 +119,7 @@
           </figure>
         </div>
         <h2 id="flatComparisonTitle" data-i18n="tex.flat_compare_title">Flat image comparison: before and after</h2>
-        <p class="compareHint" data-i18n="tex.flat_compare_hint">The Before tone affects the comparison display only; the After tone is also applied to the submitted data and the 3D preview.</p>
+        <p class="compareHint" data-i18n="tex.flat_compare_hint">The Before tone affects the comparison display only; the After tone is also applied to the sent data and the 3D preview.</p>
         <div id="flatCompareGrid"></div>
       </section>
       <div id="camLaunch" style="display:none; margin-bottom:10px;">
@@ -198,23 +198,21 @@
       <span style="flex:1"></span>
       <button id="btnCompare" disabled data-i18n="tex.btn_compare_before" data-i18n-title="tex.btn_compare_title" title="Switches the editing 3D view on the left to the state before your changes">Switch editing 3D to before</button>
       <button id="btnDiscard" disabled data-i18n="tex.btn_discard">Discard changes</button>
-      <button id="btnPr" class="primary" disabled data-i18n="tex.btn_pr">Create pull request</button>
+      <button id="btnPr" class="primary" disabled data-i18n="tex.btn_pr">Send proposal</button>
     </div>
   </div>
 </div>
 
 <div id="modalBack">
   <div id="modal">
-    <h2 data-i18n="tex.modal_title_update">Create a pull request (texture update)</h2>
+    <h2 data-i18n="tex.modal_title_update">Send proposal (texture update)</h2>
     <div class="sub" id="modalTarget"></div>
     <div id="modalFaces"></div>
-    <label style="font-weight:600; font-size:12px;" data-i18n="tex.reason_label">Reason / supporting details (e.g. shooting date; included in the PR body)</label>
+    <label style="font-weight:600; font-size:12px;" data-i18n="tex.reason_label">Reason / supporting details (e.g. shooting date; included in the proposal)</label>
     <textarea id="prReason" data-i18n-placeholder="tex.reason_placeholder" placeholder="e.g. Updated with facade photos taken on site in 2026-07 (appearance after renovation)"></textarea>
     <label style="display:block; margin-top:10px; font-size:12px; line-height:1.6;">
       <input type="checkbox" id="ccAgree" style="vertical-align:-2px">
-      <span data-i18n="tex.cc0_text">The photos I used are my own work (in a practice repository, they may instead come from its docs/practice-photos/ folder), and I provide them as CC0 1.0 (public domain dedication; I will not assert moral rights in my own photos). I confirm that no faces, license plates, etc. are visible, and I have read the </span>
-      <a id="policyLink" href="#"
-         target="_blank" rel="noopener" data-i18n="tex.cc0_policy_link">data contribution policy</a><span data-i18n="tex.cc0_text_after">.</span>
+      <span id="agreeText" data-i18n="common.agree_policy_box">I have read the data contribution policy shown below and I agree to it.</span>
     </label>
     <div id="submitConfirm"></div>
     <div id="modalBtns">
@@ -238,8 +236,9 @@ let faceByPid = new Map();
 let selectedFace = null;         // target of single-face editing (roofs etc.)
 let selectedWall = null;         // target of wall editing
 let atlases = new Map();         // img -> {image: HTMLImage, work: canvas|null}
+let atlasTargets = {};           // img -> {width, height, quality}: the image to write (/api/faces, the rule)
 let changedFaces = new Set();    // changed pids (the one record of them; an atlas's are atlasFaces(img))
-let newAtlas = null;             // new-assignment mode (#119): {img, width, height} (untextured buildings only;
+let newAtlas = null;             // new-assignment mode (#119): {img} (untextured buildings only;
                                  // set = the mode is on: no automatic tone correction etc.)
 let footprintLayers = new Map();
 let photo = null;                // uploaded photo Image
@@ -290,7 +289,7 @@ async function loadTile(code) {
 
 function confirmDiscard() {
   if (changedFaces.size === 0) return true;
-  return confirm(t('tex.confirm_discard_move', 'You have unsubmitted edits. Discard them and move on? (PRs are created per building)'));
+  return confirm(t('tex.confirm_discard_move', 'You have unsent edits. Discard them and move on? (one proposal covers one building)'));
 }
 
 function clearSelection() {
@@ -332,6 +331,7 @@ async function selectBuilding(b, keep) {
     const res = await api(`/api/faces/${currentTile.code}/${encodeURIComponent(b.gid)}`);
     faces = res.faces;
     newAtlas = res.newAtlas || null;
+    atlasTargets = res.atlases;
     $('newAssignNote').style.display = newAtlas ? 'block' : 'none';
     walls = (res.walls || []).slice().sort((a, b2) =>
       (b2.s1 - b2.s0) * (b2.h1 - b2.h0) - (a.s1 - a.s0) * (a.h1 - a.h0));
@@ -366,7 +366,7 @@ async function loadAtlases() {
     if (newAtlas && img === newAtlas.img) {
       // New-assignment mode: locally generate a blank atlas at the server-planned size (no original image exists)
       const c = document.createElement('canvas');
-      c.width = newAtlas.width; c.height = newAtlas.height;
+      c.width = atlasTargets[img].width; c.height = atlasTargets[img].height;
       const ctx = c.getContext('2d');
       ctx.fillStyle = '#b7bcc3'; ctx.fillRect(0, 0, c.width, c.height);
       const image = await loadImage(c.toDataURL('image/png'));
@@ -1134,12 +1134,12 @@ $('btnDiscard').onclick = () => {
   }
 };
 
-// ---- PR ----
+// ---- the proposal ----
 $('btnPr').onclick = () => {
   if (!selected || changedFaces.size === 0) return;
   document.querySelector('#modal h2').textContent =
-    newAtlas ? t('tex.modal_title_new', 'Create a pull request (new textures)')
-               : t('tex.modal_title_update', 'Create a pull request (texture update)');
+    newAtlas ? t('tex.modal_title_new', 'Send proposal (new textures)')
+               : t('tex.modal_title_update', 'Send proposal (texture update)');
   $('modalTarget').textContent =
     t('tex.modal_target', 'Target: {name} (tile {code} / this one building only)',
       { name: selected.buildingID || selected.gid, code: currentTile.code });
@@ -1162,7 +1162,7 @@ $('btnPr').onclick = () => {
   loadConfirm();
   $('modalBack').style.display = 'flex';
 };
-// Confirmation before commit / push / PR (hub-v1.2.1): account, name, destination — shown
+// Confirmation before the send (hub-v1.2.1): account, name, destination — shown
 // before the consent box; the send button stays off until both are in order.
 let submitBlocked = true;
 async function loadConfirm() {
@@ -1171,67 +1171,115 @@ async function loadConfirm() {
     t('common.confirm_loading', 'Collecting what this send will do…') + '</div>';
   let s;
   try { s = await api('/api/submission'); } catch (e) { box.innerHTML = `<span style="color:var(--danger)">❌ ${esc(e.message)}</span>`; return; }
-  // the policy of the city this proposal goes to (each city publishes its own)
-  if (/^[\w.-]+\/[\w.-]+$/.test(s.upstream || '')) document.getElementById('policyLink').href = `https://github.com/${s.upstream}/blob/main/docs/data-contribution-policy.md`;
-  const row = (k, v) => `<tr><th style="text-align:left;padding:2px 10px 2px 0;white-space:nowrap">${k}</th><td style="padding:2px 0;word-break:break-all">${v}</td></tr>`;
   submitBlocked = Boolean(s.blocked);   // the server says why nothing can be sent yet
   box.innerHTML = `<div style="font-size:12px;margin-top:8px;${submitBlocked ? 'color:var(--danger)' : ''}"><b>${submitBlocked
       ? esc(s.blocked)
       : t('common.confirm_lead', 'This is what will happen when you press "Send as shown":')}</b></div>` +
     `<table style="border-collapse:collapse;font-size:12px;margin:4px 0">` +
-    submissionRows(s, [[t('tex.confirm_faces', 'Faces changed'), String(changedFaces.size)]]).map(([k, v]) => row(k, v)).join('') +
-    `</table>`;
+    submissionRows(s, [[t('tex.confirm_faces', 'Faces changed'), String(changedFaces.size)]]).map(row => confirmRow(row,
+      '<th style="text-align:left;padding:2px 10px 2px 0;white-space:nowrap">', '<td style="padding:2px 0;word-break:break-all">')).join('') +
+    `</table>` + (submitBlocked ? '' : policyHtml(s));
   $('btnSubmit').disabled = submitBlocked || !$('ccAgree').checked;
 }
 $('ccAgree').onchange = () => { $('btnSubmit').disabled = submitBlocked || !$('ccAgree').checked; };
 $('btnCancel').onclick = () => { $('modalBack').style.display = 'none'; };
 
-function canvasToBase64(canvas) {
-  return new Promise(res => canvas.toBlob(blob => {
+// The image that is sent, as the rule asks: the pixel size and the JPEG quality the server names for
+// its atlas (atlasTargets). The other JPEGs of this page are previews and are not sent. + 0.4: whether
+// an engine rounds or truncates quality * 100, it lands on the quality asked.
+function jpegBlob(canvas, width, height, quality) {
+  let out = canvas;
+  if (width !== canvas.width || height !== canvas.height) {
+    out = document.createElement('canvas');
+    out.width = width; out.height = height;
+    out.getContext('2d').drawImage(canvas, 0, 0, width, height);
+  }
+  return new Promise(res => out.toBlob(res, 'image/jpeg', Math.min(1, (quality + 0.4) / 100)));
+}
+
+// A new texture (its target names `bytes`, what its proposal carries) that is written larger than that
+// is written again with fewer pixels, same quality and proportions, a step at a time down to the floor
+// (the last step); the bytes the browser actually wrote decide, whatever its encoder. The UVs are
+// fractions of the image, so the data does not change. What is still too large, the kit refuses.
+const FIT_LONG_SIDES = [1792, 1536, 1280, 1024];
+async function canvasToBase64(canvas, target) {
+  const width = target.width || canvas.width, height = target.height || canvas.height;
+  let blob = await jpegBlob(canvas, width, height, target.quality), smaller = false;
+  for (const side of FIT_LONG_SIDES) {
+    if (!target.bytes || blob.size <= target.bytes) break;
+    const scale = side / Math.max(width, height);
+    if (scale >= 1) continue;
+    blob = await jpegBlob(canvas, Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), target.quality);
+    smaller = true;
+  }
+  const data = await new Promise(res => {
     const fr = new FileReader();
     fr.onload = () => res(String(fr.result).split(',')[1]);
     fr.readAsDataURL(blob);
-  }, 'image/jpeg', 0.92));
+  });
+  return { data, smaller };
+}
+
+// A copy of an earlier send (openFromUrl, editor.js): the images the commit holds are drawn onto the faces that were
+// changed and still belong to the atlas they were changed in; nothing is sent, the photo and its tone are not kept.
+// A face that does not fit today's data is named.
+async function showCopy(copy) {
+  for (const sent of copy.images) {
+    const pids = copy.faces.filter(pid => faceByPid.get(pid).img === sent.orig);
+    if (!pids.length) continue;
+    const image = await loadImage(`/api/copy-image/${encodeURIComponent(earlier)}?path=${encodeURIComponent(sent.path)}`);
+    commitFaces(pids, () => (f, work) => {
+      const from = uvBox(f.uv, image.naturalWidth, image.naturalHeight), to = uvRect(f);
+      work.getContext('2d').drawImage(image, from.x, from.y, from.w, from.h, to.x, to.y, to.w, to.h);
+    });
+  }
+  $('prReason').value = copy.reason;
+  renderFaces();
+  renderChangeBar();
+  copyNote([t('common.copy_note', 'This is the copy of a proposal you sent earlier. Nothing is sent until you send it again; it then becomes a new proposal.'),
+    ...copy.left.map(pid => t('tex.copy_left', 'Not taken over: face {pid} (it is no longer in the atlas it was changed in).', {pid}))]);
 }
 
 $('btnSubmit').onclick = async () => {
   $('btnSubmit').disabled = true;
-  $('modalResult').innerHTML = '<span class="spinner"></span> ' +
-    t('tex.pr_progress', 'Generating images → apply → branch → commit → push → PR …');
+  $('modalResult').innerHTML = sendingHtml();
   try {
     const images = [];
+    let smaller = false;
     for (const [img, a] of atlases.entries()) {
       if (a.work && atlasFaces(img).length) {
-        images.push({ orig: img, data: await canvasToBase64(a.work) });
+        const written = await canvasToBase64(a.work, atlasTargets[img]);
+        images.push({ orig: img, data: written.data });
+        smaller = smaller || written.smaller;
       }
     }
     const res = await api('/api/pr', {
       tile: currentTile.code,
       gid: selected.gid,
       faceCount: changedFaces.size,
+      faces: [...changedFaces],   // kept with the copy: the images alone do not say which faces were changed
+      earlier,
+      policyVersion: shownPolicy,
       reason: $('prReason').value,
       consentCC0: $('ccAgree').checked,
       images,
     });
-    let html = t('tex.pr_result_branch', '✅ Branch {branch} (commit {commit})',
-      { branch: `<b>${esc(res.branch)}</b>`, commit: esc(res.commit) });
-    if (res.prUrl) html += '<br>' + t('tex.pr_created', 'Pull request created: ') +
-      `<a href="${res.prUrl}" target="_blank" rel="noopener">${esc(res.prUrl)}</a>`;
-    else if (res.compareUrl) html += `<br><a href="${res.compareUrl}" target="_blank" rel="noopener">` +
-      t('tex.pr_create_here', 'Create the pull request from here') + '</a>';
-    if (res.note) html += `<br><span style="color:var(--muted)">${esc(res.note)}</span>`;
-    $('modalResult').innerHTML = html;
+    $('modalResult').innerHTML = sentHtml(res) + (smaller
+      ? '<br>' + t('tex.image_fitted', 'The image was adjusted to a size that can be sent.') : '');
     for (const a of atlases.values()) a.work = null;
     changedFaces.clear();
     postToViewer({ type: 'clearPreviews' });
     renderChangeBar();
-    // Reload (after the PR we're back on main, so the original textures are shown)
-    const code = currentTile.code, gid = selected.gid;
-    const r2 = await api(`/api/tile/${code}`);
-    currentTile = r2.tile;
-    const b = currentTile.buildings.find(x => x.gid === gid);
-    if (b) selectBuilding(b, true);
+    // Reload (after the send the clone is back where it was, so the original textures are shown)
+    try {   // a failure here must not overwrite the message that the proposal was received
+      const code = currentTile.code, gid = selected.gid;
+      const r2 = await api(`/api/tile/${code}`);
+      currentTile = r2.tile;
+      const b = currentTile.buildings.find(x => x.gid === gid);
+      if (b) selectBuilding(b, true);
+    } catch (_) { /* the display stays as it is */ }
   } catch (e) {
+    earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
     $('modalResult').innerHTML = '<span style="color:var(--danger)">' +
       t('tex.pr_error', '❌ {msg}', { msg: esc(e.message) }) + '</span>';
     $('btnSubmit').disabled = false;
@@ -1849,7 +1897,7 @@ $('btnCamApply').onclick = () => {
   renderFaces();
   renderChangeBar();
   if (applied) alert(t('tex.applied_n_faces',
-    'Applied to {n} faces (before creating the PR you can add more from another photo)',
+    'Applied to {n} faces (before sending the proposal you can add more from another photo)',
     { n: applied }));
 };
 

@@ -59,5 +59,18 @@ class TestCurrentPr(unittest.TestCase):
         self.assertIs(current_pr(PAYLOAD, {}, fetch=lambda url: self.fail("no repository, no call")), PAYLOAD)
 
 
+class NoTextOffersWhatIsNotThere(unittest.TestCase):
+    """#115: nothing is re-run on request and there is no review screen; the texts reach the city's own pull requests."""
+
+    def test_no_text_names_a_rerun_a_retry_or_a_review_screen(self):
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        texts = [(root / "scripts/inspection_summary.py").read_text(encoding="utf-8")]
+        texts += [p.read_text(encoding="utf-8") for p in (root / "tools/i18n/catalogs/ci").glob("*.json")]
+        for text in texts:
+            self.assertIsNone(re.search(r"re-run|review screen|Retry the failed|Review-Bildschirm|レビュー画面|再実行", text, re.I))
+
+
 if __name__ == "__main__":
     unittest.main()

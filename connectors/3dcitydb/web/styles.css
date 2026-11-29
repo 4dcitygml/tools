@@ -25,5 +25,6 @@ input,textarea { display:block; width:100%; margin-top:5px; padding:9px; border:
 input::placeholder,textarea::placeholder { color:#8c959f; opacity:1; }
 textarea { min-height:72px; resize:vertical; }
 .hint,.loading { color:var(--muted); }.ok { color:var(--green); font-weight:600; }
+#error, .checks { white-space:pre-wrap; }
 #error { min-height:24px; color:var(--red); font-weight:600; }
 code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; } del { color:var(--red); } ins { color:var(--green); text-decoration:none; }

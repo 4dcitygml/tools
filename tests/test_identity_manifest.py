@@ -160,9 +160,9 @@ class IdentityManifestTest(unittest.TestCase):
             src = Path(tmp) / "2020.gml"
             src.write_bytes(raw)
             good = {"name": "2020", "uri": src.resolve().as_uri(), "sha256": sha256_hex(raw), "bytes": len(raw)}
-            self.assertEqual(fetch_material(good, Path(tmp)).resolve(), src.resolve())
+            self.assertEqual(fetch_material(good, Path(tmp), allow_local=True).resolve(), src.resolve())
             with self.assertRaises(SystemExit):
-                fetch_material({**good, "sha256": "0" * 64}, Path(tmp))
+                fetch_material({**good, "sha256": "0" * 64}, Path(tmp), allow_local=True)
 
 
     def test_boundary_without_any_shared_id_is_renumbered(self) -> None:

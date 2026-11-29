@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
-REPORT_MARKER = '<!-- citygml-review-report -->'
 FIELDS = ('change', 'evidence', 'checks', 'impact', 'recommendation')
 # The labels CI reads (Exchange Contract A9): the only labels of a report's context.
 LABELS = ('texture-override', 'identity-review', 'tooling')
-TEXT_LIMIT = 65535   # characters of a check run's output.text
+TEXT_LIMIT = 65535   # characters of a check run's output.text, and of its output.summary
+SEPARATOR = '\n\n'
+RESULT_ROOM = 300    # characters of the summary kept free for its result line
 
 
 def digest(value):
@@ -38,10 +40,6 @@ def pages(api, path, key=None):
     raise RuntimeError('GitHub pagination limit reached')
 
 
-def bot(comment):
-    return (comment.get('user') or {}).get('login') == 'github-actions[bot]' and (comment.get('user') or {}).get('type') == 'Bot'
-
-
 def encode_report(report):
     data = dict(report)
     data.pop('reportId', None)
@@ -50,7 +48,7 @@ def encode_report(report):
 
 
 def report_summary(report):
-    """The report for people: the ci-report check's output.summary and the report comment."""
+    """The report for people: the ci-report check's output.summary."""
     lines = ['## ' + report['heading'], '']
     for key in FIELDS:
         # Report contents are data. Escape HTML/comments so source text cannot
@@ -62,20 +60,60 @@ def report_summary(report):
     return '\n'.join(lines)
 
 
-def check_result(reason, report):
+def cut_text(text, size, cut):
+    """`text` cut to at most `size` characters: whole lines, a dangling code fence closed, `cut` last."""
+    kept = text[:max(size - len(cut) - 4, 0)]
+    kept = kept[:kept.rfind('\n') + 1]
+    if sum(line.startswith('```') for line in kept.split('\n')) % 2:
+        kept += '```\n'
+    return kept + cut
+
+
+def details_room(report):
+    """The characters of the check's summary left for the per-check texts after the report."""
+    return TEXT_LIMIT - len(report_summary(report)) - RESULT_ROOM
+
+
+def join_details(parts, room, cut):
+    """The run's per-check texts (Markdown) as one: each cut, by `cut_text`, to its share of
+    `room` (a short text keeps all of it and leaves its room to the longer ones). The full
+    texts stay in the analysis run's artifact."""
+    parts = [part.strip('\n') for part in parts if part.strip()]
+    left = room - len(SEPARATOR) * max(len(parts) - 1, 0)
+    size = {}
+    for n, i in enumerate(sorted(range(len(parts)), key=lambda i: len(parts[i]))):
+        size[i] = left // (len(parts) - n)
+        left -= min(len(parts[i]), size[i])
+    return SEPARATOR.join(parts[i] if len(parts[i]) <= size[i] else cut_text(parts[i], size[i], cut) for i in range(len(parts)))
+
+
+def check_result(reason, report, details=''):
     """The ci-report check's verdict, the one owner of its fields (A10): `reason` as carried,
     `conclusion` (success only for a current report whose state is pass), `external_id`, and
-    the output's `summary` (for people) and `text` (JSON version 2). A report that would not
-    fit the check run is not attached: the verdict is then `unavailable`. The localized
-    output.title is the caller's."""
+    the output's `summary` (for people: the report, the run's per-check texts `details`, the
+    result) and `text` (JSON version 2). A report that would not fit the check run is not
+    attached: the verdict is then `unavailable`; details that would not fit are left out. The
+    localized output.title is the caller's."""
     text = json.dumps({'version': 2, 'reason': reason, 'report': report}, ensure_ascii=False, separators=(',', ':'))
     if len(text) > TEXT_LIMIT:
         return check_result('unavailable', None)
+    result = f'Result: `{reason}`'
+    summary = report_summary(report) + '\n\n' + result if report else result
+    if report and details and len(summary) + len(details) + 2 <= TEXT_LIMIT:
+        summary = report_summary(report) + '\n\n' + details + '\n\n' + result
     return {'reason': reason,
             'conclusion': 'success' if reason == 'current' and report and report.get('state') == 'pass' else 'failure',
             'external_id': report['reportId'] if report else 'none',
-            'summary': (report_summary(report) + '\n\n' if report else '') + f'Result: `{reason}`',
+            'summary': summary,
             'text': text}
+
+
+def details_of(check, report):
+    """The per-check texts a ci-report check run carries after `report` in its summary ('' when none)."""
+    head = report_summary(report) + '\n\n' if report else None
+    summary = (check.get('output') or {}).get('summary') or ''
+    tail = re.fullmatch(r'(.*)\n\nResult: `[a-z-]+`', summary[len(head):], re.S) if head and summary.startswith(head) else None
+    return tail.group(1) if tail else ''
 
 
 def read_check(check):

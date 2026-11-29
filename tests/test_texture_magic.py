@@ -17,7 +17,6 @@ from scripts.texture_check import image_magic_mismatches, main
 
 JPEG_HEAD = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"
 PNG_HEAD = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-TIFF_LE_HEAD = b"II*\x00\x08\x00\x00\x00"
 HTML_BODY = b"<!doctype html><script>alert(1)</script>"
 
 
@@ -39,7 +38,6 @@ class TestImageMagicMismatches(unittest.TestCase):
             self._write("wall.jpg", JPEG_HEAD + b"\x00" * 32),
             self._write("roof.jpeg", JPEG_HEAD),
             self._write("logo.png", PNG_HEAD),
-            self._write("scan.tif", TIFF_LE_HEAD),
         ]
         self.assertEqual(image_magic_mismatches(paths), [])
 

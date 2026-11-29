@@ -53,7 +53,7 @@ class TestOperatorTools(unittest.TestCase):
         self.assertEqual(run("no_such_tool").returncode, 2)
         with tempfile.TemporaryDirectory() as t:
             event = Path(t) / "event.json"
-            event.write_text(json.dumps({"pull_request": {"body": "## Reason <!--sec:reason-->\nTODO\n"}}), encoding="utf-8")
+            event.write_text(json.dumps({"pull_request": {"body": "## Reason <!--sec:reason-->\n\n"}}), encoding="utf-8")
             by_entry = run("pr_reason", str(event))
             by_path = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "pr_reason.py"), str(event)],
                                      capture_output=True, text=True, cwd=REPO_ROOT)

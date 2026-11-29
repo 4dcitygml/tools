@@ -188,6 +188,21 @@ class TestUpdateManager(unittest.TestCase):
             runtime.reset_caches()
             self.assertIsNone(runtime.below_min_hub(self.tmp))   # a tools checkout is never below
 
+    def test_no_hub_older_than_v3_sends_to_a_city_that_has_moved_to_v3(self):
+        # a city that takes proposals as issues names a v3 hub in `min_hub` (city_declaration.takes_issues), and
+        # the editors refuse to send below it: no older hub's text (a reason of its own making) reaches such a city
+        for min_hub in ("hub-v3.0.0", "hub-v3.0.0-rc.1"):
+            (self.tmp / "4dcitygml.json").write_text(json.dumps({"repo": "o/r", "min_hub": min_hub}))
+            for running in ("hub-v1.5.0", "hub-v2.0.0", "hub-v2.9.9"):
+                with patch.dict(os.environ, {"CITYGML_HUB_TAG": running}), self.subTest(min_hub=min_hub, running=running):
+                    runtime.reset_caches()
+                    self.assertEqual(runtime.below_min_hub(self.tmp), min_hub)
+                    with self.assertRaisesRegex(RuntimeError, min_hub):
+                        runtime.require_min_hub(self.tmp)
+            with patch.dict(os.environ, {"CITYGML_HUB_TAG": min_hub}):
+                runtime.reset_caches()
+                runtime.require_min_hub(self.tmp)
+
     def test_min_hub_is_judged_again_after_the_sync(self):
         # the sync may bring the city's new min_hub: hub-v1.3.3 saw it only from the second start
         import git_sync
@@ -206,9 +221,8 @@ class TestUpdateManager(unittest.TestCase):
             snap = um.snapshot()
             self.assertEqual((snap["minHubOk"], snap["minHub"], snap["minHubFinal"]), (False, "hub-v1.5.0", True))
 
-    def test_the_editors_and_the_retry_refuse_below_min_hub(self):
-        for rel, needle in (("tools/attr_editor/app.py", "def send_proposal("),   # both editors send through it (S10)
-                            ("tools/hub/review.py", "def request_ci_retry(")):
+    def test_the_editors_refuse_below_min_hub(self):
+        for rel, needle in (("tools/attr_editor/app.py", "def send_proposal("),):   # both editors send through it (S10)
             text = (REPO_ROOT / rel).read_text(encoding="utf-8")
             body = text[text.index(needle):][:1500]
             self.assertIn("runtime.require_min_hub(self.root)", body, rel)

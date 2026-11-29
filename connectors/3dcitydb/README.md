@@ -39,7 +39,10 @@ The native plugin launcher requires Python 3.12 (or another supported Python
 The first button is deliberately read-only:
 
 1. **Sync**: export, normalize, semantic diff, minimal reconstruction, preview.
-2. **Create PR**: isolated worktree, one-building commit, push, `gh pr create`.
+2. **Send proposal**: isolated worktree, one-building commit on a branch cut from
+   the Sync base; the kit (`kit/`, interface A) sends that commit to the city named
+   by `4dcitygml.json` (`repo`) as an issue that carries it as a git bundle, with
+   the token of the `gh` login. The page shows the receipt number and the issue.
 
 If `psql` is available, versioning metadata is queried from the configured
 `FEATURE` table. If it is unavailable or a field is empty, the UI requires the

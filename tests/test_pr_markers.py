@@ -18,7 +18,8 @@ _spec.loader.exec_module(pr_markers)
 LITERAL = re.compile(r"<!--\s*(?:citygml|plateau|val3dity|cesium|status|cp|sec)[^>]*?-->")
 SCANNED = [*sorted((REPO_ROOT / "ci").glob("*.sh")),
            *sorted(p for p in (REPO_ROOT / "scripts").glob("*.py") if p.name != "pr_markers.py"),
-           REPO_ROOT / "tools" / "hub" / "app.py", REPO_ROOT / "tools" / "hub" / "review.py", REPO_ROOT / "tools" / "hub" / "session.py",
+           *sorted(p for p in (REPO_ROOT / "kit").rglob("*.py") if "tests" not in p.parts),
+           REPO_ROOT / "tools" / "hub" / "app.py", REPO_ROOT / "tools" / "hub" / "session.py",
            REPO_ROOT / "docs" / "exchange-contract.md"]
 PLACEHOLDERS = {"<!-- status:... -->", "<!--sec:key-->", "<!--cp:key-->"}   # prose that names the form, not a marker
 
@@ -39,7 +40,7 @@ class TestMarkersAreTheTable(unittest.TestCase):
         unknown = {}
         for path in SCANNED:
             for lit in literals(path):
-                if lit in pr_markers.KNOWN or any(p.fullmatch(lit) for p in pr_markers.KNOWN_PATTERNS):
+                if lit in pr_markers.KNOWN:
                     continue
                 unknown.setdefault(path.relative_to(REPO_ROOT).as_posix(), []).append(lit)
         self.assertEqual(unknown, {}, "markers outside scripts/pr_markers.py")
@@ -49,15 +50,17 @@ class TestMarkersAreTheTable(unittest.TestCase):
         for marker in pr_markers.COMMENT_MARKERS:
             self.assertIn(marker, doc, marker)
 
-    def test_the_report_marker_is_the_contract_masters(self):
+    def test_the_report_is_no_comment(self):
+        # the report travels in the ci-report check alone: neither side holds a marker for a report comment
         spec = importlib.util.spec_from_file_location("contract", REPO_ROOT / "tools" / "hub" / "operator_explanation.py")
         contract = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(contract)
-        self.assertEqual(pr_markers.REVIEW_REPORT, contract.REPORT_MARKER)
+        self.assertFalse(hasattr(pr_markers, "REVIEW_REPORT") or hasattr(contract, "REPORT_MARKER") or hasattr(contract, "bot"))
 
-    def test_forms(self):
-        self.assertEqual(pr_markers.checkpoint("schema"), "<!--cp:schema-->")
-        self.assertEqual(pr_markers.CHECKPOINT_RE.search("| x <!-- cp:file-scope --> |").group(1), "file-scope")
+    def test_the_anchors_and_requests_nothing_reads_are_gone(self):
+        # the per-row anchors of the inspection text and the marker of a re-inspection request had no reader
+        self.assertFalse(hasattr(pr_markers, "RETRY_REQUEST") or hasattr(pr_markers, "checkpoint") or hasattr(pr_markers, "CHECKPOINT_RE"))
+        self.assertNotIn("<!-- citygml-ci-retry-request -->", {*pr_markers.COMMENT_MARKERS})
 
 
 if __name__ == "__main__":

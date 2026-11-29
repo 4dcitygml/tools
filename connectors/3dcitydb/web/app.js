@@ -3,6 +3,7 @@
 let csrf = '';
 let plan = null;
 let prReady = false;
+const sent = new Set();   // buildings whose proposal was received, or may have arrived: no second send
 
 const el = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -57,13 +58,13 @@ el('sync').addEventListener('click', async () => {
     const count = plan.modified.length + plan.added.length + plan.deleted.length + plan.renamed.length;
     el('summary').innerHTML = count === 0
       ? '<p class="ok">Up to date. No semantic differences were found.</p>'
-      : `<p><strong>${count} building(s)</strong> have candidate changes. Choose an eligible change to prepare its pull request.</p>`;
+      : `<p><strong>${count} building(s)</strong> have candidate changes. Choose an eligible change to prepare its proposal.</p>`;
     el('changes').innerHTML = plan.changes.map((change, index) => {
       const attrs = (change.attribute_diffs || []).map(d =>
         `<li><code>${esc(d.path)}</code>: <del>${esc(d.old)}</del> → <ins>${esc(d.new)}</ins></li>`).join('');
       const eligible = change.status === 'modified' && !change.geometry_changed;
       const selector = eligible
-        ? `<button class="select-pr" data-building-id="${esc(change.id)}">Prepare PR</button>`
+        ? `<button class="select-pr" data-building-id="${esc(change.id)}">Prepare proposal</button>`
         : '<button disabled>Manual review required</button>';
       return `<article><div class="change-heading"><h3>${esc(change.id)} <small>${esc(change.status)}</small></h3>${selector}</div><ul>${attrs}</ul>${change.geometry_changed ? '<p>Geometry changed</p>' : ''}</article>`;
     }).join('');
@@ -96,7 +97,7 @@ function selectBuilding(id, readiness) {
   const metadata = plan.versioning[id] || {};
   el('changes').hidden = true;
   el('selection').hidden = false;
-  el('selectedBuilding').textContent = `Selected for PR: ${id} · official ${readiness.remote_sha.slice(0, 12)}`;
+  el('selectedBuilding').textContent = `Selected for proposal: ${id} · official ${readiness.remote_sha.slice(0, 12)}`;
   el('proposal').hidden = false;
   el('proposal').dataset.buildingId = id;
   el('author').value = metadata.updating_person || '';
@@ -106,9 +107,10 @@ function selectBuilding(id, readiness) {
   el('versioning').textContent = Object.keys(metadata).length
     ? 'Available 3DCityDB FEATURE versioning values have been filled in. Review them before publishing.'
     : 'No FEATURE versioning values were found. The gray text in each field shows which value would be filled automatically.';
-  el('createPr').disabled = !prReady;
+  el('createPr').disabled = !prReady || sent.has(id);
+  el('prResult').innerHTML = '';
   if (!prReady) {
-    el('versioning').textContent += ' This test repository has no official origin, so PR creation is disabled.';
+    el('versioning').textContent += ' This test repository has no official origin, so sending is disabled.';
   }
   el('proposal').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
@@ -122,20 +124,29 @@ el('changeSelection').addEventListener('click', () => {
 
 el('createPr').addEventListener('click', async () => {
   showError(null);
+  const id = el('proposal').dataset.buildingId;
   el('createPr').disabled = true;
-  el('createPr').textContent = 'Creating pull request…';
+  el('prResult').innerHTML = '<p>Sending. This takes about two minutes. Please keep this window open.</p>';
   try {
     const data = await api('/api/propose', {
       csrf,
-      buildingId: el('proposal').dataset.buildingId,
+      buildingId: id,
       publicAuthor: el('author').value,
       reason: el('reason').value,
       source: el('source').value,
       notes: el('notes').value,
     });
-    el('prResult').innerHTML = `<p class="ok">Pull request created: <a href="${esc(data.url)}" target="_blank" rel="noopener">${esc(data.url)}</a></p>`;
-  } catch (error) { showError(error); }
-  finally { el('createPr').disabled = !prReady; el('createPr').textContent = 'Create pull request'; }
+    sent.add(id);
+    const link = data.url ? ` <a href="${esc(data.url)}" target="_blank" rel="noopener">${esc(data.url)}</a>` : '';
+    const number = data.receipt ? ` (No. ${esc(data.receipt)})` : '';
+    el('prResult').innerHTML = data.unknown
+      ? `<p>The connection was lost while sending. Your proposal may have arrived${number}. Please do not send it again; check its state in the hub.${link}</p>`
+      : `<p class="ok">Your proposal has been received${number}. It will be published after the city's staff have looked at it.${link}</p>`;
+    if (data.checks) el('prResult').innerHTML += `<p class="checks">${esc(data.checks)}</p>`;   // the checks' notes (#106)
+  } catch (error) {
+    el('prResult').innerHTML = '';
+    showError(error);
+  } finally { el('createPr').disabled = !prReady || sent.has(id); }
 });
 
 loadStatus();

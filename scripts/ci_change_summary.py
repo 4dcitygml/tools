@@ -50,11 +50,11 @@ def _cell(value: Optional[str]) -> str:
     """Table cell. None (attribute added/deleted) renders as an em dash, everything else as code."""
     if value is None:
         return "—"
-    return f"`{value}`"
+    return md_report.code(value)
 
 
 def _render_modified(building: dict, lines: list[str]) -> None:
-    lines.append(f"#### `{building['id']}`")
+    lines.append(f"#### {md_report.code(building['id'])}")
     lines.append(
         f"- **Geometry**: {'changed ⚠️' if building.get('geometry_changed') else 'unchanged'}"
     )
@@ -70,7 +70,7 @@ def _render_modified(building: dict, lines: list[str]) -> None:
     lines.append("| path | Old | New |")
     lines.append("|---|---|---|")
     for d in shown:
-        lines.append(f"| `{d['path']}` | {_cell(d['old'])} | {_cell(d['new'])} |")
+        lines.append(f"| {md_report.code(d['path'])} | {_cell(d['old'])} | {_cell(d['new'])} |")
     if rest:
         lines.append(f"| … | {rest} more omitted | |")
     lines.append("")
@@ -79,7 +79,7 @@ def _render_modified(building: dict, lines: list[str]) -> None:
 def _render_id_list(buildings: list[dict], lines: list[str]) -> None:
     shown, rest = md_report.capped(buildings, MAX_BUILDINGS_PER_SECTION)
     for b in shown:
-        lines.append(f"- `{b['id']}`")
+        lines.append(f"- {md_report.code(b['id'])}")
     if rest:
         lines.append(f"- … {rest} more buildings omitted")
     lines.append("")
@@ -97,7 +97,7 @@ def _render_sections(diff_result: dict, lines: list[str]) -> None:
     for b in diff_result["buildings"]:
         by_status.get(b["status"], []).append(b)
 
-    lines.append(f"**File**: `{diff_result['new']}`")
+    lines.append(f"**File**: {md_report.code(diff_result['new'])}")
     lines.append(
         f"**Changed buildings**: {_LABEL['added']} {summary['added']} / "
         f"{_LABEL['deleted']} {summary['deleted']} / "
@@ -158,7 +158,7 @@ def render_ci(results: list[dict], preview_url: Optional[str] = None, unreadable
     if unreadable:
         lines.append("These changed files are not well-formed XML, so their changes cannot be listed "
                      "(see the CityGML format check):")
-        lines += [f"- `{path}`" for path in unreadable]
+        lines += [f"- {md_report.code(path)}" for path in unreadable]
         lines.append("")
     return _render_footer(preview_url, lines)
 

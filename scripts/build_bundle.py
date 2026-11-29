@@ -40,6 +40,13 @@ PACK_SUFFIXES = {".py", ".html", ".json", ".js", ".css"}
 # Team tools inside the editor folders that run from a tools checkout, not from the hub:
 # tone_battle needs scripts/retone_textures.py and Pillow, which the bundle does not carry (D9).
 CHECKOUT_ONLY = {"tools/tex_editor/tone_battle.py"}
+# What scripts/judge_change.py runs and imports (its rows, standard library only), beside the
+# shared modules below; tests/test_bundle.py judges a proposal from the bundle's layout alone.
+JUDGE_SCRIPTS = ("judge_change.py", "gate_result.py", "commit_building_scope.py", "repo_scope.py", "repo_git.py",
+                 "md_report.py", "texture_check.py", "validate_citygml.py", "extract_municipality.py",
+                 "reconstruct_minimal.py", "suggest_commit.py", "extract_building_preview.py", "reviewability_lint.py",
+                 "citygml_lint.py", "plausibility_lint.py", "diff_citygml.py", "citygml_constants.py",
+                 "provenance_manifest.py", "lifecycle_manifest.py")
 WINDOWS_SIZE_LIMIT = 70 * 1024 * 1024
 EXEC = 0o755
 PLAIN = 0o644
@@ -67,19 +74,39 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
     entries += [(p, f"{LIB}/{p.name}", PLAIN) for p in sorted(hub.glob("*.html"))]   # every screen of the hub
     entries.append((hub / "preset.json", f"{LIB}/preset.json", PLAIN))
     entries.append((hub / "operator_explanation.py", f"{LIB}/operator_explanation.py", PLAIN))   # the report contract (A10)
-    entries.append((hub / "review.py", f"{LIB}/review.py", PLAIN))   # the review screen (S13)
+    entries.append((hub / "city_screen.py", f"{LIB}/city_screen.py", PLAIN))   # the screen of the city's people on the issue
     entries.append((hub / "session.py", f"{LIB}/session.py", PLAIN))   # the account side and the process state (S13)
-    # the shared modules (the A5 classification table, the A10 marker table and the building
-    # identity rule are shared with CI)
-    for name in ("pr_classification.py", "pr_markers.py", "pr_reason.py", "building_identity.py", "citygml_dialect.py", "citygml_faces.py",
-                 "codelists.py", "safe_xml.py", "citygml_xml.py", "city_declaration.py", "release_tags.py"):
-        entries.append((repo_root / "scripts" / name, f"{LIB}/{name}", PLAIN))
+    # the shared modules, in program/scripts/ as in the source tree (runtime.py puts the folder on
+    # sys.path): the A10 marker table and the building identity rule
+    # are shared with CI, and the rows the editors judge a proposal by before they send are CI's own
+    # (judge_change.py and the scripts it runs, #106)
+    for name in ("__init__.py", "pr_markers.py", "pr_reason.py", "building_identity.py", "citygml_dialect.py",
+                 "citygml_faces.py", "codelists.py", "safe_xml.py", "citygml_xml.py", "city_declaration.py", "release_tags.py", "intake.py",
+                 *JUDGE_SCRIPTS):
+        entries.append((repo_root / "scripts" / name, f"{LIB}/scripts/{name}", PLAIN))
     # the dialect packs' interface and answers (the declaration reader asks them for the identity
-    # and CRS defaults, the editors for their data layout); a pack's operator tools stay out
+    # and CRS defaults, the editors for their data layout, the plausibility row for a pack's
+    # values that mean "unknown"); a pack's operator tools stay out
     entries += [(p, f"{LIB}/{p.relative_to(repo_root).as_posix()}", PLAIN)
-                for p in [repo_root / "dialects" / "__init__.py", *sorted((repo_root / "dialects").glob("*/pack.py"))]]
+                for p in [repo_root / "dialects" / "__init__.py", *sorted((repo_root / "dialects").glob("*/pack.py")),
+                          *sorted((repo_root / "dialects").glob("*/sentinels.py"))]]
+    # the schemas the judged rows read: the declaration's (file-scope), the manifests' (commit-scope)
+    for rel in ("schemas/city/4dcitygml.schema.json", "schemas/provenance/lifecycle.schema.json",
+                "schemas/provenance/bulk-manifest.schema.json"):
+        entries.append((repo_root / rel, f"{LIB}/{rel}", PLAIN))
     for name in ("runtime.py", "accounts.py", "git_sync.py", "shortcuts.py", "common.js", "common.css"):
         entries.append((repo_root / "tools" / name, f"{LIB}/{name}", PLAIN))
+    # the kit's packages that runtime.py (how a connection to GitHub is verified), the editors'
+    # send and the hub's list of proposals (interface A, proposer/propose.py, and what it reads), the screen of the
+    # city's people (issue_stage/issue_screen.py, and what it reads) and the texture editor (shared/image_head.py: the
+    # quality and pixel size of the image it writes) import
+    for rel in ("shared/__init__.py", "shared/gh_client.py", "shared/git_client.py", "shared/image_head.py", "interfaces/__init__.py",
+                "interfaces/handover_app.py", "interfaces/handover_issue.py", "interfaces/handover_pull_request.py",
+                "interfaces/handover_reply.py", "interfaces/handover_run.py", "interfaces/handover_screen.py", "issue_stage/__init__.py", "issue_stage/city_intake.py",
+                "issue_stage/issue_intake.py", "issue_stage/issue_publishable.py", "issue_stage/issue_receiving.py",
+                "issue_stage/issue_screen.py", "issue_stage/issue_showing.py", "proposer/__init__.py", "proposer/propose.py",
+                "proposer/proposal_sender.py", "proposer/proposal_status.py"):
+        entries.append((repo_root / "kit" / rel, f"{LIB}/kit/{rel}", PLAIN))
     # the per-user launchers the installer copies into place (citygml.sh keeps its execute bit)
     entries.append((repo_root / "install" / "release" / "citygml.sh", f"{LIB}/citygml.sh", EXEC))
     entries.append((repo_root / "install" / "release" / "citygml.ps1", f"{LIB}/citygml.ps1", PLAIN))

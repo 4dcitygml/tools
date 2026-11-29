@@ -2,7 +2,7 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
 """The hub's session: the account side (the OAuth device flow, the account chosen for the
-city, its fork) and the process state of one city, its clone, sync and setup (S13: split out of
+city) and the process state of one city, its clone, sync and setup (S13: split out of
 hub/app.py, code moved unchanged; the Hub is passed in as `Session.hub_class`)."""
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def load_preset() -> dict:
 # it via oauthClientId in preset.json or the CITYGML_OAUTH_CLIENT_ID environment
 # variable. If unset, fall back to gh.
 # --------------------------------------------------------------------------
-OAUTH_SCOPE = "public_repo"  # Necessary and sufficient for fork/push/PR on public repos (revert to "repo" when going private)
+OAUTH_SCOPE = "public_repo"  # enough to send a proposal to a public city (checked 2026-11-28; "repo" for a private one)
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
 
@@ -353,7 +353,7 @@ class AuthManager:
                     "connection and press the button again."))
             if "device_code" not in r:
                 raise RuntimeError(r.get("error_description") or tr(
-                    "hub.err_device_start", "Could not start connecting to GitHub"))
+                    "hub.err_device_start", 'Could not start connecting to GitHub. Check the internet connection and press the button again.'))
             self.user_code = r["user_code"]
             self.verify_url = r.get("verification_uri", "https://github.com/login/device")
             self.waiting, self.error = True, None
@@ -418,7 +418,7 @@ class AuthManager:
                     "access_denied": tr("hub.err_auth_denied",
                                         "The authorization was canceled. Please try again."),
                 }.get(err, r.get("error_description") or tr(
-                    "hub.err_auth_failed", "Could not connect"))
+                    "hub.err_auth_failed", 'Could not connect. Press the button again; if it fails again, tell the distributor.'))
             return
         with self.lock:
             self.waiting = False
@@ -433,9 +433,8 @@ class Session:
     """Everything this hub process knows about the one city it serves (contract §1): the
     city, its clone (once there is one), the account the city is bound to, the clone job
     of the setup screen, the background data sync and the version check. What GitHub said
-    about the account's copy of the city (fork) and about reaching the city (access) is
-    remembered for the account and the city it was asked for (scope), until an event —
-    account chosen or dropped, copy created — clears it."""
+    about reaching the city (access) is remembered for the account and the city it was asked
+    for (scope), until the account is chosen or dropped."""
 
     def __init__(self) -> None:
         self.city: "str | None" = None
@@ -444,7 +443,6 @@ class Session:
         self.setup = git_sync.CloneJob(clone_text, self.net_git_args, runtime.git_exe)
         self.sync = None
         self.updates = runtime.UpdateManager()
-        self.fork = runtime.Memo()
         self.access = runtime.Memo()
         self._activate_lock = threading.Lock()
 
@@ -463,8 +461,8 @@ class Session:
 
     def upstream(self) -> "str | None":
         """The city's owner/repo: the clone's own city once there is a clone, else the city
-        this session was started for. Fork lookup and creation used runtime.upstream_nwo()
-        without a clone, which is the practice city on a manual start (S18, F3b)."""
+        this session was started for (runtime.upstream_nwo() without a clone is the practice
+        city on a manual start, S18, F3b)."""
         if self.hub is not None:
             return runtime.upstream_nwo(self.hub.root)
         return self.city or runtime.upstream_nwo()
@@ -480,17 +478,8 @@ class Session:
         return runtime.git_args(net=True, store=accounts.store_for(self.login))
 
     def account_changed(self) -> None:
-        """The account was chosen or dropped: what was known about its copy is stale. With
-        a clone open, uploads must go to the new account's copy before anything else
-        happens (an editor may be launched right after this click), so the lookup and
-        the origin change run now, not in the background."""
-        self.fork.clear()
+        """The account was chosen or dropped: what GitHub said about reaching the city is stale."""
         self.access.clear()
-        if self.hub is not None and self.login:
-            try:
-                self.fork_nwo(fresh=True)
-            except (urllib.error.URLError, OSError):
-                pass   # offline: origin is checked again on the next lookup
 
     # ---- the clone ----
     def open_clone(self, root, *, sync: bool = False) -> "Hub":
@@ -499,6 +488,7 @@ class Session:
         Nothing is downloaded unasked."""
         root = Path(root).resolve()
         self.hub = self.hub_class(root, self)
+        git_sync.origin_to_city(root, runtime.upstream_url(root), log=print)   # a clone of v2 named the person's fork
         # the clone's own city or none (V1): a clone that names no city is not filed under the
         # city the launcher asked for
         self.city = runtime.clone_city(root)
@@ -514,13 +504,11 @@ class Session:
         return self.hub
 
     def _city_synced(self, state: dict) -> None:
-        """After the sync: judge min_hub on the synced config, and drop what was read before."""
+        """After the sync: judge min_hub on the synced config."""
         hub = self.hub
         if hub is None:
             return
         self.updates.set_min_hub(hub.root, final=True)
-        if state.get("state") in ("updated", "ref-moved"):
-            hub.city_data_changed()
 
     def start(self, root, city: "str | None", *, sync: bool = True) -> None:
         """What main() knows: the city the launcher asked for and the clone found for it (or None)."""
@@ -547,8 +535,9 @@ class Session:
                 return
             st.done = False
             st.error = tr("hub.err_clone_no_bldg",
-                          "No building data was found in the cloned destination: the city declares "
-                          "no data_dirs folder with CityGML files in its 4dcitygml.json")
+                          "The city's data was fetched, but it holds no building data: its 4dcitygml.json declares "
+                          "no data_dirs folder with CityGML files. Nothing can be done about that on this computer; ask the city. "
+                          "Try again only once the city has put data there")
 
     def default_dest(self) -> str:
         """Clone destination (decided without asking). Named after the city so several
@@ -573,70 +562,18 @@ class Session:
         login, upstream = scope
         return self.access.set(upstream_access(accounts.token_for(login), upstream), 5, key=scope)
 
-    def fork_nwo(self, *, fresh: bool = False) -> "str | None":
-        """The account's copy of the city (owner/repo), or None. Kept for a minute when
-        found, 10 seconds when not (the person may create it on GitHub meanwhile);
-        fresh=True asks again. A found copy becomes the clone's origin while its scope is still
-        the current one (an answer for an account dropped meanwhile does not move origin back)."""
-        scope = self.scope()
-        if scope is None:
-            return None
-        valid, val = self.fork.get(scope)
-        if valid and not fresh:
-            return val
-        login, upstream = scope
-        return self._remember_copy(scope, find_fork(accounts.token_for(login), login, upstream))
-
-    def create_copy(self) -> "tuple[str | None, str | None]":
-        """The setup screen's button: (owner/repo, error); the new copy is used like a found one."""
-        login, upstream = self.login, self.upstream()
-        if not upstream:
-            return None, tr("hub.err_no_city", "This copy of the data does not name its city (4dcitygml.json repo). "
-                            "Open the city's copy, or make a new one from the setup screen.")
-        nwo, err = create_fork(accounts.token_for(login) if login else "", login, upstream)
-        if nwo:
-            self._remember_copy((login, upstream), nwo)
-        return nwo, err
-
-    def _remember_copy(self, scope: tuple, found: "str | None") -> "str | None":
-        self.fork.set(found, 60 if found else 10, key=scope)
-        if found and self.hub is not None and self.scope() == scope:
-            self.hub.ensure_origin(found)
-        return found
-
-    def fork_or_none(self) -> "str | None":
-        """The account's copy, or None when GitHub cannot be asked right now (offline)."""
-        try:
-            return self.fork_nwo()
-        except (urllib.error.URLError, OSError):
-            return None
-
-    def copy_missing(self) -> bool:
-        """GitHub answered that the bound account has no copy of the city yet (offline: False,
-        the dashboard stays usable). The account screen then offers to create it."""
-        scope = self.scope()
-        if scope is None or self.fork_or_none():
-            return False
-        fresh, val = self.fork.get(scope)
-        return bool(fresh and val is None)
-
     def setup_state(self) -> dict:
-        """The whole setup-screen state (account, copy, clone job) as one payload."""
+        """The whole setup-screen state (account, access to the city, clone job) as one payload."""
         auth = self.account.state()
-        fork_checked = True
         try:
-            # Both only for a verified sign-in (auth["login"]); a saved but unverified account
+            # Only for a verified sign-in (auth["login"]); a saved but unverified account
             # (offline) is shown as "bound", nothing is asked.
-            fork = self.fork_nwo() if auth["login"] else None
-            # If the fork already exists, upstream is reachable too (avoid extra API calls)
-            access = True if fork else (self.upstream_ok() if auth["login"] else None)
+            access = self.upstream_ok() if auth["login"] else None
         except (urllib.error.URLError, OSError):
-            fork, access, fork_checked = None, None, False   # offline: the screen stays usable
+            access = None   # offline: the screen stays usable
         return {
             "ok": True,
             **auth,
-            "fork": fork,
-            "forkChecked": fork_checked,
             "access": access,
             "clone": self.setup.state(),
             "dest": self.default_dest(),
@@ -654,7 +591,6 @@ class Session:
             "city": self.city,
             "login": auth.get("login"),
             "chosen": auth.get("chosen"),
-            "fork": self.fork_or_none() if auth.get("login") else None,
             "clone": str(root) if root else None,
             "identity": accounts.clone_identity(root) if root else {"name": "", "email": ""},
             "machineIdentity": accounts.machine_identity(),
@@ -676,54 +612,6 @@ def upstream_access(token: str, upstream: str) -> bool:
     """Whether this token can reach the city repository upstream (owner/repo). Always 200 for a public repo."""
     code, _ = runtime.github_api(f"/repos/{upstream}", token)
     return code == 200
-
-
-def find_fork(token: str, login: str, upstream: str, name: "str | None" = None) -> "str | None":
-    """login's fork of the city repository upstream (owner/repo), or None if absent: the
-    repository login/<name> (the city's name unless told) counts only when GitHub names this
-    city as its parent (D-3a1: a fork of another city with the same name was adopted, origin
-    repointed to it and the push went there)."""
-    code, data = runtime.github_api(f"/repos/{login}/{name or upstream.split('/')[-1]}", token)
-    parent = str(((data or {}).get("parent") or {}).get("full_name") or "") if code == 200 else ""
-    if data.get("fork") and parent.lower() == upstream.lower():
-        return data.get("full_name")
-    return None
-
-
-def create_fork(token: str, login: "str | None", upstream: str) -> "tuple[str | None, str | None]":
-    """Create login's fork of the city repository upstream (or return the existing one).
-    Returns (owner/repo, error message). The session knows the login (it used to be fetched
-    again here, C7). Fork creation is asynchronous, so wait briefly and confirm the fork
-    materialized."""
-    if not token or not login:
-        return None, tr("hub.err_connect_first", "Connect to GitHub first")
-    existing = find_fork(token, login, upstream)
-    if existing:
-        return existing, None
-    # GitHub's fork request is idempotent: it answers with login's existing fork of this city
-    # (whatever it is called), or names the new one (renamed when the plain name is taken)
-    code, data = runtime.github_api(f"/repos/{upstream}/forks", token, method="POST", payload={})
-    if code not in (200, 201, 202):
-        msg = runtime.api_error(code, data)
-        if accounts.is_org_restriction(code, data):
-            msg = tr("hub.err_org_restricted",
-                     "The organization that hosts this city has not approved this tool yet. "
-                     "Ask an organization owner to grant it access (GitHub → Settings → "
-                     "Applications → this app → Organization access). You can keep editing "
-                     "meanwhile; sending waits until then.")
-        elif code == 404:
-            msg = tr("hub.err_upstream_unreachable",
-                     "The source data repository was not found on GitHub. It may "
-                     "not be published yet — contact the data maintainer")
-        return None, tr("hub.err_fork_failed", "Could not create the copy: {reason}", reason=msg)
-    name = str(data.get("full_name") or "").split("/")[-1] or None
-    for _ in range(20):  # wait up to 40 seconds for the fork to materialize
-        nwo = find_fork(token, login, upstream, name)
-        if nwo:
-            return nwo, None
-        time.sleep(2)
-    return None, tr("hub.err_fork_failed", "Could not create the copy: {reason}",
-                    reason=tr("hub.err_fork_pending", "GitHub has not finished the copy yet; try again in a minute."))
 
 
 # Settings screen (hub-v1.2.1): the effective values of THIS city, item by item.

@@ -5,7 +5,7 @@
 > the integrated front-end is just called "hub".
 
 A dashboard that **launches the attribute editor and texture editor from buttons on a single
-screen** and shows the status of your Pull Requests / Issues together with your achievement
+screen** and shows the state of your proposals and your issues together with your achievement
 badges. Submitters can use this as their entry point without thinking about "which script to
 run".
 
@@ -16,7 +16,7 @@ python3 tools/hub/app.py        # → opens http://localhost:8760 (or the next f
 ```
 
 The only dependency is the Python 3.9+ standard library. `gh` (GitHub CLI) is **not
-required**. Listing PRs / Issues requires a GitHub connection; if not connected, you can
+required**. Listing proposals and issues requires a GitHub connection; if not connected, you can
 choose the city's account on the account screen (below); a developer machine's `gh`
 sign-in is offered there as one of the choices, never used on its own.
 
@@ -28,16 +28,16 @@ entrance page — "one screen, one action" — and in addition there are **zero 
 | | Screen | User's action |
 |---|---|---|
 | 1 | Connect this computer to GitHub | [Connect] → check the 8-digit code → [Open GitHub] → approve in another tab → return to the original tab |
-| 2 | Create your own copy | [Create a copy] (`POST /repos/:owner/:repo/forks`) |
-| 3 | Import the data | [Import] (`git clone`, with a progress log) |
-| 4 | Ready | [Start] |
+| 2 | Import the data | [Import] (`git clone` of the city's repository itself, with a progress log) |
+| 3 | Ready | [Start] |
 
-- **We do not ask for the fork URL** (the tool knows where the fork is). **We do not ask for
-  name or email either** (they are fetched from GitHub and set automatically in `git config`;
+- Contributors have **no fork** (v3): a proposal is sent to the city as an issue through the
+  kit, so nothing is copied on GitHub and nothing is pushed. **We do not ask for
+  name or email** (they are fetched from GitHub and set automatically in `git config`;
   if the email is private, a noreply address is assembled).
   **We do not ask for the save location either** (defaults to Documents folder; changing it
   is folded into "Advanced settings").
-- Approval, fork creation, and clone completion are **detected automatically by polling** and
+- Approval and clone completion are **detected automatically by polling** and
   the screen advances (the user is never made to press "Next").
 - Immediately after obtaining the 8-digit code, no other tab is opened automatically. The user
   opens GitHub with a button only after reading, in the original tab, "close the GitHub tab
@@ -48,7 +48,7 @@ entrance page — "one screen, one action" — and in addition there are **zero 
   screen explains that it is unrelated to the Mac / Windows confirmations and that no extra
   action is needed.
 - For accounts that cannot yet reach the source data under the invitation model (private
-  repo), a **"Waiting for your invitation" screen** is shown instead of the fork screen: it
+  repo), a **"Waiting for your invitation" screen** is shown instead of the import screen: it
   displays the user's GitHub username in large text, and a **"Copy request text" button**
   copies a template message including the username to send to the maintainer
   (the user never has to compose the message). **Pending invitations are approved
@@ -102,9 +102,9 @@ start the tools again: the repository README, *Quick start*).
   the computer's global identity is shown in Settings but not used and not changed.
 - Without an account, network git commands still pass `-c credential.helper=`: the computer's
   credentials are never used, a push fails with a plain "no account is connected" message and
-  the editors point back to the hub's Settings. When the account of an existing clone changes,
-  `origin` is re-pointed at that account's fork (the copy step runs if the fork does not exist
-  yet); the upstream city is never touched.
+  the editors point back to the hub's Settings. `origin` is the city's repository; a clone
+  made by a hub before v3 (origin = the person's fork) gets the city as `origin` when the hub
+  opens it (`git_sync.origin_to_city`: that one setting, nothing else on the disk or on GitHub).
 - A token GitHub rejects (401) unbinds the account and says so ("was revoked");
   Settings → "Disconnect" / "Delete" remove the files on this computer (revoking on GitHub
   is Settings → Applications → Authorized OAuth Apps).
@@ -114,12 +114,10 @@ start the tools again: the repository README, *Quick start*).
   token into an account file, and offers to remove only what the earlier version wrote.
 - The label of "this computer's GitHub sign-in" is read from the GitHub CLI's own config file; its token is read only when that choice is pressed (`CITYGML_HUB_NO_GH=1` hides the choice). Proposals are opened with the city's account or on GitHub's own screen — the editors never call `gh pr create`. Every process scrubs the shell's git overrides (`GIT_AUTHOR_*`, `GIT_ASKPASS`, `GIT_SSH*`, …) at start.
 - If a city is hosted by an organization with **OAuth App access restrictions** (on by
-  default for new organizations), fork creation and PR creation answer 403 until an
-  organization owner grants the app access; the hub translates that message and points
-  at Organization access under the app's settings page.
+  default for new organizations), GitHub may answer 403 until an organization owner grants the
+  app access; GitHub's own message is shown.
 - The required scope is `public_repo`: **read and write access to the public repositories of
-  the user's account** — necessary and sufficient for fork / push / pull request on the public
-  city repos. Private repositories are not covered. The same write range is stated on the
+  the user's account** — enough to send a proposal (an issue) to a public city repository. Private repositories are not covered. The same write range is stated on the
   screen shown **before** authorization (`hub.setup_connect_scope`), so users know what they
   grant before pressing Authorize. (Only if a city repo ever goes private would this need to
   revert to `repo`.)
@@ -149,9 +147,9 @@ Consequences worth knowing:
   PR** (`/api/pr-preview`), so preview and PR cannot drift.
 - The generated ja/de title prefixes (`属性修正`/`テクスチャ`,
   `Attributkorrektur`/`Textur…`) deliberately match the one classification
-  table (`scripts/pr_classification.py`, shipped as `program/pr_classification.py`;
+  table (`scripts/pr_classification.py`, shipped as `program/scripts/pr_classification.py`;
   the comment markers the hub reads are `scripts/pr_markers.py`, shipped the same way)
-  that CI and the hub's `review_kind()` share, so even branch-less manual PRs
+  that CI and every client share, so even branch-less manual PRs
   classify; this pairing is contract-tested (`tests/test_repo_language.py`).
 - Squash-merged PRs carry the repo-language PR title into the history's title
   line (practice repositories are reset by their operators when needed; the `Building:` trailer
@@ -166,15 +164,18 @@ its only top-level item is `program/`, unpacked into `citygml-tools/citygml-hub/
 citygml-tools/
 ├─ citygml.sh | citygml.ps1        per-user launcher (copied from program/; the desktop icon runs it)
 └─ citygml-hub/<hub-vX.Y.Z>/program/
-      hub.py, index.html, review.html, setup.html, settings.html
-      runtime.py, accounts.py, git_sync.py, shortcuts.py, pr_classification.py, pr_markers.py, building_identity.py
+      hub.py, index.html, city-screen.html, setup.html, settings.html
+      runtime.py, accounts.py, git_sync.py, shortcuts.py
+      scripts/ (the modules shared with CI: pr_classification.py, pr_markers.py, building_identity.py, ...)
+      kit/ (the kit's packages: shared/gh_client.py, proposer/, issue_stage/, interfaces/, ...)
       attr_editor/, tex_editor/, i18n/, themes/, licenses,
       PortableGit/ and PythonPortable/ (Windows only)
 ```
 
 `runtime.py` is the one place that knows this layout, the person's files (settings,
-accounts, tools folder — all derived from HOME), the git and python to run, how a
-clone names its city and how GitHub is reached; the hub and the editors import it and
+accounts, tools folder — all derived from HOME), the git and python to run and how a
+clone names its city; how a connection to GitHub is verified (TLS) is the kit's
+`shared/gh_client.py`, which `runtime.py` asks. The hub and the editors import it and
 the other shared modules by name. The person's own Git configuration never decides
 which git runs: the identity is written into the clone and credentials are handed over
 per command (see `docs/client-runtime-contract.md`).
@@ -209,15 +210,15 @@ so what runs is always inspectable. The Windows zip bundles everything needed:
 | Feature | Description |
 |---|---|
 | **Tool launch** | Launches the attribute editor (:8765) / texture editor (:8766) as child processes and opens them in the browser. If already running, "Open". |
-| **First-time setup** | When there is no clone, proceeds through GitHub authentication (`/api/auth/start`) → fork creation (`/api/setup/fork`) → clone (`/api/setup/clone`) **with buttons only**. State is consolidated in `/api/setup/status`; the screen polls every 2 seconds and advances automatically. |
-| **Account / repository** | Shows the git branch, user, and GitHub connection status. Without an account, links to the account screen; "Settings" opens the per-city settings page (account, copy on GitHub, data folder, version, desktop icon, saved accounts, start over, how to remove the tools). |
-| **Your PRs / Issues** | Lists the PRs and Issues you created, with state (open/closed/merged) and **whether there was a response** (review/comments). Only transient CI failures with no data-side items to confirm can be "re-run" via automated inspection. Data defects are routed to automatic re-inspection after fixing; being behind the latest version is routed to re-importing. |
-| **Maintainer approval screen** | Groups the change proposals arriving from the attribute/texture editors by building ID and shows them in two states according to who works next: "waiting for approver confirmation" and "waiting for proposer action". The waiting state carries reason labels such as CI, approver, importing the latest version, or automated inspection in progress. All 11 checks — description, change unit, consistency with the latest version, CityGML format, geometry, attributes, topology, and so on — are shown as pass = green, not applicable = gray, failed = red. The topology check runs on each building's first time (and on geometry changes); later runs that do not change the shape are not applicable. CI never rejects a PR mechanically; it comments the items to confirm and works them out with the proposer. Approvers can also send confirmation comments from 5 templates or free text, recording change requests. Past history, Japanese attribute names, before/after values, supporting documents, the permanent 3D model, and Google Maps can all be checked on the same screen, and approval is recorded. The selected building ID is kept in the URL, so the same building is shown after a reload. `/review.html?demo=1` lets you try the operations without touching real data or the change history. |
-| **Achievement badges** | Shows a rank based on the number of merged PRs (✨→🌱→🌿→🌳→🏛️) and the remaining count to the next rank. |
+| **First-time setup** | When there is no clone, proceeds through GitHub authentication (`/api/auth/start`) → clone of the city (`/api/setup/clone`) **with buttons only**. State is consolidated in `/api/setup/status`; the screen polls every 2 seconds and advances automatically. |
+| **Account / repository** | Shows the git branch, user, and GitHub connection status. Without an account, links to the account screen; "Settings" opens the per-city settings page (account, data folder, version, desktop icon, saved accounts, start over, how to remove the tools). |
+| **Your proposals / issues** | Lists your proposals with their state as the kit reads it (`propose.mine`: being sent, being checked, waiting for review, to be sent again, returned with the city's reason, public, taken in, not taken up; pull requests you opened before proposals came as issues stay in the list), and your other issues with **whether there was a response** (comments). A proposal is its issue: the row leads there, where the city and you talk. A proposal that is taken in also leads to its published copy (the city's pull request). A proposal the checks found something in is shown as to be sent again, with what they found; one that is to be sent again (found something, returned, not taken up, or its checks did not finish) opens in its editor on the copy of what was sent with "Open again" (the editor starts as "Launch" starts it, with `&copy=<commit>` in its address), or the row says that the proposal is not kept on this computer. A copy that no row has (the checks on this computer stopped the send, or it may not have arrived) is listed at once with the same button; a row or copy that a later send replaces leaves the list. The list offers no re-run and shows no checks of the city's copy. |
+| **Screen of the city's people** | One screen, on the issue (`city-screen.html`, `city_screen.py`): the proposals that wait for the city's people and those published and waiting for their merge, and for one of them what its commit brings (before and after, images, what the machine asks to judge), THE result of the run on the issue, the 3D view of the building as it is now, and the building's earlier changes (read from git: the `Building:` trailers). The actions are the intake's reviewer commands, the same kit functions as `scripts/intake.py`: OK (the last OK the city's declaration asks for publishes), merge, return with a fixed reason, and close for a published copy that was closed without a merge. The proposal is received in the intake's own clone of the city (a bare clone made on first use under `~/.citygml/intake/`), with the account's own token. Nothing is written on a pull request. The city's own pull requests (a reset, a template sync) are a plain list that links to GitHub. Admin commands (`delete`, `delete-comment`) stay on the intake's command line. |
+| **Achievement badges** | Shows a rank based on the number of merged proposals (✨→🌱→🌿→🌳→🏛️) and the remaining count to the next rank. |
 | **Trouble / suggestions** | Links to the city repository's own "new issue" page on GitHub (`/issues/new/choose`), with the issue forms the city's organisation offers. Nothing is written from the hub itself. |
 
-The maintainer cards are shown only to a connected account that can approve in this city
-(write, maintain or admin on the city repository); residents do not see them. The check runs
+The maintainer card is shown only to a connected account that is of the city by the intake's own test
+(write or admin on the city repository); residents do not see it. The check runs
 when the dashboard connects, and an unreachable GitHub hides the cards. To hide them from a
 maintainer too, for example during a demo, use `/?admin=off` (`admin=0` and `admin=false` also
 hide them).
@@ -227,17 +228,18 @@ hide them).
 | File | Role |
 |---|---|
 | `app.py` | Local HTTP server (status, contribution API, child-process launch). Port 8760, stepping by +2 when taken by another city's hub; a hub already serving the same clone is reused. In the zip: `program/hub.py`. |
-| `review.py` | The review screen's model: open proposals as CI judged them, their checks, history and decisions (the Hub's review side). In the zip: `program/review.py`. |
-| `session.py` | The account side (OAuth device flow, the account chosen for the city, its fork) and the process state of one city (clone, sync, setup). In the zip: `program/session.py`. |
+| `city_screen.py` | The screen of the city's people (the Hub's screen side): it starts the kit's list, proposal and actions, and keeps the 3D view and the building's history. In the zip: `program/city_screen.py`. |
+| `session.py` | The account side (OAuth device flow, the account chosen for the city) and the process state of one city (clone, sync, setup). In the zip: `program/session.py`. |
 | `index.html` | Dashboard UI. In the zip: `program/index.html`. |
 | `setup.html` | Initial setup and the account screen (served while there is no clone, or no account for the city). |
-| `settings.html` | Per-city settings (account, copy on GitHub, data folder, version, desktop icon, how to remove the tools). |
-| `review.html` | Maintainer UI for per-building change-history review and approval. |
+| `settings.html` | Per-city settings (account, data folder, version, desktop icon, how to remove the tools). |
+| `city-screen.html` | The screen of the city's people on the issue. |
 
 - Each tool starts on its default port (`runtime.EDITOR_PORTS`: attr_editor=8765 / tex_editor=8766); if already
   listening, it is reused.
 - The GitHub API is called directly via REST / GraphQL with the standard library (no `gh` CLI
-  dependency). Contribution data is fetched in one request with the same GraphQL as gh
-  (including PR reviewDecision), cached for 30 seconds, with "Refresh" forcing a re-fetch.
+  dependency). The list is two searches of the kit's (the account's issues with their comments
+  and tied pull requests, and its pull requests), plus one request for the checks of the public
+  ones, cached for 30 seconds, with "Refresh" forcing a re-fetch.
 - Authentication uses the token of the account recorded for the city
   (`~/.citygml/auth/<login>.json`); `gh` is never consulted on its own.

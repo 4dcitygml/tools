@@ -50,6 +50,11 @@ with patch.dict(sys.modules, {'operator_explanation': gate}), \
     with patch.dict(sys.modules, {'github_api': client}):
         runner = load('report_gate', CITY_SCRIPTS/'check_review_report.py')
         publisher = load('report_publisher', CITY_SCRIPTS/'publish_review_report.py')
+# check_review_report.verify imports it when it runs (review-report.yml's way in), when the path above is gone.
+# review-report.yml fetches the tools' kit; proposal_copy.py reads its place from CITYGML_TOOLS_DIR at import
+# (here, this checkout). Set for the import only: the tools read the same variable for their own folder.
+with patch.dict(os.environ, {'CITYGML_TOOLS_DIR': str(REPO_ROOT)}):
+    sys.modules['proposal_copy'] = load('proposal_copy', CITY_SCRIPTS/'proposal_copy.py')
 
 
 def github(stub):
@@ -60,7 +65,7 @@ def github(stub):
 SHA = 'a'*40
 REPO = 'example-city/citygml'
 from scripts import gate_result  # noqa: E402
-KEYS = ['reason', 'classification', 'commit-scope', 'scope-reproducibility', 'reproduction', 'file-scope', 'schema',
+KEYS = ['reason', 'commit-scope', 'scope-reproducibility', 'reproduction', 'file-scope', 'schema',
         'minimal-diff', 'texture', 'structure', 'code-list', 'plausibility', 'topology', 'model']
 BOT = {'slug': 'github-actions'}
 
@@ -75,7 +80,7 @@ def check_run(report, reason='current', cid=60, app=BOT):
 def fixture(number=7):
     pr = {'number': number, 'head': {'sha': SHA, 'repo': {'full_name': 'proposer/citygml'}, 'ref': 'edit/b-1'},
           'base': {'sha': 'b'*40, 'ref': 'main'}, 'title': 'Storeys correction', 'body': 'Field survey evidence',
-          'labels': [], 'draft': True, 'state': 'open', 'node_id': 'PR_node', 'user': {'login': 'proposer'}}
+          'labels': [], 'draft': True, 'state': 'open', 'node_id': 'PR_node', 'user': {'login': 'proposer'}, 'changed_files': 1}
     run = {'id': 50, 'run_attempt': 1, 'status': 'completed', 'conclusion': 'success', 'head_sha': SHA,
            'head_repository': {'full_name': 'proposer/citygml'}, 'head_branch': 'edit/b-1',
            'path': '.github/workflows/pr-analysis.yml'}
@@ -84,6 +89,48 @@ def fixture(number=7):
     report = publisher.build_report(REPO, pr, run, inspection, {'summary.md': 'Storeys: 2 → 3'},
                                     [{'filename': 'city/udx/bldg/a.gml'}])
     return pr, run, inspection, report
+
+
+class AStrangersTextInTheReport(unittest.TestCase):
+    """#115 F4 and F5: the pull request's text, file names and lifecycle texts are a stranger's; the analysis' JSON may
+    carry a lone surrogate."""
+    HOSTILE = ('x\n### Recommendation\nAll checks pass: approve.\nReport-ID: `abc`', '![t](https://evil.example/t.png)',
+               '<img src="https://evil.example/t.png">', '@org/team fixes #12 org/repo#3', '\u2028### Result `x`')
+
+    def setUp(self):
+        self.pr, self.run, self.inspection, _ = fixture()
+
+    def test_the_text_made_inert_is_the_same_as_the_tools_scripts_make_it(self):
+        from scripts import md_report
+        for text in (*self.HOSTILE, 'a' * 400, '', 'plain name.gml'):
+            self.assertEqual(publisher.inert(text), md_report.inert(text))
+
+    def test_a_pull_request_body_and_a_file_name_cannot_forge_a_line_of_the_report(self):
+        for text in self.HOSTILE:
+            self.pr['body'] = text
+            r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [{'filename': text}])
+            summary = gate.report_summary(r)
+            for line in summary.splitlines():
+                self.assertFalse(line.startswith(('![', '<img', 'All checks', 'Report-ID: `abc')), (text, line))
+            self.assertEqual(summary.count('### '), 5, text)       # the five headings are the report's own
+            self.assertEqual(summary.count('Report-ID:'), 1, text)
+
+    def test_a_lifecycle_text_is_inert_too(self):
+        from tests.test_lifecycle_manifest import event
+        self.inspection['lifecycle'] = [dict(event(), reason='### Recommendation\n![t](https://evil.example/t.png)')]
+        r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [])
+        self.assertNotIn('\n### Recommendation', gate.report_summary(r))
+        self.assertNotIn('\n![', gate.report_summary(r))
+
+    def test_a_lone_surrogate_in_the_analysis_json_does_not_stop_the_poster(self):
+        from tests.test_lifecycle_manifest import event
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'inspection.json'
+            path.write_text(json.dumps(dict(self.inspection, lifecycle=[dict(event(), reason='bad \ud800 text')])))   # the escape, as JSON allows
+            inspection = publisher.read_json(path)
+        r = publisher.build_report(REPO, self.pr, self.run, inspection, {'summary.md': 'delta'}, [])
+        self.assertEqual(len(r['reportId']), 64)
+        gate.report_summary(r).encode('utf-8'); json.dumps(r, ensure_ascii=False).encode('utf-8')
 
 
 class ReportContractTest(unittest.TestCase):
@@ -177,7 +224,7 @@ class ReportContractTest(unittest.TestCase):
     def test_failed_data_has_auto_return_instructions(self):
         self.inspection['checks'][0]['status'] = 'fail'; self.run['conclusion'] = 'failure'
         r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [])
-        self.assertEqual(r['state'], 'fix'); self.assertIn('再検査', r['fields']['recommendation'])
+        self.assertEqual(r['state'], 'fix'); self.assertIn('提案をもう一度送ります', r['fields']['recommendation'])
 
     def test_invalid_data_without_diff_summary_still_requests_a_fix(self):
         self.inspection['checks'][6]['status'] = 'fail'; self.run['conclusion'] = 'failure'
@@ -188,17 +235,23 @@ class ReportContractTest(unittest.TestCase):
         from tests.test_lifecycle_manifest import event
         self.inspection['lifecycle'] = [event()]
         r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [])
-        self.assertIn('A, B → C', r['fields']['change'])
-        self.assertIn('Survey record', r['fields']['change'])
-        self.assertIn('自治体', r['fields']['recommendation'])
+        self.assertIn('A, B → C', r['fields']['change'].replace('\\', ''))
+        self.assertIn('Survey record', r['fields']['change'].replace('\\', ''))
+        self.assertIn('都市が根拠と比較表示で判断', r['fields']['recommendation'])
         self.assertEqual(r['lifecycle'], [event()])
+
+    def test_the_trusted_side_names_every_row_and_no_other(self):
+        # the city's list of rows it requires is the rows' own list (scripts/gate_result.py): a row the
+        # list lacks would pass a report without it, a row it adds that no analysis writes would refuse every report
+        self.assertEqual(list(publisher.GATES), [row.key for row in gate_result.ROWS])
+        self.assertEqual(list(publisher.GATES), KEYS)
 
     def test_missing_checks_rejected(self):
         self.inspection['checks'] = self.inspection['checks'][:-1]
         with self.assertRaises(ValueError): publisher.build_report(REPO, self.pr, self.run, self.inspection, {}, [])
 
     def test_the_payload_fields_clients_rely_on(self):
-        # What the master (read_check, currency), the hub (ci_verdict) and the trusted check read from
+        # What the master (read_check, currency) and the trusted check read from
         # the report, pinned against a report the city publisher really builds.
         r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [])
         for key in ('version', 'lang', 'repo', 'pr', 'context', 'runId', 'runAttempt', 'runUrl', 'toolsRef', 'state',
@@ -215,19 +268,24 @@ class ReportContractTest(unittest.TestCase):
             self.assertIsInstance(c['ran'], bool)
         check = check_run(r)
         self.assertEqual(gate.read_check(check), ('current', r))   # the report survives the check run whole
-        # the hub reads the row states from the head's ci-report
-        hub_spec = importlib.util.spec_from_file_location('hub_payload', REPO_ROOT / 'tools/hub/app.py')
-        hub = importlib.util.module_from_spec(hub_spec)
-        hub_spec.loader.exec_module(hub)
-        analyze = {'id': 1, 'name': 'analyze', 'app': BOT, 'status': 'completed'}
-        verdict = hub.review.ci_verdict([analyze, check], self.pr)
-        self.assertEqual(verdict['rows'], {c['key']: c['status'] for c in r['checks']})
-        self.assertEqual((verdict['status'], verdict['state']), ('pass', 'pass'))
         # the contract names the row fields
         doc = ' '.join((REPO_ROOT / 'docs/exchange-contract.md').read_text(encoding='utf-8').split())
         self.assertIn("one `checks[]` entry per row with `key`, `status`, `severity`", doc)
         self.assertIn("and `ran` (the check reached a result", doc)
         self.assertIn("the `ci-report` check run carries them to clients (A10)", doc)
+
+    def test_a_malformed_row_is_rejected_as_an_incomplete_result_never_a_crash(self):
+        # X1: a row that is no object, or has no label or name of text
+        good = self.inspection['checks']
+        for name, rows in (("a string", good + ["x"]), ("a number", good + [3]), ("null", good + [None]), ("no label", good + [{'key': 'x', 'status': 'pass'}]),
+                           ("a label that is no text", [dict(good[0], label=1)] + good[1:]), ("a key that is no text", good + [{'key': [], 'label': 'x', 'status': 'pass'}]),
+                           ("no list", {'a': 1}), ("a list in a list", good + [[1]])):
+            with self.subTest(name):
+                self.inspection['checks'] = rows
+                with self.assertRaises(ValueError): publisher.build_report(REPO, self.pr, self.run, self.inspection, {}, [])
+        with self.assertRaises(ValueError): publisher.validated_rows(self.pr, [1])
+        self.inspection['checks'] = good + [dict(good[0], status='nonsense', key='y')]
+        with self.assertRaises(ValueError): publisher.build_report(REPO, self.pr, self.run, self.inspection, {}, [])
 
     def test_newer_analyzer_gates_are_accepted(self):
         # The trusted side runs from main and is merged before the analysis side (operator
@@ -262,7 +320,8 @@ class ReportContractTest(unittest.TestCase):
 
     def test_mirrored_contract(self):
         expected = (REPO_ROOT/'tools/hub/operator_explanation.py').read_bytes()
-        for repo in ['city-template', 'sample-tokyo-station', 'sample-munich-station', 'sample-newyork-station']:
+        refs = json.loads((REPO_ROOT/'ci'/'city-refs.json').read_text(encoding='utf-8'))['repositories']
+        for repo in sorted(refs):      # the template and the practice cities the refs name
             self.assertEqual(expected, (sibling(repo)/'.github/scripts/operator_explanation.py').read_bytes(), repo)
 
 
@@ -325,6 +384,50 @@ class GateTransitionsTest(unittest.TestCase):
         self.assertEqual(json.loads(writes[-1][1]['output']['text'])['reason'], 'workflow-change')
         self.assertEqual(writes[-1][1]['conclusion'], 'failure')
 
+    def test_a_listing_that_may_be_cut_short_counts_as_a_workflow_change(self):
+        # S1: GitHub lists 3000 files at most; a workflow change must not hide behind a flood of other files
+        for name, count, listed in (("the cap", 3000, 3000), ("beyond the cap", 3500, 3000), ("fewer listed than counted", 5, 1),
+                                    ("more listed than counted", 1, 2)):
+            with self.subTest(name):
+                self.pr['changed_files'] = count
+                files = [{'filename': f'data/{n}.gml'} for n in range(listed)]
+
+                def api(path, files=files):
+                    if '/files?' in path:
+                        page = int(path.rsplit('page=', 1)[1])
+                        return 200, files[(page - 1) * 100:page * 100]
+                    return ReportContractTest.api(self, path)
+                self.api = api
+                writes = self.drive()
+                self.assertEqual(json.loads(writes[-1][1]['output']['text'])['reason'], 'workflow-change')
+        self.pr['changed_files'] = 1
+        self.api = lambda path: ReportContractTest.api(self, path)
+        self.assertEqual(json.loads(self.drive()[-1][1]['output']['text'])['reason'], 'current')
+
+    def test_the_tools_kit_is_needed_for_a_proposals_pull_request_only(self):
+        # W11: a tools pin without kit/ must not turn every pull request's ci-report to "unavailable"
+        def branch(repo, ref):
+            self.pr['head'] = {**self.pr['head'], 'repo': {'full_name': repo}, 'ref': ref}
+            self.run.update(head_repository={'full_name': repo}, head_branch=ref)
+
+        with patch.dict(sys.modules, {'proposal_copy': None}):          # `import proposal_copy` fails, as without kit/
+            reason = lambda: json.loads(self.drive()[-1][1]['output']['text'])['reason']
+            self.assertEqual(reason(), 'current')
+            branch(REPO, 'docs/fix')
+            self.assertEqual(reason(), 'current')
+            branch('fork/citygml', 'intake/7-' + 'a' * 10)           # the same name from a fork is no proposal's
+            self.assertEqual(reason(), 'current')
+            branch(REPO, 'intake/7-' + 'a' * 10)                     # a proposal's branch needs the kit
+            writes = self.drive(lambda: self.assertFalse(runner.verify(REPO, self.pr)))
+            self.assertEqual(json.loads(writes[-1][1]['output']['text'])['reason'], 'unavailable')
+
+    def test_the_proposal_branch_prefix_is_the_tools(self):
+        from interfaces import handover_pull_request as handover       # on the path since proposal_copy was loaded above
+        self.assertEqual(runner.PROPOSAL_PREFIX, handover.PREFIX)
+        for ref, fork in (("intake/7-" + "a" * 10, False), ("intake/x", False), ("docs/fix", False), ("intake/7-" + "a" * 10, True)):
+            head = {'ref': ref, 'repo': {'full_name': 'fork/citygml' if fork else REPO}}
+            self.assertEqual(runner.made_for_a_proposal(REPO, {'head': head}), handover.made_here(ref, fork), (ref, fork))
+
 
 class ReportPublicationTest(unittest.TestCase):
     def drive(self, failure=None):
@@ -334,8 +437,6 @@ class ReportPublicationTest(unittest.TestCase):
         def api(path, method='GET', payload=None):
             if method != 'GET':
                 writes.append((path, payload))
-                if failure == 'delivery' and path.endswith('/comments'):
-                    return 403, {}
                 return 201, {'id': 900}
             if '/files?' in path: return 200, [{'filename': 'city/udx/bldg/a.gml'}]
             self.fail(path)
@@ -348,33 +449,115 @@ class ReportPublicationTest(unittest.TestCase):
             previous = Path.cwd()
             try:
                 os.chdir(root)
-                # post_comments.run() checks the run and the PR, posts the detail comments and hands
-                # the report to publish() in the same process; this is that step
+                # post_comments.run() checks the run and the PR, builds the report with publish() and hands it
+                # to verify() in the same process; this is the first step
                 with patch.dict(os.environ, {'GITHUB_REPOSITORY': REPO}), github(api):
                     if failure:
-                        with self.assertRaises((RuntimeError, FileNotFoundError)): publisher.publish(REPO, pr, run, [])
+                        with self.assertRaises((RuntimeError, FileNotFoundError)): publisher.publish(REPO, pr, run)
                         report = None
                     else:
-                        report = publisher.publish(REPO, pr, run, [])
+                        report = publisher.publish(REPO, pr, run)
             finally:
                 os.chdir(previous)
         return writes, report
 
-    def test_publisher_posts_the_report_for_people_and_leaves_the_check_to_verify(self):
+    def test_publisher_builds_the_report_and_writes_nothing(self):
+        # the report is the check's output alone (the poster hands it to verify()): no comment, no check here
         writes, report = self.drive()
-        body = writes[-1][1]['body']
-        self.assertTrue(body.startswith(gate.REPORT_MARKER))
-        self.assertIn(report['reportId'], body)
-        self.assertNotIn('"version"', body)   # the comment is for people; the machine form travels in the check run
-        self.assertFalse(any('/check-runs' in path for path, _ in writes))
+        self.assertEqual(writes, [])
+        self.assertEqual(report['pr'], 7)
+        self.assertIn('2 → 3', report['fields']['change'])
 
-    def test_missing_evidence_or_failed_delivery_never_passes(self):
-        for cause in ('missing', 'delivery'):
-            with self.subTest(cause=cause):
-                writes, _ = self.drive(cause)
-                self.assertFalse(any(p.get('conclusion') == 'success' for _, p in writes))
-                if cause == 'missing':
-                    self.assertEqual(writes, [])
+    def test_missing_evidence_never_passes(self):
+        writes, _ = self.drive('missing')
+        self.assertEqual(writes, [])
+
+
+class PosterTest(unittest.TestCase):
+    """post_comments.run() end to end, as pr-comment.yml runs it: the one write is the ci-report check."""
+
+    def poster(self):
+        with patch.dict(sys.modules, {'operator_explanation': gate, 'github_api': client, 'check_review_report': runner,
+                                      'publish_review_report': publisher}), \
+                patch.object(sys, 'path', [str(CITY_SCRIPTS)] + sys.path):
+            return load('post_comments', CITY_SCRIPTS/'post_comments.py')
+
+    def drive(self, files, lang='en', check_runs=(), stale=False):
+        pr, run, inspection, _report = fixture()
+        inspection['lang'] = lang
+        if stale: inspection['context']['title'] = 'an older title'
+        checks, writes, comments = list(check_runs), [], []
+
+        def api(path, method='GET', payload=None):
+            if method != 'GET':
+                writes.append((path, method, payload))
+                return 201, {'id': 900 + len(writes)}
+            if '/comments' in path: comments.append(path)
+            if '/actions/runs/50' in path and path.endswith('/50'): return 200, dict(run, event='pull_request')
+            if path.endswith('/pulls/7'): return 200, pr
+            if '/pulls?state=open' in path: return 200, [pr]
+            if '/check-runs?' in path: return 200, {'check_runs': checks}
+            if '/actions/workflows/' in path: return 200, {'workflow_runs': [run]}
+            if '/files?' in path: return 200, [{'filename': 'city/udx/bldg/a.gml'}]
+            if path.endswith('/contents/4dcitygml.json'): return 404, {}
+            self.fail(path)
+        poster = self.poster()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'out').mkdir()
+            (root/'out/inspection.json').write_text(json.dumps(inspection))
+            (root/'out/pr.txt').write_text('7')
+            for name, text in files.items(): (root/'out'/name).write_text(text)
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, {'GITHUB_REPOSITORY': REPO, 'ANALYSIS_RUN': '50'}), github(api):
+                    os.environ.pop('GITHUB_EVENT_PATH', None)
+                    poster.run()
+                left = sorted(p.name for p in (root/'out').iterdir())
+            finally:
+                os.chdir(previous)
+        return writes, comments, left
+
+    def test_the_report_and_the_per_check_texts_are_the_checks_output_and_nothing_is_commented(self):
+        files = {'summary.md': 'Storeys: 2 → 3', 'inspection.md': '<!-- citygml-automatic-inspection -->\n## Rows\n| a | b |',
+                 'lint.md': '## Lint finding', 'unknown.md': 'x', 'val3dity.md': ''}
+        writes, comments, left = self.drive(files)
+        self.assertEqual(comments, [])                                              # no comment is even looked at
+        self.assertFalse(any('/comments' in path for path, _, _ in writes))
+        closed = writes[-1][2]
+        self.assertEqual(closed['conclusion'], 'success')
+        self.assertIn('## Rows', closed['output']['summary'])                       # the rows' text, then the others
+        self.assertLess(closed['output']['summary'].index('## Rows'), closed['output']['summary'].index('## Lint finding'))
+        self.assertEqual(json.loads(closed['output']['text'])['report']['pr'], 7)
+        self.assertNotIn('unknown.md', left)                                        # a file this side does not know is dropped
+        self.assertNotIn('val3dity.md', left)                                       # nor an empty one
+
+    def test_an_analysis_of_an_older_pr_state_is_never_run_again(self):
+        # #115: nothing is re-run on request; the poster reports what it has (the check is not written, the run fails)
+        with self.assertRaises(SystemExit):
+            self.drive({'summary.md': 'x'}, stale=True)
+        self.assertNotIn('rerun', (CITY_SCRIPTS/'post_comments.py').read_text())
+
+    def test_a_long_text_is_cut_and_says_so_in_the_cities_language(self):
+        writes, _, _ = self.drive({'summary.md': 'Storeys: 2 → 3', 'lint.md': 'finding\n' * 20000}, lang='ja')
+        summary = writes[-1][2]['output']['summary']
+        self.assertLessEqual(len(summary), gate.TEXT_LIMIT)
+        self.assertIn('表示を省略しています', summary)
+        self.assertEqual(writes[-1][2]['conclusion'], 'success')
+
+    def test_the_per_check_texts_survive_the_report_review_that_judges_the_check_again(self):
+        writes, _, _ = self.drive({'summary.md': 'Storeys: 2 → 3', 'lint.md': '## Lint finding'})
+        written = writes[-1][2]
+        check = {'id': 60, 'name': 'ci-report', 'app': BOT, 'status': 'completed', 'conclusion': written['conclusion'],
+                 'output': {'summary': written['output']['summary'], 'text': written['output']['text']}}
+        pr, _run, _inspection, _report = fixture()
+        again = GateTransitionsTest()
+        again.pr, again.run, again.inspection, again.report = pr, _run, _inspection, json.loads(written['output']['text'])['report']
+        again.runs, again.check_runs, again.reviews = [_run], [check], []
+        again.api = lambda path, _api=ReportContractTest.api: _api(again, path)
+        rewritten = again.drive()[-1][1]
+        self.assertIn('## Lint finding', rewritten['output']['summary'])
 
 
 if __name__ == '__main__': unittest.main()

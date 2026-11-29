@@ -40,7 +40,7 @@ def run_folder(env=os.environ) -> Path:
 
 @dataclass(frozen=True)
 class Row:
-    key: str             # the <!--cp:key--> anchor of the inspection comment (Exchange Contract A6)
+    key: str             # the row's name (Exchange Contract A6)
     label_key: str       # ci catalog key of the display name
     label: str           # English display name
     severity: str        # BLOCKING or ADVISORY
@@ -48,7 +48,6 @@ class Row:
 
 ROWS: tuple[Row, ...] = (
     Row("reason", "ci.check_reason", "Description and evidence", BLOCKING),
-    Row("classification", "ci.check_classification", "Change classification", BLOCKING),
     Row("commit-scope", "ci.check_commit_scope", "One change = one building", BLOCKING),
     Row("scope-reproducibility", "ci.check_scope_reproducibility", "Ward extraction reproducibility", BLOCKING),
     Row("reproduction", "ci.check_reproduction", "Bulk conversion reproduction", BLOCKING),

@@ -110,9 +110,10 @@ def _subset_root(xml_bytes: bytes, ids: set) :
     return root if kept else None
 
 
-def _city_crs(repo: Path) -> Optional[str]:
-    """The CRS the city's data is written in (its declaration's `crs`), or None when it declares none."""
-    return city_declaration.read(repo).crs
+def _city_crs(repo: Path, rev: Optional[str] = None) -> Optional[str]:
+    """The CRS the city's data is written in (its declaration's `crs`), or None when it declares none. With `rev` the declaration
+    is read from that commit's objects, so a repository without files of its own (the intake's bare clone) gives the real one."""
+    return city_declaration.read(repo, rev).crs
 
 
 def _file_crs(root) -> Optional[str]:
@@ -258,7 +259,7 @@ def gate_ci(repo: Path, base_sha: str, head_sha: str, gml_files: list, crs: Opti
     regressions: list = []
     checked = 0
     skipped = 0
-    declared = _city_crs(repo)
+    declared = _city_crs(repo, head_sha)
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
         for rel in gml_files:
@@ -313,7 +314,7 @@ def render(result: dict) -> str:
     lines.append("")
     for r in regs:
         codes = ", ".join(f"{c} {_CODE_LABEL.get(c, '')}".strip() for c in r["codes"]) or "unknown"
-        lines.append(f"- `{r['id']}` (`{r['file']}`, {r['was']}): {codes}")
+        lines.append(f"- {md_report.code(r['id'])} ({md_report.code(r['file'])}, {md_report.inert(r['was'])}): {codes}")
     lines += ["", "<sub>Uses the same error-code system as official val3dity (100-405)."
               f" Planarity tolerance is {VAL3DITY_PLANARITY_D2P_M} m."
               " Pre-existing defects of the source data are excluded by the diff-based approach.</sub>"]

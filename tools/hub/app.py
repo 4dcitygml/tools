@@ -6,7 +6,7 @@
 One process serves one city clone: it keeps the clone's main in line with the city
 repository (git_sync), launches the attribute and texture editors as child processes,
 holds the GitHub account the city is bound to (accounts), lists the person's own
-proposals, offers the review screen, and announces newer tool versions (applied at
+proposals, offers the screen of the city's people, and announces newer tool versions (applied at
 the next start). Everything it needs travels in its own folder (runtime.py and the
 other shared modules); a city clone carries no code.
 
@@ -28,7 +28,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -41,14 +40,16 @@ _SHARED = next((d for d in (APP_DIR, APP_DIR.parent) if (d / "runtime.py").is_fi
 if _SHARED is None:
     sys.exit("runtime.py is missing next to the hub: install the tools again with the one-line command")
 sys.path.insert(0, str(_SHARED))
-sys.path.insert(1, str(APP_DIR))   # the hub's own modules (review, the report contract): one folder in the bundle
+sys.path.insert(1, str(APP_DIR))   # the hub's own modules (the city's screen, the report contract): one folder in the bundle
 import runtime  # noqa: E402
 import accounts  # noqa: E402
-import git_sync  # noqa: E402
 import shortcuts  # noqa: E402
-import review  # noqa: E402  (the review screen, next to the hub)
+import city_screen  # noqa: E402  (the screen of the city's people on the issue, next to the hub)
 import session  # noqa: E402  (the account side and the process state, next to the hub)
-from review import attr_editor_module, attribute_labels, ci_retry_info, ci_verdict, graphql_check_runs, graphql_pr  # noqa: E402
+from city_screen import attr_editor_module, attribute_labels  # noqa: E402
+from proposer import propose  # noqa: E402  (the kit, put on sys.path by runtime: how a proposal stands)
+from issue_stage import issue_showing  # noqa: E402  (a sender's words, as they may be shown)
+from shared.gh_client import GitHub, GitHubError  # noqa: E402
 
 DEFAULT_PORT = 8760
 
@@ -58,7 +59,7 @@ tr = runtime.translator("hub")   # server-generated text of the hub in the displ
 
 # ---- One clone per city (hub-v1.2.0) ----
 # The environment variable set by the city's start script only selects WHICH clone
-# to use; the clone's own 4dcitygml.json defines the city (sync target, fork target,
+# to use; the clone's own 4dcitygml.json defines the city (sync target, where proposals go,
 # logo, theme). The two must agree, otherwise the clone is not adopted. Clones are
 # remembered per city under `cities[<owner/repo>]` (runtime.city_entry).
 
@@ -103,14 +104,14 @@ def running_hub_for(root, start: int = DEFAULT_PORT, step: int = 2, tries: int =
 TOOLS = {
     "attr_editor": {
         "label": "Attribute Editor",
-        "desc": "View and edit building attributes from the map and submit a PR",
+        "desc": "View and edit building attributes from the map and send a proposal",
         "path": "attr_editor/app.py",
         "port": runtime.EDITOR_PORTS["attr_editor"],
         "icon": "🏢",
     },
     "tex_editor": {
         "label": "Texture Editor",
-        "desc": "Replace facade photos (LOD2 textures) and submit a PR",
+        "desc": "Replace facade photos (LOD2 textures) and send a proposal",
         "path": "tex_editor/app.py",
         "port": runtime.EDITOR_PORTS["tex_editor"],
         "icon": "🖼️",
@@ -136,46 +137,29 @@ def tool_desc(key: str, t: dict) -> str:
     return t["desc"]
 
 
-# Merged PR count → achievement badge (threshold, emoji, name). Evaluated in descending order
+# Merged proposals → achievement badge (threshold, emoji, name's key and English). Evaluated in descending order
 BADGES = [
-    (30, "🏛️", "Maintainer class"),
-    (10, "🌳", "Veteran"),
-    (3, "🌿", "Regular contributor"),
-    (1, "🌱", "First commit achieved"),
-    (0, "✨", "Getting started (try sending a PR)"),
+    (30, "🏛️", ("hub.badge_maintainer", "Maintainer class")),
+    (10, "🌳", ("hub.badge_veteran", "Veteran")),
+    (3, "🌿", ("hub.badge_regular", "Regular contributor")),
+    (1, "🌱", ("hub.badge_first", "First commit achieved")),
+    (0, "✨", ("hub.badge_newcomer", "Getting started (try sending a proposal)")),
 ]
 
 
-def _badge_names() -> dict:
-    """Display names of achievement badges (threshold → name in the selected language)."""
-    return {
-        30: tr("hub.badge_maintainer", "Maintainer class"),
-        10: tr("hub.badge_veteran", "Veteran"),
-        3: tr("hub.badge_regular", "Regular contributor"),
-        1: tr("hub.badge_first", "First commit achieved"),
-        0: tr("hub.badge_newcomer", "Getting started (try sending a PR)"),
-    }
-
-
 def badge_for(merged: int) -> dict:
-    names = _badge_names()
     for i, (lo, emoji, name) in enumerate(BADGES):
         if merged >= lo:
             nxt = BADGES[i - 1] if i > 0 else None
-            return {
-                "emoji": emoji,
-                "name": names.get(lo, name),
-                "merged": merged,
-                "next": ({"at": nxt[0], "emoji": nxt[1],
-                          "name": names.get(nxt[0], nxt[2])} if nxt else None),
-            }
+            return {"emoji": emoji, "name": tr(*name), "merged": merged,
+                    "next": {"at": nxt[0], "emoji": nxt[1], "name": tr(*nxt[2])} if nxt else None}
     return {"emoji": "✨", "name": tr("hub.badge_newcomer_short", "Getting started"),
             "merged": merged, "next": None}
 
 
 
 
-class Hub(review.Reviews):
+class Hub(city_screen.Screen):
     """One city's dashboard over its clone. `session` is who it works as (S13: the global SESSION
     was read here): `login`, `github_login()` (token, login) and the clone's `sync`."""
 
@@ -183,37 +167,15 @@ class Hub(review.Reviews):
         self.root = root.resolve()
         self._session = session
         self._attribute_labels = attribute_labels()
-        self._attr_repo = None
-        self._attr_repo_lock = threading.Lock()
+        self._screen_kept: dict = {}   # what the screen received for the proposals it showed last, and their 3D views (city_screen)
         self._procs: dict[str, subprocess.Popen] = {}
         self._ports: dict[str, int] = {}   # tool ports used by this hub (city)
         self._repo_probe: dict[int, "tuple[float, bool]"] = {}  # port -> (timestamp, is our repo)
-        self._contributions = runtime.Memo()   # the account's PRs / issues, for that account (S18, F4)
+        self._contributions = runtime.Memo()   # the account's proposals / issues, for that account (S18, F4)
 
     # ---- Repository / account status ----
     def _git(self, *args: str) -> str:
         return runtime.git_output(self.root, *args)
-
-    def ensure_origin(self, fork_nwo: str) -> bool:
-        """Point `origin` at the account's fork (hub-v1.2.1: the account may change after the clone).
-
-        The upstream city is never touched (sync uses the clone's 4dcitygml.json);
-        only where edits are uploaded follows the chosen account. Returns True when changed."""
-        current = (self.nwo() or "").lower()
-        if not fork_nwo or not current or current == fork_nwo.lower():
-            return False   # unknown / non-GitHub remote (e.g. an SSH alias): never touched
-        if current.split("/")[-1] != fork_nwo.lower().split("/")[-1]:
-            return False   # another repository: not a copy of this city
-        # A clone made straight from the city (origin = the city, any transport) is repointed
-        # as well: with an account chosen, uploads go to that account's copy over HTTPS only.
-        if not runtime.git_exe():
-            return False
-        with git_sync.clone_lock(self.root):   # not while an editor pushes to origin (D18)
-            r = runtime.git(self.root, "remote", "set-url", "origin", f"https://github.com/{fork_nwo}.git")
-        if r.returncode == 0:
-            print(f"  origin → {fork_nwo} (the account's copy)")
-            return True
-        return False
 
     def nwo(self) -> "str | None":
         """origin's owner/repo (for GitHub links and the API)."""
@@ -332,7 +294,7 @@ class Hub(review.Reviews):
             ))
         return {"ok": True, "url": url, "port": port, "already": False}
 
-    # ---- Contributions (PRs / Issues) ----
+    # ---- Contributions (proposals / issues) ----
     def contributions(self, force: bool = False) -> dict:
         login = self._session.login
         fresh, data = self._contributions.get(login)
@@ -340,94 +302,72 @@ class Hub(review.Reviews):
             return data
         return self._contributions.set(self._fetch_contributions(), 30, key=login)
 
-    def city_data_changed(self) -> None:
-        """The sync brought new city data: models read from the old files are dropped (S18, F3:
-        the review screen's 3D view kept the files as they were before the sync)."""
-        with self._attr_repo_lock:
-            self._attr_repo = None
+    def kit_github(self, token: str) -> GitHub:
+        """The kit's GitHub client, the one way the list reaches GitHub (tests hand in the kit's
+        in-memory GitHub). It does not wait between tries: a refresh is the person's own try again."""
+        return GitHub(token, sleep=lambda _seconds: None)
 
-    # Fetch your own PRs / Issues in one request (same GraphQL API and same fields
-    # as gh pr list / gh issue list; no gh CLI dependency = works with the device-flow token).
-    _CONTRIB_QUERY = """query($qPr: String!, $qIssue: String!, $qMerged: String!) {
-      prs: search(query: $qPr, type: ISSUE, first: 100) {
-        nodes { ... on PullRequest {
-          number title body state url isDraft reviewDecision updatedAt baseRefName baseRefOid headRefOid
-          labels(first: 100) { nodes { name } }
-          commits(last: 1) { nodes { commit { checkSuites(first: 20) { nodes { app { slug }
-            report: checkRuns(last: 1, filterBy: {checkName: "ci-report"}) {
-              nodes { databaseId name status conclusion text } }
-            analysis: checkRuns(last: 1, filterBy: {checkName: "analyze"}) {
-              nodes { databaseId name status conclusion } } } } } } }
-        } }
-      }
-      issues: search(query: $qIssue, type: ISSUE, first: 100) {
-        nodes { ... on Issue {
-          number title state url updatedAt comments { totalCount } } }
-      }
-      merged: search(query: $qMerged, type: ISSUE, first: 1) { issueCount }
-    }"""
+    # A proposal that has to be sent again (the kit says so: `next` is "again") opens in its editor on the copy of what was sent, where this
+    # computer holds one; a copy that no row of the list has is listed at once (the kit matches them). No table of states here.
 
     def _fetch_contributions(self) -> dict:
-        # Proposals and issues live on the city repository (upstream); the clone's origin is
-        # the person's copy, where no PR ever exists.
+        """The account's proposals and how each stands, as the kit reads them (propose.mine), and
+        its other issues. A proposal is its issue: the row leads there, and the city's copy
+        (the pull request) is only a way beside it. A connection that fails is raised: the
+        screen says so and keeps the tools usable."""
+        # Proposals and issues live on the city repository (upstream).
         nwo = runtime.upstream_nwo(self.root)
         token, login = self._session.github_login()
+        empty = {"proposals": [], "issues": [], "merged": 0, "badge": badge_for(0)}
         if not nwo:   # a clone that names no city has no proposals anywhere (V1)
             return {"ok": False, "reason": tr("hub.err_no_city", "This copy of the data does not name its city (4dcitygml.json repo). "
-                               "Open the city's copy, or make a new one from the setup screen."), "login": login or None,
-                    "prs": [], "issues": [], "merged": 0, "badge": badge_for(0)}
+                               "Open the city's copy, or make a new one from the setup screen."), "login": login or None, **empty}
         if not token or not login:
             reason = tr("hub.err_gh_not_connected",
                         'GitHub is not connected (you can connect from "Connect to GitHub" '
                         "in the account section)")
-            return {"ok": False, "reason": reason, "login": None,
-                    "prs": [], "issues": [], "merged": 0, "badge": badge_for(0)}
-        code, data = runtime.github_api("/graphql", token, method="POST", payload={
-            "query": self._CONTRIB_QUERY,
-            "variables": {"qPr": f"repo:{nwo} author:{login} type:pr sort:updated",
-                          "qIssue": f"repo:{nwo} author:{login} type:issue sort:updated",
-                          # the count GitHub's search knows, whatever the list shows (D-3a8: the
-                          # badge counted the merged PRs among the latest 100 only)
-                          "qMerged": f"repo:{nwo} author:{login} type:pr is:merged"},
-        })
-        if code != 200 or "data" not in data:
-            errs = data.get("errors") or [{}]
-            reason = errs[0].get("message") or data.get("message") or f"HTTP {code}"
-            return {"ok": False,
-                    "reason": tr("hub.err_fetch_failed", "Fetch failed: {reason}", reason=reason),
-                    "login": login,
-                    "prs": [], "issues": [], "merged": 0, "badge": badge_for(0)}
-        prs = []
-        for p in data["data"]["prs"]["nodes"]:
-            if not p:
-                continue
-            # the verdict is the current judgement of an open proposal; a merged or closed one
-            # is history: GitHub's own state says it, and no report is read for it (A10)
-            verdict = ci_verdict(graphql_check_runs(p), graphql_pr(p)) if p["state"] == "OPEN" else None
-            check_status = verdict["status"] if verdict else ""
-            retry = ci_retry_info(verdict) if verdict else {}
-            prs.append({
-                "number": p["number"], "title": p["title"], "state": p["state"],
-                "url": p["url"], "draft": p.get("isDraft", False),
-                "review": p.get("reviewDecision") or "",
-                "updated": p.get("updatedAt", ""),
-                "reacted": bool(p.get("reviewDecision")),
-                "checkStatus": check_status,
-                "retry": retry,
-            })
-        issues = []
-        for i in data["data"]["issues"]["nodes"]:
-            if not i:
-                continue
-            n = (i.get("comments") or {}).get("totalCount", 0)
-            issues.append({
-                "number": i["number"], "title": i["title"], "state": i["state"],
-                "url": i["url"], "comments": n,
-                "updated": i.get("updatedAt", ""), "reacted": n > 0,
-            })
-        merged = int((data["data"].get("merged") or {}).get("issueCount") or 0)
+            return {"ok": False, "reason": reason, "login": None, **empty}
+        try:
+            kept = self._kept_copies(nwo)
+            found = propose.mine(self.kit_github(token), nwo, login, kept)
+        except GitHubError as exc:
+            if exc.status == 0:
+                raise
+            if exc.status in (401, 403):      # the account is the step
+                return {"ok": False, "reason": tr("hub.err_fetch_account", "GitHub did not accept the account @{login} for this city ({status}). "
+                                                  "Choose the account again in the settings.", login=login, status=exc.status), "login": login, **empty}
+            return {"ok": False, "reason": tr("hub.err_fetch_failed", "Fetch failed: {reason}", reason=str(exc)), "login": login, **empty}
+        for p in found["proposals"] + found["other"]:      # a title or a reason is somebody's words: nothing in it moves a cursor or turns the writing round
+            p["title"] = issue_showing.shown(str(p["title"]), line=True)
+            if "reason" in p:
+                p["reason"] = issue_showing.shown(str(p["reason"] or ""))
+        by_commit = {copy["commit"]: copy for copy in kept}
+        for p in found["proposals"]:
+            p["open"] = self._opening(by_commit.get(p["copy"])) if p["next"] == "again" else None
+        for one in found.pop("unsent"):     # a copy no row has: listed at once, as a row without a number
+            found["proposals"].append({**one, "receipt": None, "number": None, "url": None, "issue": None, "open": self._opening(by_commit[one["copy"]]),
+                                       "title": " ".join(part for part in (one["building"], one["tile"]) if part) or one["copy"][:8]})
+        found["proposals"].sort(key=lambda p: p["updated"], reverse=True)
+        merged = sum(p["status"] == "merged" for p in found["proposals"])
         return {"ok": True, "login": login, "nwo": nwo,
-                "prs": prs, "issues": issues, "merged": merged, "badge": badge_for(merged)}
+                "proposals": found["proposals"], "issues": found["other"], "merged": merged, "badge": badge_for(merged)}
+
+    def _kept_copies(self, nwo: str) -> list:
+        """What this computer kept of the proposals it sent to the city (one file per city beside the settings, written by the editors'
+        send): each record with its commit. [] when there is none."""
+        copies = runtime.read_copies(nwo)
+        return [{**record, "commit": commit} for commit, record in copies.items()
+                if isinstance(record, dict) and re.fullmatch(r"[0-9a-f]{40}", str(commit))] if isinstance(copies, dict) else []
+
+    def _opening(self, copy: "dict | None") -> "dict | None":
+        """Where "Open again" goes for a copy: {"tool", "tile", "bid", "copy"}, or None when it cannot be opened on this computer: no
+        copy here, or a texture copy whose commit this clone no longer holds (the editor reads the sent images from it)."""
+        if not copy:
+            return None
+        tool = "tex_editor" if copy.get("kind") == "texture" else "attr_editor"
+        if tool == "tex_editor" and runtime.git(self.root, "cat-file", "-e", "--", f"{copy['commit']}^{{commit}}").returncode:
+            return None
+        return {"tool": tool, "tile": copy.get("tile") or "", "bid": copy.get("building") or "", "copy": copy["commit"]}
 
 
 # --------------------------------------------------------------------------
@@ -457,10 +397,9 @@ class Handler(runtime.LocalHandler):
             if path == "/api/setup/status":
                 self._json(s.setup_state())
                 return
-            if s.hub is None or (path in ("/", "/index.html") and (not s.login or s.copy_missing())):
+            if s.hub is None or (path in ("/", "/index.html") and not s.login):
                 # While there is no clone, return the setup screen for every GET. With a clone
-                # but no account chosen for this city — or an account without its copy yet —
-                # the same page shows the account screen (and its "create your copy" step).
+                # but no account chosen for this city, the same page shows the account screen.
                 # the city this session is for (D-3a5 / D-3c2: always the practice city before)
                 city = s.upstream()
                 self._file("setup.html", {"UPSTREAM": f"https://github.com/{city}" if city else "", "DEFAULT_DEST": s.default_dest(),
@@ -469,8 +408,8 @@ class Handler(runtime.LocalHandler):
                 return
             if path in ("/", "/index.html"):
                 self._file("index.html")
-            elif path == "/review.html":
-                self._file("review.html")
+            elif path == "/city-screen.html":
+                self._file("city-screen.html")
             elif path == "/city-logo":
                 self._city_logo()
             elif path == "/review-viewer.html":
@@ -499,29 +438,19 @@ class Handler(runtime.LocalHandler):
                 self._json({"ok": True, "tools": s.hub.tools()})
             elif path == "/api/contributions":
                 self._json({"ok": True, **s.hub.contributions()})
-            elif path == "/api/reviews/permission":
-                self._json(s.hub.review_entry())
-            elif path == "/api/reviews/pending-runs":
-                self._json(s.hub.pending_runs())
-            elif path == "/api/reviews":
-                self._json(s.hub.review_queue())
-            elif re.fullmatch(r"/api/reviews/\d+/asset", path):
-                number = int(path.split("/")[3])
-                side = (query.get("side") or [""])[0]
-                asset_path = (query.get("path") or [""])[0]
-                data, mime = s.hub.review_asset(number, side, asset_path)
+            elif path == "/api/screen/permission":
+                self._json(s.hub.screen_entry())
+            elif path == "/api/screen":
+                self._json(s.hub.screen_queue())
+            elif re.fullmatch(r"/api/screen/\d+", path):
+                self._json(s.hub.screen_detail(int(path.rsplit("/", 1)[1])))
+            elif m := re.fullmatch(r"/api/screen/(\d+)/(content|views|history)", path):
+                self._json(getattr(s.hub, "screen_" + m[2])(int(m[1])))
+            elif m := re.fullmatch(r"/api/screen/(\d+)/(before|after)/api/building/([^/]+)/([^/]+)", path):
+                self._json({"ok": True, "building": s.hub.screen_model(int(m[1]), m[2], unquote(m[3]), unquote(m[4]))})
+            elif m := re.fullmatch(r"/api/screen/(\d+)/(before|after)/textures/(.+)", path):
+                data, mime = s.hub.screen_picture(int(m[1]), m[2], unquote(m[3]))
                 self._bytes(data, mime)
-            elif re.fullmatch(r"/api/building/[^/]+/[^/]+", path):   # any tile code; checked against the clone (D-3a2)
-                parts = path.split("/")
-                self._json({
-                    "ok": True,
-                    "building": s.hub.review_building_model(unquote(parts[3]), unquote(parts[4])),
-                })
-            elif path.startswith("/textures/"):
-                data, mime = s.hub.review_texture(unquote(path[len("/textures/"):]))
-                self._bytes(data, mime)
-            elif re.fullmatch(r"/api/reviews/\d+", path):
-                self._json(s.hub.review_detail(int(path.rsplit("/", 1)[1])))
             else:
                 self._error("not found", 404)
         except BrokenPipeError:
@@ -572,30 +501,20 @@ class Handler(runtime.LocalHandler):
                 self._json({"ok": True})
                 return
             if path == "/api/settings/forget":
-                # Forget this city's binding (account and clone registration). The clone folder stays.
-                city = s.city
+                # Forget this city's account choice. The clone's registration and the copies of what was sent stay (the next start asks for an account).
                 s.account.disconnect(delete=False)
-                runtime.city_entry(city, forget=True)
                 self._json({"ok": True})
-                return
-            if path == "/api/setup/fork":
-                try:
-                    nwo, err = s.create_copy()
-                except (urllib.error.URLError, OSError):
-                    nwo, err = None, tr("hub.err_github_offline",
-                                        "GitHub could not be reached. Check the internet connection and try again.")
-                self._json({"ok": err is None, "error": err, "nwo": nwo, "status": s.setup_state()})
                 return
             if path == "/api/setup/clone":
                 if s.hub is not None:
                     self._error(tr("hub.err_setup_done", "Setup is already complete"), 409)
                     return
-                nwo = s.fork_nwo() if s.account.state().get("login") else None
-                if not nwo:
-                    self._error(tr("hub.err_fork_first", "Create your own copy first"))
+                city = s.upstream()
+                if not city or not s.account.state().get("login"):
+                    self._error(tr("hub.err_connect_first", "Connect to GitHub first"))
                     return
                 dest = (body.get("dest") or "").strip() or s.default_dest()
-                s.setup.start(f"https://github.com/{nwo}.git", dest)
+                s.setup.start(f"https://github.com/{city}.git", dest)   # the city itself: no fork (v3)
                 self._json({"ok": True})
                 return
             if s.hub is None:
@@ -612,19 +531,9 @@ class Handler(runtime.LocalHandler):
                     self._error(str(e))   # the screen says what failed (common.shortcut_failed)
             elif path == "/api/refresh":
                 self._json({"ok": True, **s.hub.contributions(force=True)})
-            elif re.fullmatch(r"/api/reviews/\d+/decision", path):
-                number = int(path.split("/")[3])
-                self._json(s.hub.submit_review(number, demo=bool(body.get("demo"))))
-            elif re.fullmatch(r"/api/reviews/\d+/feedback", path):
-                number = int(path.split("/")[3])
-                self._json(s.hub.submit_review_feedback(
-                    number, str(body.get("message") or ""), demo=bool(body.get("demo")),
-                ))
-            elif re.fullmatch(r"/api/reviews/\d+/retry", path):
-                number = int(path.split("/")[3])
-                self._json(s.hub.request_ci_retry(
-                    number, demo=bool(body.get("demo")),
-                ))
+            elif re.fullmatch(r"/api/screen/\d+/(ok|merge|return|close|dismiss)", path):
+                _, _, _, number, action = path.split("/")
+                self._json(s.hub.screen_action(int(number), action, body))
             else:
                 self._error("not found", 404)
         except (ValueError, RuntimeError, FileNotFoundError) as e:

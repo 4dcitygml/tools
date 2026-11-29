@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -56,8 +57,9 @@ class TestContractDocMatchesCode(unittest.TestCase):
     contract must be updated in the same change."""
 
     def test_version_and_rfc2119(self):
-        self.assertIn("Exchange Contract v4.0.0", DOC)   # current version (title)
-        for published in ("v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
+        self.assertIn("Exchange Contract v5.0.0", DOC)   # current version (title)
+        self.assertIn("(this is v5.0.0;", DOC)
+        for published in ("v4.0.0", "v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
             self.assertIn(f"**{published}**", DOC)
 
     def test_city_repository_scope_a11(self):
@@ -77,6 +79,7 @@ class TestContractDocMatchesCode(unittest.TestCase):
         self.assertIn("reference clients", DOC)
         self.assertIn("re-implement a gate", DOC)
         self.assertIn("MUST show every open PR", DOC)
+        self.assertNotIn("classification", DOC[:DOC.index("## Contract changelog")].replace("nothing has to be classified", ""))
 
     def test_trailers_read_by_the_scope_gate_are_all_documented(self):
         # Every trailer the commit scope gate parses must appear in the contract, and vice versa (A2).
@@ -85,12 +88,12 @@ class TestContractDocMatchesCode(unittest.TestCase):
             self.assertIn(f"`{name}:`", DOC, name)
         self.assertIn("`Scope-Municipality:`", DOC)
 
-    def test_reinspection_request_interface(self):
-        # A8 mirrors pr-recheck.yml: marker and authorization (v4.0.0: no workflow options).
-        for token in ("<!-- citygml-ci-retry-request -->", "`OWNER`, `MEMBER` or `COLLABORATOR`"):
-            self.assertIn(token, DOC, token)
+    def test_reinspection_request_is_withdrawn(self):
+        # A8: no marker, no authorization rule: nothing in the code reads a request (pr-recheck.yml is gone)
         a8 = DOC[DOC.index("### A8."):DOC.index("### A9.")]
-        self.assertNotIn("citygml-retry-workflow", a8)
+        self.assertIn("Withdrawn.", a8)
+        for token in ("citygml-ci-retry-request", "citygml-retry-workflow", "`OWNER`"):
+            self.assertNotIn(token, a8)
 
     def test_labels_and_markers(self):
         for label in ("`texture-override`", "`identity-review`", "`tooling`"):
@@ -110,18 +113,18 @@ class TestContractDocMatchesCode(unittest.TestCase):
         self.assertTrue((REPO_ROOT / "schemas" / "provenance" / "bulk-manifest.schema.json").is_file())
 
     def test_reason_contract(self):
-        self.assertIn("<!--sec:reason-->", DOC)
-        for placeholder in ("please fill in", "not filled in", "記入してください",
-                            "未記入", "TODO", "TBD"):
-            self.assertIn(placeholder, DOC)
+        from scripts import pr_markers
+        self.assertIn(pr_markers.SECTION_REASON, DOC)      # the anchor is the one thing of A1 the code still holds
 
     def test_the_one_merge_a2_accepts_is_the_gates(self):
-        # T24: the merge GitHub's "Update branch" makes; the gate and A2 name the same test
+        # T24: the one merge the gate accepts (two parents, one in the base's history, an empty remerge diff); the
+        # gate and A2 name the same test, and no mechanism of GitHub's pull request page stands in the contract
         gate = (REPO_ROOT / "scripts" / "commit_building_scope.py").read_text(encoding="utf-8")
-        for token in ('"--remerge-diff"', '"--is-ancestor"'):
+        for token in ('"--remerge-diff"', '"--is-ancestor"', "len(parents) != 2"):
             self.assertIn(token, gate)
         self.assertIn("`git show --remerge-diff`", DOC)
-        self.assertIn('GitHub\'s "Update branch"', DOC)
+        for gone in ("Update branch", "behind_by"):
+            self.assertNotIn(gone, DOC[:DOC.index("## Contract changelog")])
 
     def test_trailer_names(self):
         for trailer in ("Building:", "Building-Added:", "Building-Deleted:",
@@ -130,20 +133,8 @@ class TestContractDocMatchesCode(unittest.TestCase):
         for change_type in ("lifecycle", "layout", "source-baseline", "scope-extract"):
             self.assertIn(change_type, DOC)
 
-    def test_classification_prefixes(self):
-        # The A5 table in the contract and the one table CI uses (scripts/pr_classification.py) are the same.
-        from scripts import pr_classification as pc
-        for cls in pc.NAME_CLASSES:
-            self.assertIn(f"`{cls}`", DOC)
-            for literal in pc.BRANCH_PREFIXES[cls] + pc.TITLE_PREFIXES[cls] + pc.TITLE_KEYWORDS[cls]:
-                self.assertIn(f"`{literal}`", DOC, literal)
-        ci = (REPO_ROOT / "ci" / "pr_analysis_main.sh").read_text(encoding="utf-8")
-        self.assertIn("scripts/pr_classification.py", ci)
-        self.assertIn("`other`", DOC)          # v3.0.0: `other` is an explicit class
-        self.assertIn("`classification`", DOC)  # and its gate
-
     def test_inspection_keys(self):
-        for key in ("reason", "classification", "commit-scope", "scope-reproducibility", "reproduction",
+        for key in ("reason", "commit-scope", "scope-reproducibility", "reproduction",
                     "file-scope", "schema", "minimal-diff", "texture", "structure",
                     "code-list", "plausibility", "topology", "model"):
             self.assertIn(f"`{key}`", DOC)
@@ -164,14 +155,6 @@ class TestContractTablesFollowTheCode(unittest.TestCase):
     """Maintainer decision 9 (2026-10-01): the code is the master of every list the contract
     restates; these tests keep the two equal in both directions (no generated tables)."""
 
-    def test_a1_headings_and_placeholders(self):
-        from scripts import pr_reason
-        self.assertEqual(ticks(between("CI falls back to these exact headings:", "New clients")),
-                         list(pr_reason.HEADINGS))
-        self.assertEqual(ticks(between("NOT contain a placeholder literal:", "The section holds")),
-                         list(pr_reason.PLACEHOLDERS))
-        self.assertIn(f"≥ {pr_reason.MIN_LENGTH} characters", DOC)
-
     def test_a2_change_types(self):
         from scripts.commit_building_scope import ACCEPTED_CHANGE_TYPES
         listed = set(ticks(between("The accepted values are exactly:", "Any other value")))
@@ -183,18 +166,9 @@ class TestContractTablesFollowTheCode(unittest.TestCase):
                                                        "`Identity-Evidence:` is read"))]
         self.assertEqual(sorted(listed), sorted(names))
 
-    def test_a5_classification_table(self):
-        from scripts import pr_classification as pc
-        for cls, prefixes in pc.BRANCH_PREFIXES.items():
-            row = next(line for line in DOC.splitlines() if line.startswith(f"| `{cls}` |"))
-            cells = [c.strip() for c in row.strip("|").split("|")]
-            self.assertEqual(ticks(cells[1]), list(prefixes), cls)
-            self.assertEqual(ticks(cells[2]), list(pc.TITLE_PREFIXES[cls]), cls)
-            self.assertEqual(ticks(cells[3]), list(pc.TITLE_KEYWORDS.get(cls, ())), cls)
-
     def test_a6_rows_severity_and_statuses(self):
         from scripts import gate_result as g
-        self.assertEqual(ticks(between("keyed by a\nstable `<!--cp:key-->` anchor:", "(`reproduction` =")),
+        self.assertEqual(ticks(between("one row per check, in this order:", "(`reproduction` =")),
                          [r.key for r in g.ROWS])
         self.assertEqual(set(ticks(between("Four rows are advisory:", "(a 3D preview"))) - {"warn", "fail"},
                          {r.key for r in g.ROWS if r.severity == g.ADVISORY})
@@ -214,17 +188,173 @@ class TestContractTablesFollowTheCode(unittest.TestCase):
         master = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(master)
         self.assertEqual(master.LABELS, pr_markers.LABELS)
-        driver = (REPO_ROOT / "ci" / "pr_analysis_main.sh").read_text(encoding="utf-8")
-        for label in (pr_markers.TEXTURE_OVERRIDE_LABEL, pr_markers.IDENTITY_REVIEW_LABEL):
-            self.assertIn(f'index("{label}")', driver)
+        owner = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")   # how the analysis judges (#106)
+        for name in ("TEXTURE_OVERRIDE_LABEL", "IDENTITY_REVIEW_LABEL"):
+            self.assertIn(f"pr_markers.{name} in self.labels", owner)
 
     def test_a10_markers_both_ways(self):
         import re
         from scripts import pr_markers
-        table = between("| Marker | Meaning |", "Whether a PR is behind")
+        table = between("| Marker | Meaning |", "A pull request made for a proposal is never updated")
         listed = set(re.findall(r"<!-- [a-z0-9-]+(?::[^>]*)? -->", table))
         self.assertEqual(listed, set(pr_markers.COMMENT_MARKERS))
 
 
+KIT = REPO_ROOT / "kit"
+if str(KIT) not in sys.path:
+    sys.path.insert(0, str(KIT))      # the kit's packages are top-level names (interfaces, issue_stage, shared)
+
+# A12's tables: the block between `<!-- from MODULE: NAME -->` and `<!-- end -->` is the table NAME of MODULE's
+# tables(), as the kit's definition writes it; the definition owns it, the contract never holds a copy of its own.
+KIT_TABLES = {("handover_issue", "entries"), ("handover_issue", "limits"), ("handover_issue", "kinds"),
+              ("handover_run", "outcomes"), ("issue_publishable", "refusals"),
+              ("handover_reply", "decisions"), ("handover_reply", "reasons"), ("handover_pull_request", "fair-copy"),
+              *(("handover_app", name) for name in ("send", "proposal", "status", "progress", "stages", "sent", "state",
+                                                    "error", "errors", "statuses"))}
+_KIT_BLOCK = re.compile(r"(<!-- from ([a-z_]+): ([a-z-]+) -->\n).*?(<!-- end -->)", re.S)
+
+
+def kit_definitions() -> dict:
+    from interfaces import handover_app, handover_issue, handover_pull_request, handover_reply, handover_run
+    from issue_stage import issue_publishable
+    return {m.__name__.split(".")[-1]: m for m in (handover_app, handover_issue, handover_reply, handover_pull_request,
+                                                    handover_run, issue_publishable)}
+
+
+def kit_table(module: str, name: str) -> str:
+    """A table of a kit definition as Markdown: (column heads, rows) or (column heads, rows, a sentence before it)."""
+    heads, rows, *lead = kit_definitions()[module].tables()[name]
+    lines = [lead[0], ""] if lead else []
+    return "\n".join(lines + ["| " + " | ".join(heads) + " |", "|" + "---|" * len(heads)]
+                     + ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows])
+
+
+def kit_written(text: str) -> str:
+    """`text` with every A12 block as the kit's definitions say it now."""
+    return _KIT_BLOCK.sub(lambda m: m.group(1) + kit_table(m.group(2), m.group(3)) + "\n" + m.group(4), text)
+
+
+class TestA12TablesAreTheKits(unittest.TestCase):
+    """A12 (v5.0.0): the names and limits of a proposal sent as an issue have one owner, the kit's
+    definitions (kit/interfaces/, kit/issue_stage/issue_publishable.py). The contract's tables are
+    written from them (`python3 tests/test_exchange_contract.py --write-kit-tables`) and this test
+    fails when one differs; the few facts A12 states in its sentences are held to their owners."""
+
+    def test_the_tables_are_the_definitions(self):
+        blocks = set(re.findall(r"<!-- from ([a-z_]+): ([a-z-]+) -->", DOC))
+        self.assertEqual(blocks, KIT_TABLES)
+        self.assertEqual(kit_written(DOC), DOC, "a table of A12 differs from the kit: run this file with --write-kit-tables")
+
+    def test_the_facts_in_sentences_are_their_owners(self):
+        from interfaces import handover_app, handover_issue, handover_pull_request, handover_reply, handover_run
+        from issue_stage import issue_intake, issue_publishable
+        from scripts import building_identity, city_declaration, pr_markers
+        from shared.gh_client import MAIL_WAIT
+        a12 = " ".join(between("### A12.", "## Part B").split())      # sentences, whatever their line breaks
+        self.assertIn(f"Wait at least {MAIL_WAIT} seconds (the kit waits {MAIL_WAIT})", a12)
+        self.assertIn("`" + handover_issue.STUB.format(part="i", parts="n") + "`", a12)
+        self.assertIn(f"`<id>+<login>{issue_publishable.NOREPLY}`", a12)
+        self.assertIn(f"`{handover_pull_request.PREFIX}<issue>-<commit>`", DOC)
+        self.assertIn(", ".join(f"`{name}`" for name in handover_reply.OF_THE_CITY[:-1]) + f" or `{handover_reply.OF_THE_CITY[-1]}`", a12)
+        self.assertIn(f"`{handover_reply.RETURNED}`", a12)
+        self.assertIn(f"`{handover_reply.CLOSED}`", a12)
+        self.assertEqual(handover_run.LATE, 2 * 3600)                              # "two hours": the time after which unfinished is stalled
+        self.assertIn("two hours", a12)
+        self.assertIn("2 when the city does not say", a12)
+        self.assertEqual(issue_intake.NEEDED, 2)
+        self.assertEqual(handover_run.OUTCOMES.keys(), {"success", "failure", "error"})
+        states = between("| Status | What GitHub holds |", "\n\n")
+        self.assertEqual([ticks(line)[0] for line in states.splitlines() if line.startswith("| `")], list(handover_app.STATUSES))
+        self.assertIn(f"`hub-v{city_declaration.ISSUES_FROM}.0.0`", between("### A11.", "### A12."))
+        # the one check of a proposal's pull request is named as the kit names it, and the trailer as the editors write it
+        self.assertIn(f"`{handover_pull_request.CHECK}`", between("### A10.", "### A11."))
+        self.assertEqual(handover_issue.RIGHTS_TRAILER, building_identity.rights_text_trailer("2026-11-29").split(":")[0])
+        self.assertIn(handover_issue.REASON_ANCHOR, DOC)
+        self.assertEqual(handover_issue.REASON_ANCHOR, pr_markers.SECTION_REASON)
+
+    def test_the_reason_rule_is_the_codes(self):
+        # A1: the section is found by the exact string and holds something once comments are out; nothing else is judged
+        from scripts import pr_reason
+        self.assertTrue(pr_reason.acceptable("## Why <!--sec:reason-->\n\nx"))
+        self.assertFalse(pr_reason.acceptable("## Why <!--sec:reason-->\n\n<!-- note -->\n"))
+        self.assertFalse(pr_reason.acceptable("## Summary of changes\n\nA long reason that has no anchor."))
+        self.assertTrue(pr_reason.acceptable("## Why <!--sec:reason-->\n\nTODO"))
+
+    def test_the_bounds_and_the_rules_of_a_commit_are_the_machines(self):
+        # A12, the commit: the numbers in the sentences are the constants of the machine's judging
+        from interfaces import handover_pull_request as pr
+        from issue_stage import issue_publishable as ip
+        commit = " ".join(between("**The commit.**", "**The text of a proposal.**").split())
+        self.assertIn(f"at most {ip.MAX_FILES} changed files", commit)
+        self.assertIn(f"no image above {ip.MAX_IMAGE // 2**20} MB and no data file above {ip.MAX_DATA // 2**20} MB", commit)
+        self.assertIn(f"together at most {ip.MAX_TOTAL // 2**20} MB", commit)
+        self.assertIn(f"commit object at most {ip.MAX_COMMIT // 2**10} KiB", commit)
+        self.assertIn("1 to 60 characters", commit)
+        self.assertTrue(ip._PLAIN_NAME.fullmatch("a" * 60) and not ip._PLAIN_NAME.fullmatch("a" * 61))
+        for name in ("message-closes", "message-mention", "message-look", "message-nul", "message-text", "co-author", "signature", "other-header"):
+            self.assertIn(name, ip.REFUSALS)
+            self.assertIn(f"`{name}`", DOC)
+        self.assertTrue(pr.closes_an_issue("fixes #12") and pr.mentions("cc @someone") and pr.claims_a_look("Reviewed-by: x"))
+        self.assertTrue(ip.plain_path("a/b c.gml") and not ip.plain_path(".git/x") and not ip.plain_path("a//b"))
+        # a proposal names no Change-Type: the commit-scope row refuses one (scripts/judge_change.py, OWN_WORK)
+        judge = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")
+        self.assertIn("OWN_WORK.format(kinds", judge)
+
+    def test_the_words_an_ok_holds_and_who_counts(self):
+        # A12: the digest an OK names, who counts, and the limits one load of an issue may spend
+        import hashlib
+        import json
+        from interfaces import handover_reply
+        from issue_stage import issue_intake
+        self.assertEqual(handover_reply.words_digest("c" * 40, "Título", "text"),
+                         hashlib.sha256(json.dumps(["c" * 40, "Título", "text"], ensure_ascii=False).encode("utf-8")).hexdigest()[:40])
+        a12 = " ".join(between("### A12.", "## Part B").split())
+        self.assertIn("`json.dumps([id, title, text], ensure_ascii=False)`", a12)
+        self.assertIn(f"more than {issue_intake.EDIT_REQUESTS} further requests", a12)
+        self.assertIn(f"more than {issue_intake.PERMISSION_READS} accounts", a12)
+        import inspect
+        from shared import gh_client
+        self.assertIn('("admin", "write")', inspect.getsource(gh_client.of_the_city))     # `maintain` is GitHub's `write` in this answer
+
+    def test_the_run_and_its_findings(self):
+        # A12, the run: what its text holds and how it is cut; the workflow's start and its three jobs
+        from interfaces import handover_run
+        a12 = " ".join(between("**The run on the issue.**", "**What the city does.**").split())
+        self.assertIn(f"at most {handover_run.LINE} characters", a12)
+        self.assertIn(f"at most {handover_run.MAX_LINES} lines", a12)
+        self.assertIn(handover_run.FOUND, a12)
+        self.assertIn(handover_run.NOTED, a12)
+        self.assertIn(handover_run.MORE.format(more="n"), a12)
+        self.assertIn(handover_run.NOT_SHOWN, a12)
+        workflow = (KIT / "workflow" / "proposal-checks.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^  (read|judge|write):$", workflow, re.M), ["read", "judge", "write"])
+        self.assertEqual(re.findall(r"types: \[(\w+)\]", workflow), ["edited", "edited"])      # nothing else starts a run
+        self.assertEqual(handover_run.read("<!-- result v2 success x y -->")["outcome"], "error")    # a mark this reader cannot read is no pass
+
+    def test_a_second_send_is_the_kits(self):
+        # A12, sending again: the fields, the reply, the error and the look's limit
+        from interfaces import handover_app
+        from proposer import proposal_status
+        fields = [name for name, *_ in handover_app.MESSAGES["send"][2]]
+        self.assertEqual(fields[-3:], ["earlier", "earlier_receipt", "earlier_time"])
+        self.assertEqual([name for name, *_ in handover_app.MESSAGES["sent"][2]][-3:], ["arrived", "closed", "not_closed"])
+        a12 = " ".join(between("**Sending again after a send.**", "**The state of a proposal.**").split())
+        self.assertIn(f"at most {proposal_status.LOOK_REQUESTS} requests", a12)
+        self.assertIn(f"`{handover_app.UNKNOWN}`", a12)
+        self.assertIn("`earlier_receipt`", a12)
+
+    def test_the_rows_only_the_pull_request_runs(self):
+        # #106: scripts/judge_change.py owns which rows judge a proposal on a person's computer; A6 names the others
+        from scripts import gate_result, judge_change
+        only_there = [row.key for row in gate_result.ROWS if row.key not in judge_change.JUDGED]
+        named = between("**Before sending.**", "This keeps the loop short")
+        self.assertEqual(sorted(key for key in ticks(named) if key in {r.key for r in gate_result.ROWS} - {"schema"}), sorted(only_there))
+        self.assertIn("the XSD part of `schema`", " ".join(named.split()))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--write-kit-tables"]:      # rewrite A12's tables from the kit's definitions, all of it at once
+        path = REPO_ROOT / "docs" / "exchange-contract.md"
+        path.write_text(kit_written(path.read_text(encoding="utf-8")), encoding="utf-8")
+        sys.exit(0)
     unittest.main()

@@ -39,11 +39,13 @@ GROUPS: "dict[str, tuple[str, ...]]" = {
         "build_bundle", "verify_bundle", "build_common_tools", "release_guard", "release_tags",
     ),
     "CI gates (run by the city workflows)": (
-        "pr_classification", "pr_reason", "commit_building_scope", "repo_scope", "validate_citygml",
+        "pr_reason", "commit_building_scope", "repo_scope", "validate_citygml",
         "reconstruct_minimal", "reviewability_lint", "texture_check", "citygml_lint", "plausibility_lint",
         "topology_scope", "val3dity_gate", "extract_building_preview", "ci_change_summary",
-        "suggest_commit", "pr_comment_metadata", "gate_result", "md_report", "inspection_summary", "pr_event",
+        "suggest_commit", "gate_result", "md_report", "inspection_summary", "pr_event",
+        "judge_change",
     ),
+    "The city's intake (proposals sent through issues)": ("intake",),
 }
 
 
