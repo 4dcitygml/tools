@@ -131,7 +131,7 @@ class TestTrailers(unittest.TestCase):
                          ["13101-bldg-1", "13101-bldg-2"])
         self.assertEqual(topology_scope.building_ids(message), {"13101-bldg-1", "13101-bldg-2"})
         root = Path(__file__).resolve().parents[1]
-        copies = [p.relative_to(root).as_posix() for p in [*root.glob("scripts/*.py"), *root.glob("tools/**/*.py")]
+        copies = [p.relative_to(root).as_posix() for p in [*root.glob("scripts/*.py"), *root.glob("tools/**/*.py"), *root.glob("kit/**/*.py")]
                   if p.name != "building_identity.py"
                   and re.search(r"Building\|Building-Added|Building-Added\|Building-Deleted", p.read_text(encoding="utf-8"))]
         self.assertEqual(copies, [])
@@ -162,6 +162,18 @@ class TestTrailersAsGitReadsThem(unittest.TestCase):
         self.assertEqual(trailers("subject\n\nbuilding: a\nCHANGE-TYPE: Lifecycle"),
                          {"Building": ["a"], "Change-Type": ["Lifecycle"]})
         self.assertEqual(trailers("subject\n\nBuilding: A\n\nmore text"), {})
+
+    def test_the_rights_text_trailer_is_written_and_read_by_one_owner(self):
+        from scripts.building_identity import policy_version, rights_text_trailer, trailers
+        version = policy_version("# Policy\n\nversion: 2026-11-29\n\ntext\n")
+        message = f"Update\n\nBuilding: b1\n{rights_text_trailer(version)}\nCreated-By: x"
+        self.assertEqual(trailers(message), {"Building": ["b1"], "Rights-Text": ["2026-11-29"]})
+
+    def test_the_version_is_the_line_the_policys_text_carries(self):
+        from scripts.building_identity import policy_version
+        self.assertEqual(policy_version("<!-- c -->\n\n# Policy\n\nversion: 2027-01-05  \n\nversion: 2020-01-01\n"), "2027-01-05")   # the first line
+        for text in ("", "# Policy\n\nThe version: 2026-11-29 is the date.\n", "  version: 2026-11-29\n", "version:\n"):
+            self.assertEqual(policy_version(text), "", text)      # none: not at the start of a line, or empty
 
     def test_the_same_as_git_interpret_trailers(self):
         # differential: the A2 keys git's own parser finds, for each message

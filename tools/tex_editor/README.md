@@ -3,7 +3,7 @@
 A local tool specialized for **replacing or newly adding facade photos (LOD2 textures)**
 of buildings. A sister tool of the [attribute editor](../attr_editor/README.md), it
 provides one flow: "pick a building on a 2D map → pick a face in the 3D/face list →
-crop a photo and paste it → PR".
+crop a photo and paste it → send the proposal".
 Photos can also be **newly added** to LOD2 data with no textures, using the same
 operations (#119).
 
@@ -17,6 +17,9 @@ python3 tools/tex_editor/app.py        # → opens http://localhost:8766
   attr_editor/app.py).
 - When launched from inside the clone, `--repo` is auto-detected. It can run alongside
   the attribute editor (different ports).
+- `?tile=&bid=&copy=<commit>` opens the editor on the copy of an earlier send (see the attribute editor): the sent
+  images are read from the commit and drawn onto the faces that were changed and still belong to the atlas they were
+  changed in; the photo and its tone settings are not kept. A copy whose commit can no longer be read cannot be opened.
 - As in the attribute editor, mesh selection is intentionally manual: building
   footprints are loaded only after the user clicks a mesh frame, never automatically
   merely because the map was panned or zoomed.
@@ -45,7 +48,7 @@ python3 tools/tex_editor/app.py        # → opens http://localhost:8766
    editing 3D view on the left can also be temporarily reverted to the original texture
    with [Switch editing 3D to before]
 5. Multiple walls/faces can be edited together (within the same building only) → when
-   satisfied, [Create pull request]. The generated PR title and body are written in the
+   satisfied, [Send proposal]. The generated title and text of the proposal are written in the
    **repository's working language** (`lang` in `4dcitygml.json`; see the hub README's
    "Language policy") — commit messages stay English.
 

@@ -49,32 +49,32 @@ class TestTopologyScope(unittest.TestCase):
 
     def test_first_attribute_change_runs_baseline_inspection(self):
         head = self.repo.commit("attribute", "Building: bldg-1")
-        result = decide(self.repo.root, self.initial, head, "attribute")
+        result = decide(self.repo.root, self.initial, head, False)
         self.assertTrue(result.run)
         self.assertIn("First occurrence", result.reason)
 
     def test_later_attribute_change_is_not_applicable(self):
         baseline = self.repo.commit("first", "Building: bldg-1")
         head = self.repo.commit("second", "Building: bldg-1")
-        result = decide(self.repo.root, baseline, head, "attribute")
+        result = decide(self.repo.root, baseline, head, False)
         self.assertFalse(result.run)
         self.assertIn("out of scope", result.reason)
 
-    def test_geometry_change_always_runs(self):
+    def test_a_change_of_coordinates_always_runs(self):
         baseline = self.repo.commit("first", "Building: bldg-1")
         head = self.repo.commit("geometry", "Building: bldg-1")
-        self.assertTrue(decide(self.repo.root, baseline, head, "geometry").run)
+        self.assertTrue(decide(self.repo.root, baseline, head, True).run)
 
     def test_missing_building_trailer_fails_safe(self):
         head = self.repo.commit("no trailer")
-        result = decide(self.repo.root, self.initial, head, "attribute")
+        result = decide(self.repo.root, self.initial, head, False)
         self.assertTrue(result.run)
         self.assertIn("safety", result.reason)
 
     def test_each_building_must_have_prior_baseline(self):
         baseline = self.repo.commit("first", "Building: bldg-1")
         head = self.repo.commit("two buildings", "Building: bldg-1\nBuilding: bldg-2")
-        result = decide(self.repo.root, baseline, head, "texture")
+        result = decide(self.repo.root, baseline, head, False)
         self.assertTrue(result.run)
         self.assertIn("bldg-2", result.reason)
 

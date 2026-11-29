@@ -26,7 +26,6 @@ from scripts import pr_markers  # noqa: E402
 
 SUMMARY_MARKER = pr_markers.CHANGE_SUMMARY
 LINT_MARKER = pr_markers.REVIEWABILITY_LINT
-METADATA_MARKER = pr_markers.METADATA
 # The data-quality lint has two layers (generic CityGML structure / a dialect's data conventions), each with its own comment.
 CITYGML_LINT_MARKER = pr_markers.QUALITY_LINT
 PLAUSIBILITY_LINT_MARKER = pr_markers.PLAUSIBILITY_LINT

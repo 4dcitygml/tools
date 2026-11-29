@@ -7,14 +7,15 @@ Verifies what can be checked without touching the network or real GitHub:
 - Token substitution in the setup screen HTML (no unreplaced `%%` remains)
 - Auth (device flow) state machine: start guard, pending approval, success, failure, timeout
   (HTTP is stubbed out; nothing goes over the network)
-- Fork-creation guard and reuse of an existing fork
+- No fork: the clone is made from the city itself, and a clone of v2 gets the city as origin
 - Automatic clone-destination selection (never asks the user)
-Real fork/clone against GitHub is never called, as it would modify a real account."""
+A real clone from GitHub is never made."""
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -23,7 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import shutil
 
-from tests.support import MUNICH, EnglishEnv, TempHome, accounts, fake_git, runtime
+from tests.support import MUNICH, EnglishEnv, TempHome, accounts, fake_git, kit_fake, runtime
 import dialects
 
 PLATEAU_NOT_SOURCES = dialects.dialect("plateau").sources.not_sources   # 898 unknown, 999 not created
@@ -66,10 +67,14 @@ class TestSetupHtml(unittest.TestCase):
             self.assertNotIn(token, h)
         self.assertIn("The source data cannot be reached", h)
 
-    def test_four_screens_and_no_url_input(self):
+    def test_two_steps_three_screens_and_no_url_input(self):
+        # v3: connect, then import from the city; no step that finds or creates a copy on GitHub
         h = setup_html()
-        for fn in ("screenConnect", "screenFork", "screenClone", "screenDone"):
+        for fn in ("screenConnect", "screenClone", "screenDone"):
             self.assertIn(fn, h)
+        for gone in ("screenFork", "doFork", "/api/setup/fork", "s.fork", "forkError", "hub.setup_step_fork"):
+            self.assertNotIn(gone, h)
+        self.assertIn("const STEPS = [t('hub.setup_step_connect', 'Connect'),\n  t('hub.setup_step_clone', 'Import')];", h)
         # Zero input fields as a rule; only the destination override (folded into "Advanced
         # settings") and the hand-over screen's one checkbox (hub-v1.2.1).
         self.assertEqual(h.count("<input"), 2)
@@ -79,7 +84,7 @@ class TestSetupHtml(unittest.TestCase):
 
     def test_device_flow_explains_tab_round_trip_before_opening_github(self):
         h = setup_html()
-        self.assertIn("Copy the number and open GitHub", h)
+        self.assertIn("Copy the code and open GitHub", h)
         self.assertIn("close the GitHub tab", h)
         self.assertIn("← Return here", h)
         self.assertIn("document.visibilityState === 'hidden'", h)
@@ -103,10 +108,9 @@ class TestSetupHtml(unittest.TestCase):
         for key in ("hub.account_use_machine", "hub.account_use_saved", "hub.account_use_new", "hub.account_title"):
             self.assertIn(key, h)
         self.assertIn("Which GitHub account should this city use?", h)
-        # The clone-exists case shows the account screen (and the copy step when the account
-        # has no fork yet), then goes to the dashboard.
-        self.assertIn("if (MODE === 'account' && st && st.login && (st.fork || st.forkChecked === false)) { location.replace('/'); return; }", h)
-        self.assertIn("if (MODE === 'account') return (s.login && !s.fork && s.forkChecked !== false) ? 1 : 0;", h)
+        # The clone-exists case shows the account screen, then goes to the dashboard.
+        self.assertIn("if (MODE === 'account' && st && st.login) { location.replace('/'); return; }", h)
+        self.assertIn("if (!s || MODE === 'account') return 0;", h)
 
     def test_template_values_are_json_escaped(self):
         # A Windows destination with backslashes must survive as a JS string literal, and a
@@ -126,7 +130,7 @@ class TestSetupHtml(unittest.TestCase):
 
     def test_clone_steps_explain_waiting_and_safe_retry(self):
         h = setup_html()
-        self.assertIn("Creating (up to 1 minute)", h)
+        self.assertNotIn("Creating (up to 1 minute)", h)   # the copy on GitHub (v2) is gone
         self.assertIn("Received so far: <b>{received}</b>", h)   # git's own count, not a size said in advance (#58)
         self.assertNotIn("several GB", h)
         self.assertIn("Import again to an empty location", h)
@@ -169,7 +173,7 @@ class TestPostSetupDashboard(unittest.TestCase):
     def test_admin_panel_only_for_reviewers_and_hidden_by_demo_query(self):
         # hidden until the account's permission says it can approve; residents never see it
         self.assertIn('<section id="reviewEntry" hidden>', self.html)
-        self.assertIn("api('/api/reviews/permission')", self.html)
+        self.assertIn("api('/api/screen/permission')", self.html)
         self.assertIn("if (connected && showAdminPanel)", self.html)
         self.assertIn("$('reviewEntry').hidden = !can", self.html)
         self.assertIn("if (!!g.login !== ghWasConnected) loadReviewEntry(!!g.login)", self.html)
@@ -184,9 +188,79 @@ class TestPostSetupDashboard(unittest.TestCase):
         self.assertIn("Promise.all", self.html)
         self.assertIn("t('hub.tools_reload', 'Reload')", self.html)
 
-    def test_failed_ci_can_be_retried_from_own_pr_list(self):
-        self.assertIn("Re-run automated checks", self.html)
-        self.assertIn("/retry", self.html)
+    def test_the_proposers_list_leads_to_the_issue_and_offers_no_re_run(self):
+        # v3: a proposal is its issue; the city's script takes a re-run only from the city's people, and the proposer's
+        # row has no checks of the city's copy to show
+        for gone in ("/retry", "data-retry", "retryCi", "hub.retry_ci", "hub.retry_confirm", "it.retry", "checksHint", "it.checks", "it.reacted"):
+            self.assertNotIn(gone, self.html)
+        self.assertIn('href="${esc(it.url)}"', self.html)
+        self.assertIn("function againPart(it)", self.html)
+        self.assertNotIn("/again'", self.html)      # the old way (a branch `again/<n>` made by the hub) is gone
+
+    def test_each_state_of_a_proposal_is_shown_with_what_follows_from_it(self):
+        # the row: the issue is the link; taken in, the published copy beside it; to be sent again, what the checks
+        # found and the way to open it again
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js is required")
+        common = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
+        body = self.html[self.html.index("function statePill(it, proposal) {"):self.html.index("// Start the editor on the copy of what was sent")]
+        script = ("globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.document = {addEventListener() {}};\n" + common
+                  + "\nconst t = (key, text) => key + '|' + text;\n" + body + """
+const row = (extra) => rows([{number: 4, title: 'T', url: 'https://example.invalid/c/issues/4', updated: 'x', status: 'screening', next: 'wait', ...extra}], 'proposal');
+console.log(JSON.stringify({
+  waiting: row({}), merged: row({status: 'merged', next: 'done', pull_request: 'https://example.invalid/c/pull/9'}),
+  public: row({status: 'public', pull_request: 'https://example.invalid/c/pull/9'}),
+  failed: row({status: 'failed', next: 'again', reason: 'What it found <b>x</b>', open: {tool: 'attr_editor', tile: '53394611', bid: 'bldg-1', copy: 'c0ffee'}}),
+  returned: row({status: 'returned', next: 'again', reason: 'a reason', open: null}),
+  closed: row({status: 'closed', next: 'again', reason: 'the fixed line', open: {tool: 'tex_editor', tile: 'T', bid: 'B', copy: 'c1'}}),
+  stalled: row({status: 'stalled', next: 'again', open: null}),
+  unsent: row({number: null, url: null, title: 'bldg-2 53394611', status: 'may_not_have_arrived', next: 'again', open: {tool: 'attr_editor', tile: 'T', bid: 'B', copy: 'c2'}}),
+  stopped: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: null}),
+  stoppedHere: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: {tool: 'attr_editor', tile: 'T', bid: 'B', copy: 'c3'}}),
+  issue: rows([{number: 5, title: 'Q', url: 'u', updated: 'x', state: 'open', comments: 2}], 'issue')}));""")
+        run = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out = json.loads(run.stdout.strip().splitlines()[-1])
+        self.assertNotIn("<button", "".join(out[name] for name in ("waiting", "merged", "public", "returned", "stalled", "stopped", "issue")))
+        self.assertIn('href="https://example.invalid/c/issues/4"', out["waiting"])
+        for name, pill in (("waiting", "wait"), ("public", "wait"), ("merged", "done"), ("failed", "again"), ("returned", "again"), ("closed", "again"), ("stalled", "again"), ("unsent", "again"), ("stopped", "again")):
+            self.assertIn(f'class="pill {pill}">hub.pill_{pill}|', out[name], name)       # three pills, by what the kit says comes next
+        self.assertIn("hub.line_merged|", out["merged"])                                  # and one line that says which case
+        self.assertIn('href="https://example.invalid/c/pull/9"', out["merged"])
+        self.assertIn("hub.proposal_copy|Published copy", out["merged"] + out["public"])  # the copy is linked whenever there is one
+        self.assertNotIn("pull/9", out["waiting"])
+        self.assertIn("hub.line_stalled|", out["stalled"])
+        self.assertIn("hub.line_failed|", out["failed"])
+        self.assertIn("What it found &lt;b&gt;x&lt;/b&gt;", out["failed"])         # the run's result, as text
+        # "Open again" starts the editor on the copy: the tool, the building and the copy are on the button
+        self.assertIn('<button class="again" data-tool="attr_editor" data-tile="53394611" data-bid="bldg-1" data-copy="c0ffee">hub.proposal_again|Open again</button>', out["failed"])
+        self.assertIn('data-tool="tex_editor"', out["closed"])
+        self.assertNotIn("hub.line_not_kept", out["failed"] + out["closed"] + out["unsent"])            # a copy that opens says nothing of "not kept"
+        self.assertIn("hub.line_not_kept|", out["returned"] + out["stalled"])                           # one this computer cannot open says so, and offers nothing
+        self.assertIn("hub.line_may_not_have_arrived|", out["unsent"])                                  # a copy without a row: listed at once
+        self.assertIn("hub.line_not_kept|", out["stopped"])
+        self.assertIn("hub.line_nothing_sent|", out["stoppedHere"])                                      # one that opens says what happened
+        self.assertNotIn("hub.line_nothing_sent", out["stopped"])                                       # a copy that cannot be opened is not invited to open
+        self.assertIn('<span class="num"></span>', out["unsent"] + out["stopped"])                      # it has no number and no link
+        self.assertNotIn("<a href", out["stopped"])
+        self.assertIn('<div class="line">hub.line_closed|It was not taken up. Send the proposal again.</div>', out["closed"])      # a closed one shows the translated line, not the kit's English reason
+        self.assertIn("hub.reply_yes|", out["issue"])
+
+    def test_the_proposers_words_name_no_github_mechanics(self):
+        # a proposer is told "proposal", never the mechanics; GitHub is named only as the place of the link
+        banned = re.compile(r"pull request|\bPR\b|\bissue|\bfork|\bpush|\bbranch|\bcommit|Pull Request|ブランチ|プッシュ"
+                            r"|Branch|Commit|Fork|Zweig|Ticket", re.IGNORECASE)
+        for lang in ("en", "ja", "de"):
+            catalog = json.loads((REPO_ROOT / "tools/i18n/catalogs/hub" / f"{lang}.json").read_text(encoding="utf-8"))
+            for key in ("hub.pill_wait", "hub.pill_again", "hub.pill_done", "hub.line_sending", "hub.line_checking", "hub.line_screening", "hub.line_public",
+                        "hub.line_merged", "hub.line_stalled", "hub.line_failed", "hub.line_returned", "hub.line_closed", "hub.proposal_copy", "hub.proposal_result",
+                        "hub.proposal_again", "hub.line_nothing_sent", "hub.line_may_not_have_arrived", "hub.line_not_kept"):
+                with self.subTest(lang=lang, key=key):
+                    self.assertIsNone(banned.search(catalog[key]))
+            for key in ("hub.retry_ci", "hub.retry_confirm", "hub.retry_requesting", "hub.retry_accepted",
+                        "hub.retry_accepted_toast", "hub.retry_failed_prefix", "hub.checks_fix_label", "hub.checks_own_fix_label"):
+                self.assertNotIn(key, catalog)
 
     def test_feedback_is_written_on_github(self):
         # V4: the in-hub form (about 250 lines) goes; the hub links to the city's own issue page,
@@ -233,16 +307,14 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
         self.assertIn("Next: click a value on the right that you want to change", self.html)
         self.assertIn('Next: press "Send changes" at the bottom right', self.html)
 
-    def test_sending_uses_beginner_language_and_has_manual_fallback(self):
-        self.assertIn("Send changes to the maintainer", self.html)
+    def test_sending_uses_beginner_language(self):
+        self.assertIn("Send your proposal to the city", self.html)
         self.assertIn("The source data is not modified directly", self.html)
-        self.assertIn("Awaiting review by the maintainer", self.html)
-        self.assertIn("Open GitHub to finish sending", self.html)
-        self.assertIn("Create pull request", self.html)
+        self.assertNotIn("Create pull request", self.html)     # the GitHub screen of the removed fallback
 
     def test_local_pretest_runs_before_submission(self):
         self.assertIn('id="btnPretest"', self.html)
-        self.assertIn("Pre-submission check", self.html)
+        self.assertIn("Check before sending", self.html)
         self.assertIn("/api/pretest", self.html)
         self.assertIn("pretestPassed", self.html)
         self.assertIn('id="btnSubmit" class="primary" disabled', self.html)
@@ -250,7 +322,7 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
     def test_success_state_offers_a_clear_return_to_editor(self):
         self.assertIn('id="btnDoneClose"', self.html)
         self.assertIn("Close and return to the attribute editor", self.html)
-        self.assertIn("if (res.prUrl)", self.html)
+        self.assertIn("$('modalResult').innerHTML = sentHtml(res);", self.html)
         self.assertIn("$('btnDoneClose').style.display = ''", self.html)
         self.assertIn("$('btnDoneClose').focus()", self.html)
         self.assertIn("$('btnDoneClose').onclick = closePrModal", self.html)
@@ -341,7 +413,7 @@ class TestEditor3DPreviews(unittest.TestCase):
         self.assertIn("toneInput.type = 'range'", self.tex_index)
         self.assertIn("? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Submitted tone')", self.tex_index)
         self.assertIn("canvas.style.filter = `brightness(", self.tex_index)
-        self.assertIn("the After tone is also applied to the submitted data and the 3D preview", self.tex_index)
+        self.assertIn("the After tone is also applied to the sent data and the 3D preview", self.tex_index)
         self.assertIn("function applySubmittedTone(pids, value)", self.tex_index)
         self.assertIn("workCanvas(face.img).getContext('2d').drawImage(adjusted", self.tex_index)
         self.assertIn("syncComparisonViewer('after')", self.tex_index)
@@ -409,23 +481,19 @@ class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
             "bldg-1",
             self.changes,
             {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}},
-            "写真: https://example.test/evidence",
         )
-        self.assertIn(
-            'Checked "現地調査" and corrected "Storeys Above Ground" from "2" to "3".', body)
+        reason = attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}}, [], "写真: https://example.test/evidence")
+        self.assertEqual(reason, 'Checked "現地調査" and corrected "Storeys Above Ground" from "2" to "3".\n\n写真: https://example.test/evidence')
+        self.assertNotIn("Checked", body)             # the sentence stands once, in the reason
         self.assertIn("| Item | Before | After | Confirmed source |", body)
         self.assertIn("現地調査 (801)", body)
-        self.assertIn("写真: https://example.test/evidence", body)
         self.assertNotIn("storeysAboveGround", body)
-        # Exchange format v2: the reason section carries a key anchor
-        self.assertIn("## Reason and supporting evidence <!--sec:reason-->", body)   # the proposer's reason
+        self.assertNotIn("<!--sec:reason-->", body)   # the reason is a field of the proposal: the kit writes its section
 
     def test_pr_body_follows_repo_language_not_ui_language(self):
         # Repo-facing text follows the repository language (lang param from
         # 4dcitygml.json), NOT the user's UI language: even with an English UI,
-        # lang="ja" yields Japanese prose and Japanese attribute labels, while
-        # the sec:reason anchor stays outside the translated heading so CI
-        # reason extraction is language-independent.
+        # lang="ja" yields Japanese prose and Japanese attribute labels.
         self.assertEqual(os.environ.get("CITYGML_LANG"), "en")  # UI stays en
         body = attr.build_pr_body(
             "13101-bldg-1",
@@ -434,11 +502,11 @@ class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
             {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}},
             lang="ja",
         )
-        self.assertIn("## 編集理由・根拠資料 <!--sec:reason-->", body)   # the proposer's reason (decision 1)
-        self.assertIn("「現地調査」を確認し、「地上階数」を「2」から「3」へ修正しました。", body)
+        self.assertEqual(attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}}, [], "", "ja"),
+                         "「現地調査」を確認し、「地上階数」を「2」から「3」へ修正しました。")
         self.assertIn("| 項目 | 変更前 | 変更後 | 確認した出典 |", body)
         self.assertIn("現地調査（801）", body)
-        self.assertIn("(please fill in)", body)   # no reason given: CI's placeholder, so the check fails
+        self.assertNotIn("(please fill in)", body)   # no placeholder is written: the editors refuse an empty reason before they send
 
     def test_pr_body_groups_multiple_changes_using_same_source(self):
         changes = self.changes + [{
@@ -449,7 +517,7 @@ class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
             "storeysAboveGround#0": {"code": "201", "label": "都市計画基礎調査"},
             "usage#0": {"code": "201", "label": "都市計画基礎調査"},
         }
-        body = attr.build_pr_body("id", "gid", changes, sources)
+        body = attr.reason_text(changes, sources, [], "")
         self.assertEqual(body.count('Checked "都市計画基礎調査"'), 1)
         self.assertIn("corrected the following:", body)
 
@@ -490,73 +558,16 @@ class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
         self.assertEqual(result["r28"], ["801"])
 
 
-class TestSavedOAuthPrCreation(_EnglishEnv):
-    def setUp(self):
-        super().setUp()
-        self._home = TempHome()
-        self._home.__enter__()
-        self.repo = object.__new__(attr.Repo)
-        self.repo.root = None
-        self.repo._origin_nwo = lambda: "beginner/sample-munich-station"
-        self._city = patch.dict(os.environ, {"CITYGML_UPSTREAM": "4dcitygml/sample-munich-station"})   # as the launcher names it
-        self._city.start()
-        self.addCleanup(self._city.stop)
-        accounts.save_account("tester", "saved-token", 1)
-        self._login = patch.object(accounts, "login_for_clone", lambda root: "tester")
-        self._login.start()
-
-    def tearDown(self):
-        self._login.stop()
-        self._home.__exit__(None, None, None)
-        super().tearDown()
-
-    def test_saved_hub_connection_creates_upstream_pr_without_gh(self):
-        captured = {}
-
-        def fake_api(path, token, method="GET", payload=None, timeout=30):
-            captured.update(path=path, token=token, method=method, payload=payload)
-            return 201, {"html_url": "https://github.com/4dcitygml/sample-munich-station/pull/123"}
-
-        with patch.object(runtime, "github_api", fake_api):
-            url, note = self.repo._create_pr_api("edit/b-1", "title", "body")
-        self.assertEqual(url, "https://github.com/4dcitygml/sample-munich-station/pull/123")
-        self.assertIsNone(note)
-        self.assertEqual(captured["path"], "/repos/4dcitygml/sample-munich-station/pulls")
-        self.assertEqual(captured["token"], "saved-token")
-        self.assertEqual(captured["method"], "POST")
-        self.assertEqual(captured["payload"]["head"], "beginner:edit/b-1")
-        self.assertEqual(captured["payload"]["base"], "main")
-
-    def test_missing_saved_connection_uses_fallback_without_api_call(self):
-        accounts.delete_account("tester")
-        with patch.object(runtime, "github_api", lambda *a, **k: self.fail("must not call API without token")):
-            self.assertEqual(self.repo._create_pr_api("b", "t", "x"), (None, None))
-
-    def test_manual_fallback_compares_fork_branch_to_upstream_main(self):
-        self.assertEqual(
-            self.repo._compare_url("edit/b-1"),
-            "https://github.com/4dcitygml/sample-munich-station/compare/"
-            "main...beginner:edit/b-1?expand=1",
-        )
-
-    def test_temporary_api_connection_error_becomes_a_fallback_message(self):
-        def offline(*args, **kwargs):
-            raise attr.urllib.error.URLError("offline")
-
-        with patch.object(runtime, "github_api", offline):
-            url, note = self.repo._create_pr_api("edit/b-1", "title", "body")
-        self.assertIsNone(url)
-        self.assertIn("Connection error", note)
-
-    def test_push_failure_is_retryable_in_both_editors(self):
+class TestBothEditorsSendOneWay(unittest.TestCase):
+    def test_a_failed_send_is_retryable_in_both_editors(self):
         # S10: both editors send through the attribute editor's send_proposal
         attr_src = (REPO_ROOT / "tools" / "attr_editor" / "app.py").read_text(encoding="utf-8")
         tex_src = (REPO_ROOT / "tools" / "tex_editor" / "app.py").read_text(encoding="utf-8")
         send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def create_pr(")]
         self.assertIn("Your edits remain on this screen", send)
-        self.assertIn('self._git("branch", "-D", branch, check=False)', send)
-        self.assertIn('return self.send_proposal("attribute", code, gid, rel, apply)', attr_src)
-        self.assertIn('return self.send_proposal("texture", code, gid, rel, apply)', tex_src)
+        self.assertNotIn('"branch", "-D"', send)          # the branch is the proposal's copy: it stays after any send (BC6)
+        self.assertIn('return self.send_proposal("attribute", code, gid, rel, apply, body)', attr_src)
+        self.assertIn('return self.send_proposal("texture", code, gid, rel, apply, body)', tex_src)
 
 
 class TestAttributeEditorPretest(_EnglishEnv):
@@ -620,8 +631,8 @@ class TestAttributeEditorPretest(_EnglishEnv):
         self.assertEqual(self.gml.read_bytes(), before)
         self.assertEqual(
             [item["label"] for item in result["checks"]],
-            ["Reason and evidence", "Changes", "Source", "Target building",
-             "CityGML format", "Changed file scope", "Source list sync"],
+            ["Changes", "Source", "Target building",
+             "Changed file scope", "Source list sync"],   # the reason is written from the source: no item of its own   # the format is the checks' row before sending (#106)
         )
 
     def test_pretest_names_the_building_by_the_city_rule(self):
@@ -652,13 +663,12 @@ class TestAttributeEditorPretest(_EnglishEnv):
         self.assertIn("1001234", target["detail"])
         self.assertNotIn("gml-bldg-1", target["detail"])
 
-    def test_pretest_requires_the_reason(self):
-        # the reason is the PR's reason section (A1, decision 1): sending without it would fail CI
+    def test_pretest_asks_no_reason_where_the_sources_write_it(self):
+        # R1, BC15: the reason is written from the chosen sources; the proposer's words are optional notes
         self.payload["reason"] = ""
         result = self.repo.pretest(self.payload)
-        self.assertFalse(result["passed"])
-        reason = next(item for item in result["checks"] if item["key"] == "reason")
-        self.assertEqual(reason["status"], "fail")
+        self.assertTrue(result["passed"], result["checks"])
+        self.assertNotIn("reason", [item["key"] for item in result["checks"]])
 
     def test_pretest_rejects_missing_source_before_submission(self):
         self.payload["sourceSelections"] = []
@@ -697,20 +707,15 @@ class TestAttrServerMessagesJapanese(_EnglishEnv):
             attr.validate_source_selections(self.changes, [], self.codes)
         self.assertEqual(
             str(ctx.exception),
-            "変更した属性の出典を選んでください: 地上階数",
+            "変更した属性の出典を選んでください：地上階数",
         )
 
-    def test_pretest_note_and_api_error_match_legacy_japanese(self):
+    def test_pretest_note_matches_legacy_japanese(self):
         self.assertEqual(
             attr.tr("editor.pretest_server_note",
                     "Detailed schema checks and more run again in the automated"
                     " checks after you send"),
-            "詳細なスキーマ検査などは送信後の自動検査でもう一度確認します",
-        )
-        self.assertEqual(
-            attr.tr("editor.api_conn_error", "Connection error: {reason}",
-                    reason="offline"),
-            "接続エラー: offline",
+            "詳細なスキーマチェックなどは送信後の自動チェックでもう一度確認します",
         )
 
 
@@ -724,11 +729,9 @@ class TestTexServerMessagesJapanese(_EnglishEnv):
     def test_server_messages_match_legacy_japanese(self):
         self.assertEqual(
             tex.attr.tr("editor.err_push_failed",   # the shared send (S10) speaks from the attribute catalog
-                   "Could not send to GitHub. Your edits remain on this screen."
-                   " Check your internet connection and try again.\n{stderr}",
+                   "Could not send to GitHub; nothing was sent. Your edits remain on this screen. Send again in a moment; if it keeps failing, tell the city. (Detail: {stderr})",
                    stderr="x"),
-            "GitHub へ送信できませんでした。編集内容はこの画面に残っています。"
-            "インターネット接続を確認して、もう一度お試しください。\nx",
+            "GitHub へ送信できませんでした。何も送られていません。編集内容はこの画面に残っています。しばらくしてからもう一度送ってください。続くときは都市に知らせてください。（詳細：x）",
         )
         # list values in params are filled with the same repr as the original f-string
         self.assertEqual(
@@ -736,7 +739,7 @@ class TestTexServerMessagesJapanese(_EnglishEnv):
                    "{orig} cannot be replaced because it is shared by multiple"
                    " buildings (owners: {owners})",
                    orig="a.jpg", owners=["b1"]),
-            "a.jpg は複数の建物で共有されているため置き換えできません（対象: ['b1']）",
+            "a.jpg は複数の建物で共有されているため置き換えできません（対象：['b1']）",
         )
 
 
@@ -748,7 +751,8 @@ class TestReleaseZipIsInstallerPayload(unittest.TestCase):
         wf = (REPO_ROOT / ".github" / "workflows" / "release-hub.yml").read_text(encoding="utf-8")
         self.assertNotIn("%%BUNDLE_OS%%", wf)
         self.assertNotIn("READ-ME-FIRST", wf)
-        for name in ("citygml.sh", "citygml.ps1", "runtime.py", "accounts.py", "git_sync.py", "shortcuts.py", "pr_classification.py", "pr_markers.py", "building_identity.py"):
+        for name in ("citygml.sh", "citygml.ps1", "runtime.py", "accounts.py", "git_sync.py", "shortcuts.py",
+                     "scripts/pr_markers.py", "scripts/building_identity.py"):
             self.assertIn(f"{build_bundle.LIB}/{name}", build_bundle.required("macos"), name)
         self.assertFalse((REPO_ROOT / "tools" / "hub" / "getting-started.html").exists())   # the entrance page is gone
 
@@ -851,30 +855,53 @@ class TestWindowsBundle(unittest.TestCase):
                 self.assertEqual(runtime.git_args(net=False), [exe])
                 self.assertNotIn("manager", " ".join(runtime.git_args(net=True)))
 
-    def test_origin_follows_the_accounts_fork(self):
+    def test_a_v2_clone_gets_the_city_as_origin_and_nothing_else_changes(self):
+        # v2 cloned from the person's fork and kept origin there; v3 sends to the city and has no
+        # fork, so the hub makes origin the city when it opens the clone. Branches, unsent work,
+        # the working tree and every other setting stay as they are.
         git = shutil.which("git")
         if not git:
             self.skipTest("git is not installed")
-        with tempfile.TemporaryDirectory() as d:
+
+        def run(*args):
+            return subprocess.run([git, "-C", d, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        def local_config():
+            return set(run("config", "--local", "--list").splitlines())
+        with tempfile.TemporaryDirectory() as d, TempHome():
             root = Path(d)
             (root / "4dcitygml.json").write_text(json.dumps({"repo": "4dcitygml/sample-munich-station", "data_dirs": ["x"]}))
             (root / "x").mkdir(); (root / "x" / "a.gml").write_text("<x/>")
-            subprocess.run([git, "-C", d, "init", "-q"], check=True)
-            subprocess.run([git, "-C", d, "remote", "add", "origin", "https://github.com/olduser/sample-munich-station.git"], check=True)
-            h = hub.Hub(root, hub.SESSION)
-            self.assertTrue(h.ensure_origin("NewUser/sample-munich-station"))
-            self.assertEqual(h.nwo(), "NewUser/sample-munich-station")
-            self.assertFalse(h.ensure_origin("newuser/sample-munich-station"))   # same fork, case-insensitive: untouched
-            self.assertFalse(h.ensure_origin(""))
-            # a clone made straight from the city is repointed too (uploads never go to the city);
-            # never another repository, never an unrecognised remote (SSH alias)
-            subprocess.run([git, "-C", d, "remote", "set-url", "origin", "https://github.com/4dcitygml/sample-munich-station.git"], check=True)
-            self.assertTrue(h.ensure_origin("NewUser/sample-munich-station"))
-            self.assertEqual(h.nwo(), "NewUser/sample-munich-station")
-            subprocess.run([git, "-C", d, "remote", "set-url", "origin", "git@github.com-alias:olduser/sample-munich-station.git"], check=True)
-            self.assertFalse(h.ensure_origin("NewUser/sample-munich-station"))
-            subprocess.run([git, "-C", d, "remote", "set-url", "origin", "https://github.com/olduser/other-repo.git"], check=True)
-            self.assertFalse(h.ensure_origin("NewUser/sample-munich-station"))
+            run("init", "-q", "-b", "main")
+            accounts.apply_clone_identity(root, "tester", 1)          # as the hub of v2 wrote it
+            run("add", "."); run("commit", "-qm", "city")
+            run("remote", "add", "origin", "https://github.com/tester/sample-munich-station-1.git")   # a renamed fork
+            run("update-ref", "refs/remotes/origin/main", "HEAD")
+            run("branch", "--set-upstream-to=origin/main", "main")
+            run("switch", "-qc", "edit/b1-20260101"); (root / "x" / "a.gml").write_text("<y/>")
+            run("commit", "-qam", "unsent"); run("switch", "-q", "main")
+            (root / "x" / "a.gml").write_text("<dirty/>")                                       # work in progress
+            refs, config = run("for-each-ref", "--format=%(refname) %(objectname)"), local_config()
+            session = hub.Session()
+            session.open_clone(root)
+            self.assertEqual(run("remote", "get-url", "origin"), "https://github.com/4dcitygml/sample-munich-station.git")
+            self.assertEqual(session.hub.nwo(), "4dcitygml/sample-munich-station")
+            self.assertEqual(config ^ local_config(), {                                       # the one setting
+                "remote.origin.url=https://github.com/tester/sample-munich-station-1.git",
+                "remote.origin.url=https://github.com/4dcitygml/sample-munich-station.git"})
+            self.assertEqual(run("for-each-ref", "--format=%(refname) %(objectname)"), refs)  # every branch as it was
+            self.assertEqual((root / "x" / "a.gml").read_text(), "<dirty/>")
+            # opened again: nothing to do; the city over SSH, a remote not on GitHub, no city: left alone
+            self.assertFalse(hub.session.git_sync.origin_to_city(root, runtime.upstream_url(root)))
+            for url in ("git@github.com:4dcitygml/sample-munich-station.git", "git@github.com-alias:tester/x.git", "/srv/mirror"):
+                run("remote", "set-url", "origin", url)
+                self.assertFalse(hub.session.git_sync.origin_to_city(root, runtime.upstream_url(root)))
+                self.assertEqual(run("remote", "get-url", "origin"), url)
+            run("remote", "set-url", "origin", "https://github.com/tester/sample-munich-station.git")
+            self.assertFalse(hub.session.git_sync.origin_to_city(root, None))
+            with patch.object(runtime, "git_exe", lambda: None):
+                self.assertFalse(hub.session.git_sync.origin_to_city(root, runtime.upstream_url(root)))
+            self.assertEqual(run("remote", "get-url", "origin"), "https://github.com/tester/sample-munich-station.git")
 
     def test_network_git_uses_only_the_accounts_store_on_every_platform(self):
         # hub-v1.2.1: system Git and bundled Git alike — the account's store, the
@@ -1062,13 +1089,12 @@ class TestAuthFlow(_EnglishEnv):
     def test_settings_payload_survives_offline(self):
         self.acc.save_account("tester", "saved-token", 1)
         self.mgr.use_saved("tester")
-        self.session.fork.clear()
-        def offline(token, login, upstream):
-            raise hub.urllib.error.URLError("no network")
-        with patch.object(hub.session, "find_fork", offline):
+        def offline(*a, **k):
+            raise hub.session.urllib.error.URLError("no network")
+        with patch.object(runtime, "github_api", offline):
             payload = self.session.settings_payload()
         self.assertEqual(payload["login"], "tester")
-        self.assertIsNone(payload["fork"])
+        self.assertNotIn("fork", payload)
 
     def test_unwritable_account_folder_is_explained(self):
         self.acc.save_account("tester", "saved-token", 1)
@@ -1180,45 +1206,16 @@ class TestAuthFlow(_EnglishEnv):
         self.assertIn("time limit expired", st["error"])
 
 
-class TestFork(unittest.TestCase):
-    def test_create_fork_requires_login(self):
-        nwo, err = hub.session.create_fork("", None, "4dcitygml/sample-munich-station")
-        self.assertIsNone(nwo)
-        self.assertIn("GitHub", err)
-
-    def test_existing_fork_is_reused_without_creating(self):
-        calls = []
-        def fake_api(path, token, method="GET", payload=None, timeout=30):
-            calls.append((method, path))
-            return 200, {"fork": True, "full_name": "tester/sample-munich-station",
-                         "parent": {"full_name": "4dcitygml/sample-munich-station"}}
-        with patch.object(runtime, "github_api", fake_api), TempHome():
-            nwo, err = hub.session.create_fork("tok", "tester", "4dcitygml/sample-munich-station")   # the session's login (C7)
-        self.assertEqual(nwo, "tester/sample-munich-station")
-        self.assertIsNone(err)
-        self.assertEqual([m for m, _ in calls], ["GET"])  # POST /forks is never called
-
-    def test_a_fork_of_another_city_is_never_adopted(self):
-        # D-3a1: a fork was found by its name alone; tester/sample-munich-station forked from
-        # another city was adopted and the push went there. The parent decides, and the
-        # idempotent POST /forks names this city's own copy (renamed, as GitHub does)
-        calls = []
-
-        def fake_api(path, token, method="GET", payload=None, timeout=30):
-            calls.append((method, path))
-            if path == "/repos/tester/sample-munich-station":
-                return 200, {"fork": True, "full_name": "tester/sample-munich-station",
-                             "parent": {"full_name": "other-city/sample-munich-station"}}
-            if method == "POST":
-                return 202, {"full_name": "tester/sample-munich-station-1"}
-            if path == "/repos/tester/sample-munich-station-1":
-                return 200, {"fork": True, "full_name": "tester/sample-munich-station-1",
-                             "parent": {"full_name": "4dcitygml/sample-munich-station"}}
-            return 404, {}
-        with patch.object(runtime, "github_api", fake_api), patch.object(hub.time, "sleep", lambda s: None), TempHome():
-            self.assertIsNone(hub.session.find_fork("tok", "tester", "4dcitygml/sample-munich-station"))
-            self.assertEqual(hub.session.create_fork("tok", "tester", "4dcitygml/sample-munich-station"),
-                             ("tester/sample-munich-station-1", None))
+class TestNoFork(unittest.TestCase):
+    def test_no_code_path_creates_or_looks_for_a_fork(self):
+        # v3: contributors have no fork; nothing in the tools asks GitHub for one or points origin at one
+        for folder in ("tools", "scripts", "kit"):
+            for path in (REPO_ROOT / folder).rglob("*"):
+                if path.suffix not in (".py", ".js", ".html") or "tests" in path.parts:
+                    continue
+                src = path.read_text(encoding="utf-8")
+                for token in ("/forks", "create_fork", "find_fork", "fork_nwo", "ensure_origin", "/api/setup/fork"):
+                    self.assertNotIn(token, src, f"{path}: {token}")
 
     def test_upstream_nwo(self):
         with TempHome(), patch.dict(os.environ, {"CITYGML_UPSTREAM": "4dcitygml/sample-munich-station"}):
@@ -1246,18 +1243,6 @@ class TestUpstreamAccess(unittest.TestCase):
         # once reachable, the API is never called again
         runtime.github_api = lambda *a, **k: self.fail("must not call API after access is confirmed")
         self.assertTrue(self.session.upstream_ok())
-
-    def test_found_copy_is_kept_for_a_minute_missing_one_for_ten_seconds(self):
-        calls = []
-        with patch.object(hub.session, "find_fork", lambda token, login, upstream: calls.append(1) or None):
-            self.assertIsNone(self.session.fork_nwo())
-            _, until = self.session.fork.get(), self.session.fork._until
-            self.assertLess(until - hub.time.time(), 11)                       # not found: asked again soon
-        with patch.object(hub.session, "find_fork", lambda token, login, upstream: calls.append(1) or "tester/r"):
-            self.assertEqual(self.session.fork_nwo(fresh=True), "tester/r")
-            self.assertGreater(self.session.fork._until - hub.time.time(), 50)  # found: kept for a minute
-            self.assertEqual(self.session.fork_nwo(), "tester/r")               # served from memory
-        self.assertEqual(len(calls), 2)
 
     def test_upstream_ok_is_none_when_not_logged_in(self):
         runtime.github_api = lambda *a, **k: self.fail("must not call API when not connected")
@@ -1304,7 +1289,7 @@ class TestSetupConsole(_EnglishEnv):
         # Regression: with CITYGML_LANG=ja the original Japanese terminal guidance is returned
         os.environ["CITYGML_LANG"] = "ja"
         text = "\n".join(hub.console_messages(MUNICH, True, True))
-        self.assertIn("状態: 初回セットアップ中（正常です。停止していません）", text)
+        self.assertIn("状態：初回セットアップ中（正常です。停止していません）", text)
         self.assertIn("この都市に記録されたアカウントを使います。アカウント画面は省略されることがあります", text)
         self.assertIn("ブラウザの案内を進めてください", text)
 
@@ -1335,8 +1320,8 @@ class TestGitConfig(unittest.TestCase):
         # hub-v1.2.1: the commit identity is written into the clone's own config by
         # accounts.apply_clone_identity; nothing writes `git config --global` any more.
         for name in ("git_config_set", "apply_git_identity", "write_git_credentials", "save_token", "load_token"):
-            self.assertFalse(any(hasattr(m, name) for m in (hub, hub.review, hub.session)), name)
-        src = "".join((REPO_ROOT / "tools" / "hub" / f).read_text(encoding="utf-8") for f in ("app.py", "review.py", "session.py"))
+            self.assertFalse(any(hasattr(m, name) for m in (hub, hub.city_screen, hub.session)), name)
+        src = "".join((REPO_ROOT / "tools" / "hub" / f).read_text(encoding="utf-8") for f in ("app.py", "city_screen.py", "session.py"))
         self.assertNotIn('"config", "--global", key, val', src)
         self.assertNotIn("gh\", \"auth\", \"token", src)
 
@@ -1356,18 +1341,6 @@ class TestGitConfig(unittest.TestCase):
             runtime.config_path().mkdir()   # write_text on a directory raises OSError
             runtime.save_config({"repo": "C:/data/sample-munich-station"})
 
-    def test_org_restriction_is_translated_for_fork_creation(self):
-        def api(path, token, method="GET", payload=None, timeout=30):
-            if path.endswith("/forks") and method == "POST":
-                return 403, {"message": "Although you appear to have the correct authorization credentials, "
-                                        "the city organization has enabled OAuth App access restrictions"}
-            return 404, {}
-        with patch.object(runtime, "github_api", api), TempHome():
-            nwo, err = hub.session.create_fork("tok", "tester", "4dcitygml/sample-munich-station")
-        self.assertIsNone(nwo)
-        self.assertIn("has not approved this tool", err)
-        self.assertIn("Organization access", err)
-
 
 class _FakeAuth:
     def __init__(self, token="", login=None):
@@ -1382,84 +1355,171 @@ class _FakeAuth:
 
 
 class TestContributions(_EnglishEnv):
-    """Dashboard PR / Issue retrieval (GraphQL version without the gh CLI; follow-up to #61)."""
+    """The dashboard's own proposals and issues: the kit says how each proposal stands (propose.mine),
+    against the kit's in-memory GitHub; the hub adds CI's verdict for a public one."""
+
+    CITY = "4dcitygml/sample-munich-station"
 
     def setUp(self):
         super().setUp()
-        self._auth, self._api = hub.SESSION.account, runtime.github_api
+        self._auth = hub.SESSION.account
         self._clone = tempfile.TemporaryDirectory()   # a clone that names its city (V1: no fallback)
-        (Path(self._clone.name) / "4dcitygml.json").write_text('{"repo": "4dcitygml/sample-munich-station"}', encoding="utf-8")
+        (Path(self._clone.name) / "4dcitygml.json").write_text(json.dumps({"repo": self.CITY}), encoding="utf-8")
         self.hub_obj = hub.Hub(Path(self._clone.name), hub.SESSION)
-        self.hub_obj.nwo = lambda: "4dcitygml/sample-munich-station"
+        self.gh, client = kit_fake(self.CITY, (("tok", "tester", 1),))
+        self.gh.add_user("tok-city", "city-admin", 2, role="admin")
+        self.asked = []
+        plain = self.gh.call
+        self.gh.call = lambda path, *rest: (self.asked.append(path), plain(path, *rest))[1]
+        self.hub_obj.kit_github = client
+        self.hub_obj._kept_copies = lambda nwo: []      # the copies of this computer's own files are not read here
 
     def tearDown(self):
-        hub.SESSION.account, runtime.github_api = self._auth, self._api
-        if hasattr(self, "_clone"):
-            self._clone.cleanup()
+        hub.SESSION.account = self._auth
+        self._clone.cleanup()
         super().tearDown()
+
+    def _write(self, token, path, payload, method="POST"):
+        status, data, _ = self.gh.call(f"/repos/{self.CITY}{path}", token, method, payload)
+        assert status in (200, 201), data
+        return data
+
+    def _proposal(self, title):
+        """An issue as the kit sends it: opened with the mark, then its data out of sight."""
+        from interfaces import handover_issue
+        made = self._write("tok", "/issues", {"title": title, "body": "about\n\n" + handover_issue.MARK + "\n"})
+        self._write("tok", f"/issues/{made['number']}", {"body": "about\n\n" + handover_issue.PLACEHOLDER}, "PATCH")
+        return made["number"]
+
+    def _published(self, number, head):
+        """The city's pull request for a proposal (handover_pull_request), opened by one of its people."""
+        from interfaces import handover_pull_request as handover
+        branch = handover.branch(number, head * 40)
+        self.gh.branches.add(branch)
+        return self._write("tok-city", "/pulls", {"title": "t", "head": branch, "base": "main", "body": handover.closes_line(number)})["number"]
 
     def test_disconnected_returns_reason_without_network(self):
         hub.SESSION.account = _FakeAuth(token="")
-        runtime.github_api = lambda *a, **k: self.fail("must not call API when not connected")
+        self.hub_obj.kit_github = lambda token: self.fail("must not call GitHub when not connected")
         r = self.hub_obj._fetch_contributions()
         self.assertFalse(r["ok"])
         self.assertIsNone(r["login"])
         self.assertIn("GitHub is not connected", r["reason"])
-        self.assertEqual(r["badge"], hub.badge_for(0))
+        self.assertEqual((r["proposals"], r["badge"]), ([], hub.badge_for(0)))
 
-    def test_maps_graphql_fields_like_gh(self):
+    def _result(self, number, head, found=None):
+        """The run's result on a proposal's issue, written as the Actions bot writes it."""
+        from interfaces import handover_run
+        self._write("bot-token", f"/issues/{number}/comments", {"body": handover_run.comment(head if len(head) == 40 else head * 40, "b" * 40, found)})
+
+    def test_the_titles_of_the_list_are_shown_as_a_sender_s_words_are_shown(self):
         hub.SESSION.account = _FakeAuth(token="tok", login="tester")
-        captured = {}
+        proposal = self._proposal("one\x1b[2K\u202etwo")
+        opinion = self._write("tok", "/issues", {"title": "a\x07question\u2028", "body": "why?"})["number"]
+        found = self.hub_obj._fetch_contributions()
+        self.assertEqual([p["title"] for p in found["proposals"] if p["number"] == proposal], ["one?[2K?two"])
+        self.assertEqual([p["title"] for p in found["issues"] if p["number"] == opinion], ["a?question?"])
 
-        def fake_api(path, token, method="GET", payload=None, timeout=30):
-            captured.update(path=path, method=method, payload=payload)
-            return 200, {"data": {
-                "prs": {"nodes": [
-                    {"number": 5, "title": "fix roof", "state": "MERGED",
-                     "url": "u5", "isDraft": False, "reviewDecision": "APPROVED",
-                     "updatedAt": "2026-08-01T00:00:00Z"},
-                    {"number": 6, "title": "wip", "state": "OPEN",
-                     "url": "u6", "isDraft": True, "reviewDecision": None,
-                     "updatedAt": "2026-08-02T00:00:00Z"},
-                ]},
-                "issues": {"nodes": [
-                    {"number": 7, "title": "ask", "state": "CLOSED", "url": "u7",
-                     "comments": {"totalCount": 2}, "updatedAt": "2026-08-03T00:00:00Z"},
-                    {"number": 8, "title": "quiet", "state": "OPEN", "url": "u8",
-                     "comments": {"totalCount": 0}, "updatedAt": "2026-08-04T00:00:00Z"},
-                ]},
-                # D-3a8: search's own count; the list holds the latest 100 only (T13)
-                "merged": {"issueCount": 137},
-            }}
-        runtime.github_api = fake_api
+    def test_the_list_shows_each_proposal_with_its_state_as_the_kit_reads_it(self):
+        from interfaces.handover_reply import REASONS, RETURNED_LINE
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        waiting = self._proposal("waiting")
+        self._write("tok", f"/issues/{waiting}/comments", {"body": RETURNED_LINE.format(reason=REASONS["rights"])})   # not the city's
+        checking = self._proposal("checking")
+        failed = self._proposal("failed")
+        self._result(failed, "f", [("CityGML format", True, ["data/t.gml: not well-formed"])])
+        returned = self._proposal("returned")
+        self._write("tok-city", f"/issues/{returned}/comments", {"body": RETURNED_LINE.format(reason=REASONS["quality"])})
+        public = self._proposal("public")
+        pull = self._published(public, "a")
+        merged = self._proposal("merged")
+        taken = self._published(merged, "b")
+        self.gh.close_pull(taken, merged=True)
+        self.gh.branches.add("edit/old")                                     # a proposal made before v3: the user's pull request
+        old = self._write("tok", "/pulls", {"title": "old", "head": "edit/old", "base": "main", "body": ""})["number"]
+        self.gh.close_pull(old, merged=True)
+        opinion = self._write("tok", "/issues", {"title": "a question", "body": "why?"})["number"]
+        for number, head in ((waiting, "c"), (returned, "d")):
+            self._result(number, head, [])
+        del self.asked[:]
         r = self.hub_obj._fetch_contributions()
-        # completes in a single request, with repo / author in the search query
-        self.assertEqual(captured["path"], "/graphql")
-        self.assertIn("repo:4dcitygml/sample-munich-station", captured["payload"]["variables"]["qPr"])
-        self.assertIn("author:tester", captured["payload"]["variables"]["qPr"])
-        # same shape as the gh pr list / gh issue list era (keeps the frontend contract)
         self.assertTrue(r["ok"])
-        self.assertEqual(r["login"], "tester")
-        self.assertEqual(r["merged"], 137)                # search's count, not the merged ones listed
-        self.assertIn("is:merged", captured["payload"]["variables"]["qMerged"])
-        self.assertEqual(r["prs"][0]["reacted"], True)   # has a review
-        self.assertEqual(r["prs"][1]["draft"], True)
-        # CI's verdict is the current judgement of an open proposal; a merged or closed one is
-        # history, shown by GitHub's own state (no "checks running" beside "Merged")
-        self.assertEqual((r["prs"][0]["checkStatus"], r["prs"][0]["retry"]), ("", {}))
-        self.assertEqual((r["prs"][1]["checkStatus"], r["prs"][1]["retry"]["kind"]), ("pending", "pending"))
-        self.assertEqual(r["issues"][0]["comments"], 2)
-        self.assertEqual(r["issues"][0]["reacted"], True)
-        self.assertEqual(r["issues"][1]["reacted"], False)
-        self.assertEqual(r["badge"], hub.badge_for(137))
+        rows = {p["number"]: p for p in r["proposals"]}
+        self.assertEqual({n: p["status"] for n, p in rows.items()},
+                         {waiting: "screening", checking: "checking", failed: "failed", returned: "returned", public: "public", merged: "merged", old: "merged"})
+        self.assertEqual(rows[returned]["reason"], REASONS["quality"])
+        self.assertIn("data/t.gml: not well-formed", rows[failed]["reason"])                         # what the run found, to read in the row
+        # every proposal leads to its issue, where the proposer and the city talk; the city's copy is a way beside it
+        for number in (waiting, checking, failed, returned, public, merged):
+            self.assertTrue(rows[number]["url"].endswith(f"/issues/{number}") and rows[number]["issue"] == rows[number]["url"])
+        self.assertTrue(rows[public]["pull_request"].endswith(f"/pull/{pull}") and rows[merged]["pull_request"].endswith(f"/pull/{taken}"))
+        self.assertTrue(rows[old]["url"].endswith(f"/pull/{old}") and rows[old]["issue"] is None)    # one made before proposals came as issues
+        self.assertTrue(all(key not in row for row in rows.values() for key in ("checkStatus", "checks", "reacted", "pull")))
+        # to be sent again: no copy is kept here, so nothing opens (the row says so); the rest is not to be sent again
+        self.assertTrue(all(rows[number]["copy"] is None and rows[number]["open"] is None for number in rows))
+        self.assertEqual([i["number"] for i in r["issues"]], [opinion])
+        self.assertEqual((r["merged"], r["badge"]), (2, hub.badge_for(2)))  # whoever opened the pull request
+        self.assertEqual(len(self.asked), 3)                                 # two searches and one read of who may write (asked once for the one login), and nothing of the city's copies
 
-    def test_graphql_error_is_reported(self):
+    def test_a_proposal_to_be_sent_again_opens_on_its_copy_and_a_copy_without_a_row_is_listed(self):
+        # the copies this computer kept (one per send): a row is matched to its copy by receipt, then by the commit the checks judged;
+        # a copy no row has is listed at once; a copy a later copy names leaves the list with its row
         hub.SESSION.account = _FakeAuth(token="tok", login="tester")
-        runtime.github_api = lambda *a, **k: (200, {"errors": [{"message": "rate limited"}]})
+        failed, replaced = self._proposal("failed"), self._proposal("replaced")
+        self._result(failed, "f", [("CityGML format", True, ["x"])])
+        self._result(replaced, "e", [("CityGML format", True, ["x"])])
+        copies = [{"commit": "f" * 40, "time": "2026-11-29T09:00:00+00:00", "kind": "attribute", "tile": "T1", "building": "G1"},          # matched by commit
+                  {"commit": "1" * 40, "time": "2026-11-29T09:10:00+00:00", "kind": "texture", "tile": "T2", "building": "G2", "receipt": replaced},
+                  {"commit": "2" * 40, "time": "2026-11-29T09:20:00+00:00", "kind": "attribute", "tile": "T3", "building": "G3", "earlier": "1" * 40, "receipt": 77},   # arrived (a receipt), so it takes its place
+                  {"commit": "3" * 40, "time": "2026-11-29T09:30:00+00:00", "kind": "attribute", "tile": "T4", "building": "G4", "stopped": True}]
+        self.hub_obj._kept_copies = lambda nwo: copies
+        rows = self.hub_obj._fetch_contributions()["proposals"]
+        by = {p["number"]: p for p in rows}
+        self.assertEqual(by[failed]["open"], {"tool": "attr_editor", "tile": "T1", "bid": "G1", "copy": "f" * 40})
+        self.assertNotIn(replaced, by)                                                  # a later copy names the copy of this row
+        self.assertEqual([(p["status"], p["number"], p["next"], p["title"]) for p in rows if p["number"] is None],
+                         [("nothing_sent", None, "again", "G4 T4")])                      # the copy with a receipt but no row is not told here
+        self.assertEqual([p["open"]["copy"] for p in rows if p["number"] is None], ["3" * 40])
+        self.assertEqual([p["updated"] for p in rows], sorted((p["updated"] for p in rows), reverse=True))
+        # a texture copy opens only where this clone still holds its commit (the editor reads the sent images from it)
+        self.hub_obj._kept_copies = lambda nwo: [{**copies[1], "receipt": failed}]
+        opens = lambda: next(p for p in self.hub_obj._fetch_contributions()["proposals"] if p["number"] == failed)["open"]      # noqa: E731
+        self.assertIsNone(opens())                                                              # a folder that is no clone
+        put = lambda *args, data=b"": subprocess.run(["git", "-C", self._clone.name, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+        put("init", "-q")
+        who = "A <1+a@users.noreply.github.com> 1764288000 +0000"
+        held = put("hash-object", "-t", "commit", "-w", "--stdin", data=f"tree {put('mktree')}\nauthor {who}\ncommitter {who}\n\nUpdate\n".encode())
+        self.hub_obj._kept_copies = lambda nwo: [{**copies[1], "receipt": failed, "commit": held}]
+        self.assertEqual(opens(), {"tool": "tex_editor", "tile": "T2", "bid": "G2", "copy": held})
+
+    def test_the_copies_this_computer_kept_are_read_from_its_file_of_the_city(self):
+        with tempfile.TemporaryDirectory() as home:
+            where = Path(home) / ".citygml" / "copies"
+            where.mkdir(parents=True)
+            (where / "4dcitygml__sample-munich-station.json").write_text(json.dumps({"copies": {"c" * 40: {"kind": "attribute", "receipt": 3}, "d": "broken", "--batch": {"kind": "texture"}, "e" * 39: {}, "F" * 40: {}}}), encoding="utf-8")
+            with patch.object(hub.runtime, "home", lambda: Path(home)):
+                kept = lambda nwo: hub.Hub._kept_copies(self.hub_obj, nwo)      # noqa: E731  (the test's setUp stands the method in)
+                self.assertEqual(kept(self.CITY), [{"kind": "attribute", "receipt": 3, "commit": "c" * 40}])
+                self.assertEqual(kept("4dcitygml/other"), [])
+
+    def test_a_city_that_has_not_moved_shows_the_old_pull_requests(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        self.gh.branches.add("edit/1")
+        self._write("tok", "/pulls", {"title": "old", "head": "edit/1", "base": "main", "body": ""})
+        r = self.hub_obj._fetch_contributions()
+        self.assertEqual([(p["status"], p["receipt"], p["open"]) for p in r["proposals"]], [("public", None, None)])
+
+    def test_a_refusal_of_githubs_is_reported_and_no_connection_is_raised(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        self.gh.out_of_order = "/graphql"
         r = self.hub_obj._fetch_contributions()
         self.assertFalse(r["ok"])
-        self.assertIn("rate limited", r["reason"])
+        self.assertIn("Fetch failed: 502", r["reason"])
         self.assertEqual(r["login"], "tester")
+        self.gh.down = True
+        from shared.gh_client import GitHubError
+        with self.assertRaises(GitHubError):                               # the screen says: check the connection
+            self.hub_obj._fetch_contributions()
 
     def test_status_does_not_depend_on_gh(self):
         # presence of gh does not appear in status (the connection state comes from the session's account)

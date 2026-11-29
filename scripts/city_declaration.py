@@ -10,7 +10,8 @@ as the empty declaration; a malformed value reads as absent.
 
     git show REV:4dcitygml.json | python3 scripts/city_declaration.py   # the data folders, one per line
 
-Standard library only: the hub bundle ships it next to the hub (program/city_declaration.py).
+Standard library and the release tag grammar only: the hub bundle ships both next to the hub
+(program/scripts/); the connector reads it from scripts/.
 """
 from __future__ import annotations
 
@@ -74,6 +75,46 @@ class Declaration:
         value = self.raw.get("logo")
         return value if isinstance(value, str) and value else None
 
+    @property
+    def min_hub(self) -> "str | None":
+        """The oldest hub the city accepts proposals from, as a hub release tag (a prerelease
+        too: scripts/release_tags.py), or None."""
+        value = str(self.raw.get("min_hub") or "").strip()
+        return value if _release_tags().version_key(value, "hub") else None
+
+    @property
+    def takes_issues(self) -> bool:
+        """Whether the city has moved to the series whose tools send a proposal as an issue
+        (ISSUES_FROM): its `min_hub` names that major version or a later one. A city names its
+        series by the major version of its `min_hub`; one without names none and is taken for
+        the oldest, as every hub takes it (no lower bound), so it has not moved (B1)."""
+        required = self.min_hub
+        return bool(required) and _release_tags().version_key(required, "hub")[0] >= ISSUES_FROM
+
+    @property
+    def proposal_reviewers(self) -> "int | None":
+        """How many of the city's people give their OK before a proposal sent as an issue is
+        published; None when the city does not say (the intake's default holds). The one
+        value read strictly: ValueError for one that is no number of people, because reading
+        it as absent could ask fewer people than the city meant."""
+        value = self.raw.get("proposal_reviewers")
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f"gives 'proposal_reviewers' as {value!r}, which is not a number of people (1 or more)")
+        return value
+
+
+# The first hub series whose editors and connectors send a proposal as an issue that the city's
+# intake takes in; a city of an older series has no intake, and an issue sent there lies unseen.
+ISSUES_FROM = 3
+
+
+def _release_tags():
+    try:
+        from scripts import release_tags
+    except ImportError:   # the hub's source tree puts scripts/ itself on sys.path
+        import release_tags
+    return release_tags
+
 
 def parse(raw: "bytes | str | None") -> Declaration:
     try:
@@ -81,6 +122,12 @@ def parse(raw: "bytes | str | None") -> Declaration:
     except ValueError:
         data = {}
     return Declaration(data if isinstance(data, dict) else {})
+
+
+def reviewers(declaration: str) -> "int | None":
+    """How many people the city's declaration asks for, in the kit's form (issue_receiving.REVIEWERS): the one
+    reader of the entry for the intake's command line and the hub's screen."""
+    return parse(declaration).proposal_reviewers
 
 
 def read(repo=".", rev: "str | None" = None) -> Declaration:

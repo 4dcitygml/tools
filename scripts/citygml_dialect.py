@@ -13,7 +13,7 @@ state plane in US feet as well as latitude/longitude).
 - ``file_transformer(root, ns, declared)``: the transformer of the file's own Envelope srsName, else
   of the city's declared `crs`.
 
-Shipped next to the hub as program/citygml_dialect.py.
+Shipped with the hub as program/scripts/citygml_dialect.py.
 """
 from __future__ import annotations
 

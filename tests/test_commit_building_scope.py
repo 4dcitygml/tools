@@ -122,7 +122,7 @@ class TestCommitBuildingScope(unittest.TestCase):
         self.repo.run("commit", "-q", "--no-edit")
         result = inspect_range(self.repo.root, base, self.repo.run("rev-parse", "HEAD"))
         self.assertFalse(result[-1].ok)
-        self.assertIn("Rebase onto main", " ".join(result[-1].errors))
+        self.assertIn("Send the proposal again on the city's current data", " ".join(result[-1].errors))
 
     def test_a_merge_of_another_branch_is_refused(self):
         base, head = self.update_with_the_button(other_branch="side")
@@ -146,7 +146,7 @@ class TestCommitBuildingScope(unittest.TestCase):
         head = self.repo.commit_gml(2, 2, "update batch\n\nBuilding: 13101-bldg-1")
         result = inspect_range(self.repo.root, self.base, head)
         self.assertFalse(result[0].ok)
-        self.assertIn("actual: 2", " ".join(result[0].errors))
+        self.assertIn("it changes 2", " ".join(result[0].errors))
 
     def test_trailer_mismatch_fails(self):
         head = self.repo.commit_gml(2, 1, "update wrong\n\nBuilding: 13101-bldg-2")
@@ -171,7 +171,7 @@ class TestCommitBuildingScope(unittest.TestCase):
         result = inspect_range(self.repo.root, self.base, head)
         self.assertTrue(result[0].ok)
         self.assertFalse(result[1].ok)
-        self.assertIn("multiple commits", " ".join(result[1].errors))
+        self.assertIn("more than once in this proposal", " ".join(result[1].errors))
 
     def test_scope_extract_keeps_only_target_municipality(self):
         source = _gml_members([
@@ -285,6 +285,20 @@ class TestCommitBuildingScope(unittest.TestCase):
                                "--json-output", str(out)]), 0)
         self.assertTrue(json.loads(out.read_text(encoding="utf-8"))["practiceResetOnly"])
 
+    def test_a_whole_change_is_made_of_commits_of_that_kind_only(self):
+        # W6: one such commit switched the per-building rows off for the whole change
+        practice = self.repo.commit_gml(5, 1, "practice edit\n\nBuilding: 13101-bldg-1")
+        reset = self.repo.commit_gml(1, 1, f"reset\n\nChange-Type: practice-reset\nReset-To: {self.base}")
+        edit = self.repo.commit_gml(7, 1, "edit after the reset\n\nBuilding: 13101-bldg-1")
+        mixed = inspect_range(self.repo.root, practice, edit)
+        errors = [e for r in mixed for e in r.errors]
+        self.assertEqual(errors, ["A practice-reset change is made of practice-reset commits only, because it is judged as a whole: "
+                                  "send the other changes as proposals of their own."])     # one sentence, on the commit of the other kind
+        self.assertFalse(mixed[-1].ok)
+        self.assertTrue(mixed[0].ok)
+        self.assertTrue(all(r.ok for r in inspect_range(self.repo.root, practice, reset)))       # every commit of that kind: as before
+        self.assertTrue(all(r.ok for r in inspect_range(self.repo.root, reset, edit)))           # none of that kind: as before
+
     def test_reset_only_needs_every_commit_to_be_an_accepted_reset(self):
         practice = self.repo.commit_gml(5, 6, "practice edit\n\nBuilding: 13101-bldg-1")
         reset = self.repo.commit_gml(1, 1, f"reset\n\nChange-Type: practice-reset\nReset-To: {self.base}")
@@ -365,7 +379,9 @@ class TestCommitBuildingScope(unittest.TestCase):
         self.assertNotIn("/^BLDG renamed/", driver)          # D14's field was the word "renamed"
         self.assertNotIn("--changed-buildings", driver)      # texture changes are in the scope now
         self.assertNotIn("NEWFILE", driver)                  # D17: a new file counted as one building
-        self.assertIn('counts="$(jq -r \'.scope // empty', driver)        # U3: jq reads the scope file
+        owner = (Path(__file__).resolve().parents[1] / "scripts/judge_change.py").read_text(encoding="utf-8")
+        self.assertNotIn("NEWFILE", owner)
+        self.assertIn('counted = facts.get("scope")', owner)        # U3: the analysis reads the scope file (#106)
 
     def test_a_malformed_file_makes_the_scope_a_finding(self):
         # snapshot broken-xml: the scope failed on a missing end tag and file-scope showed a system error
@@ -376,24 +392,26 @@ class TestCommitBuildingScope(unittest.TestCase):
             self.assertTrue(cbs._scope_or_error(Path("."), "a", "b")["scopeMalformed"])
         with patch.object(cbs, "pr_scope", side_effect=OSError("git failed")):
             self.assertFalse(cbs._scope_or_error(Path("."), "a", "b")["scopeMalformed"])
-        driver = (Path(__file__).resolve().parents[1] / "ci/pr_analysis_main.sh").read_text(encoding="utf-8")
-        step = driver[driver.index("jq -r '.scopeMalformed // false'"):]
-        self.assertLess(step.index("exit 1"), step.index("exit 2"))    # a malformed file: a finding (1), else 2
+        owner = (Path(__file__).resolve().parents[1] / "scripts/judge_change.py").read_text(encoding="utf-8")
+        step = owner[owner.index('facts.get("scopeMalformed")'):]
+        self.assertLess(step.index("return 1"), step.index("return 2"))    # a malformed file: a finding (1), else 2
 
     def test_the_driver_reads_the_facts_instead_of_grepping_messages(self):
         driver = (Path(__file__).resolve().parents[1] / "ci/pr_analysis_main.sh").read_text(encoding="utf-8")
-        self.assertNotIn("pr-messages", driver)
-        for key in ("administrative", "sourceBaseline", "practiceReset", "identity", "bulk", "scopeExtract"):
-            self.assertIn(f"$(flag {key})", driver)
-        self.assertIn('ref="$(fact manifestRef)"', driver)
+        owner = (Path(__file__).resolve().parents[1] / "scripts/judge_change.py").read_text(encoding="utf-8")
+        self.assertNotIn("pr-messages", driver + owner)
+        for key in ("sourceBaseline", "practiceReset", "bulk", "scopeExtract"):
+            self.assertIn(f'self.flag("{key}")', owner)
+        self.assertIn('"MANIFEST_REF": self.fact("manifestRef")', owner)
+        self.assertIn('ref="$MANIFEST_REF"', driver)
 
     def test_the_analysis_driver_lifts_the_one_building_rule_only_for_reset_only(self):
-        driver = (Path(__file__).resolve().parents[1] / "ci/pr_analysis_main.sh").read_text(encoding="utf-8")
-        self.assertIn('RESET_ONLY="$(flag practiceResetOnly)"', driver)
-        reads, rule = driver.index('RESET_ONLY="$('), driver.index("An ordinary PR changes")
+        owner = (Path(__file__).resolve().parents[1] / "scripts/judge_change.py").read_text(encoding="utf-8")
+        self.assertIn('reset_only = self.flag("practiceResetOnly")', owner)
+        reads, rule = owner.index("reset_only = self.flag("), owner.index("This proposal changes")
         self.assertLess(reads, rule)
-        self.assertIn('if [ "$CLASS" = "multi-modified" ] && [ "${RESET_ONLY:-false}" = "true" ]; then', driver)
-        self.assertIn('elif [ "$CLASS" = "multi-modified" ] && [ "${BULK_ENABLED:-false}" != "true" ]; then', driver)
+        self.assertIn('if cls == "multi-modified" and reset_only:', owner)
+        self.assertIn('elif cls == "multi-modified" and not bulk:', owner)
 
     def test_scope_extract_rejects_target_omission_and_other_city(self):
         source = _gml_members([

@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 4dcitygml -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title data-i18n="screen.title">Proposals waiting for the city — Building data management</title>
+<style>
+  html,body { min-height:100%; font-size:14px; }
+  header { height:58px; padding:0 22px; display:flex; align-items:center; gap:16px; }
+  header a { color:#c9d1d9; text-decoration:none; }
+  header h1 { margin:0; font-size:16px; font-weight:650; }
+  header .account { margin-left:auto; color:#c9d1d9; font-size:12px; }
+  .layout { display:grid; grid-template-columns:330px minmax(0,1fr); min-height:calc(100vh - 58px); }
+  aside { background:#fff; border-right:1px solid var(--border); padding:18px 14px; }
+  aside h2 { margin:14px 4px 8px; font-size:13px; color:var(--muted); }
+  .sideHead { display:flex; align-items:center; margin:0 4px 6px; }
+  .sideHead h2 { margin:0; }
+  .sideHead button { margin-left:auto; }
+  .item { display:block; width:100%; text-align:left; border:1px solid var(--border); background:#fff; border-radius:9px;
+    padding:10px 12px; margin-bottom:8px; cursor:pointer; color:var(--text); }
+  .item.active { border:2px solid var(--accent); padding:9px 11px; background:#f0f7ff; }
+  .item .title { font-weight:650; line-height:1.45; }
+  .item .meta { color:var(--muted); font-size:11px; margin-top:5px; }
+  .badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:700; background:#eef1f4; }
+  .badge.success { background:#dafbe1; color:#116329; }
+  .badge.failure,.badge.error { background:#ffebe9; color:#82071e; }
+  .plain { display:block; margin:0 4px 8px; line-height:1.5; }
+  main { min-width:0; padding:22px 26px 60px; max-width:1100px; width:100%; margin:0 auto; }
+  .empty { color:var(--muted); text-align:center; padding:60px 20px; line-height:1.8; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:11px; padding:16px 18px; margin-bottom:15px; }
+  .card h3 { margin:0 0 12px; font-size:14px; }
+  .head h2 { font-size:20px; margin:4px 0 5px; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#f6f8fa; border-radius:8px; padding:12px 14px; margin:0; font:inherit; line-height:1.7; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); vertical-align:top; }
+  td.before { background:#ffebe9; color:#82071e; white-space:pre-wrap; overflow-wrap:anywhere; }
+  td.after { background:#dafbe1; color:#116329; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px; }
+  .pair figure { margin:0; border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+  .pair figcaption { padding:6px 9px; font-size:11px; font-weight:700; background:#f6f8fa; }
+  .pair img { display:block; width:100%; max-height:360px; object-fit:contain; background:#e9ecef; }
+  .point { display:grid; grid-template-columns:minmax(0,30em) auto auto; justify-content:start; align-items:center; gap:6px 18px; padding:8px 0; border-bottom:1px solid var(--border); }
+  .point label { white-space:nowrap; }
+  .warn { border:1px solid #ff8182; background:#ffebe9; color:#82071e; border-radius:8px; padding:9px 12px; margin-bottom:8px; line-height:1.6; }
+  .notice { border:1px solid var(--border); border-left:4px solid var(--accent); background:#f6f8fa; color:var(--text); border-radius:8px; padding:9px 12px; margin-bottom:8px; line-height:1.6; }
+  .does { margin:6px 0 10px; }
+  iframe { display:block; width:100%; height:420px; border:0; background:#eef1f4; }
+  .actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  #toast { top:72px; bottom:auto; padding:9px 16px; }
+  @media(max-width:820px) { .layout { grid-template-columns:1fr; } .pair { grid-template-columns:1fr; } }
+  @media(max-width:560px) { .point { grid-template-columns:auto auto; } .point span { grid-column:1 / -1; } }
+</style>
+</head>
+<body>
+<header>
+  <a href="/" data-i18n="screen.back">← Back</a>
+  <h1 data-i18n="screen.header">Proposals waiting for the city</h1>
+  <div class="account" id="account"></div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="sideHead"><h2 data-i18n="screen.list">Proposals</h2><button id="reload" data-i18n="screen.reload">Refresh</button></div>
+    <div id="lists"><div class="empty"><span class="spinner"></span></div></div>
+  </aside>
+  <main id="main"><div class="empty" data-i18n="screen.select">Select a proposal on the left.</div></main>
+</div>
+<div id="toast"></div>
+<script>
+'use strict';
+let queue = null, selected = null, current = null;
+const runLabel = {success:t('screen.run_success','Checks passed'), failure:t('screen.run_failure','Checks found something to put right'), error:t('screen.run_error','Checks could not finish'), '':t('screen.run_none','Checks have not finished')};
+const issueUrl = n => `https://github.com/${queue.nwo}/issues/${n}`;
+const stuckMark = {'check-failed': t('screen.mark_check_failed','Needs a fix'), 'conflict': t('screen.mark_conflict','Cannot be merged'), 'auto-merge-off': t('screen.mark_auto_merge_off','No auto-merge')};
+const runOf = r => r.state === 'stalled' ? 'error' : r.run;      // the kit's one state: no result in time is the same as a run that did not finish
+const mark = r => r.stuck ? `<span class="badge failure">${esc(stuckMark[r.stuck] || r.stuck)}</span>` : `<span class="badge ${esc(runOf(r))}">${esc(runLabel[runOf(r)] || runOf(r))}</span>`;
+const pre = text => `<pre>${esc(text)}</pre>`;
+
+function row(r) {
+  const proposal = r.kind === 'proposal';
+  return `<button class="item ${selected === r.number ? 'active' : ''}" data-n="${r.number}" data-kind="${esc(r.kind)}">
+    <div class="title">#${r.number} ${esc(r.title)}</div>
+    <div class="meta">${proposal ? mark(r) + ' ' : esc(t('screen.not_proposal','Not a proposal: look at it on GitHub') + ' (' + r.kind + ')')}
+      @${esc(r.author)} · ${t('screen.oks','OK {n}/{needed}',{n:r.looked,needed:r.needed})}${r.over ? ' · ' + t('screen.over','published copy closed') : ''}${r.later ? ' · ' + t('screen.sent_again','sent again as #{n}',{n:r.later}) : ''}</div></button>`;
+}
+function renderLists() {
+  const group = (title, rows) => rows.length ? `<h2>${title}</h2>${rows.map(row).join('')}` : '';
+  $('lists').innerHTML = (queue.waiting.length || queue.stuck.length ? '' : `<div class="empty">${t('screen.none','Nothing is waiting for you: no proposal needs an OK or a decision now. When someone proposes a change, it appears here; "Refresh" shows it.')}</div>`)
+    + group(t('screen.waiting','Waiting for OKs'), queue.waiting) + group(t('screen.stuck','Published, but stuck'), queue.stuck)
+    + (queue.pulls.length ? `<h2>${t('screen.own_pulls','The city\'s own pull requests (on GitHub)')}</h2>${queue.pulls.map(p =>
+      `<a class="plain" href="${esc(p.url)}" target="_blank" rel="noopener">#${p.number} ${esc(p.title)} · @${esc(p.author)} ↗</a>`).join('')}` : '');
+  document.querySelectorAll('.item').forEach(b => b.onclick = () => b.dataset.kind === 'proposal' ? select(Number(b.dataset.n)) : window.open(issueUrl(b.dataset.n), '_blank', 'noopener'));
+}
+async function load() {
+  try {
+    queue = await api('/api/screen');
+    $('account').innerHTML = `${t('screen.signed_in','Signed in as')} <b>@${esc(queue.login)}</b>`;
+    renderLists();
+  } catch (e) { $('lists').innerHTML = `<div class="empty">${t('screen.fetch_error','Could not fetch the list. "Refresh" tries again.')}<br>${esc(e.message)}</div>`; }
+}
+const fateLabel = {merging: t('screen.fate_merging','Published: GitHub merges it by itself once its check has passed.'), 'taken-in': t('screen.fate_taken_in','Taken into the city\'s data.'),
+  closed: t('screen.fate_closed','Closed.'), returned: t('screen.fate_returned','Handed back.')};
+const listed = n => queue.waiting.concat(queue.stuck).some(r => r.number === n);
+function empty(text, next) {      // nothing to decide on any more: the pane says what became of it and what happens next
+  epoch++; selected = null; current = null; renderLists();
+  $('main').innerHTML = `<div class="empty">${text ? esc(text) + '<br>' : ''}${next ? esc(next) + '<br>' : ''}${t('screen.select','Select a proposal on the left.')}</div>`;
+}
+// What happens after an action, in the catalog's words: the hub's answer tells the outcome (`outcome`), the kit's English sentence is not read.
+const nextAfter = (action, outcome, d) => ({ok: {more: () => t('screen.next_ok_more','Your OK is recorded. More OKs from other people of the city are still needed: {missing} missing. Nothing more to do for you.', {missing: Math.max(d.needed - d.oks.length - 1, 1)}),
+  published: () => t('screen.next_ok_last','Published: GitHub merges it by itself once its check has passed. Nothing more to do.')},
+  merge: {merge: () => t('screen.next_merge','Merged into the city\'s data. Nothing more to do.')},
+  'return': {'return': () => t('screen.next_return','The proposer reads the reasons on the issue and can send the proposal again.')},
+  dismiss: {dismiss: () => t('screen.next_dismiss','Closed. The proposal sent again stays on the list.')},
+  close: {close: () => t('screen.next_close','The proposer reads on the issue that the published copy was closed and can send the proposal again.')}}[action] || {})[outcome]?.() || '';
+// The page is shown at once from the list's row and filled in step by step: the head (GitHub alone), then the content, the 3D views and the
+// history, each by a request of its own. A part that fails says so in its own card; a late answer of an earlier choice is dropped (`epoch`).
+let epoch = 0;
+const CARDS = [['run', t('screen.run_title', 'What the checks on the issue say')], ['change', t('screen.change_title', 'What changes')], ['words', t('screen.words_title', 'The proposer\'s words')],
+  ['model', t('screen.model_title', '3D view of the building, before and after the proposal')], ['map', t('screen.map_pane_title', 'Aerial photo of the site (Google Maps)')],
+  ['history', t('screen.history', 'Earlier changes to this building')], ['decide', t('screen.decide', 'Your decision')]];
+const loadingMark = () => `<p class="muted"><span class="spinner"></span> ${t('screen.loading_part', 'Loading…')}</p>`;
+const fill = (id, html) => { const el = $('c-' + id); if (el) el.innerHTML = html; };
+const headOf = (d, building) => `${mark(d)} <span class="muted">#${d.number}</span><h2>${esc(d.title)}</h2><div class="muted">${esc(building)} · ${t('screen.by','Proposed by')} @${esc(d.author)} · <a href="${issueUrl(d.number)}" target="_blank" rel="noopener">${t('screen.issue_link','The issue on GitHub')} ↗</a> · ${t('screen.oks','OK {n}/{needed}',{n:d.looked,needed:d.needed})}</div>`;
+function skeleton(r) {      // at once, with no request: what the list's row holds and the empty cards in their places
+  $('main').innerHTML = `<div class="head" id="c-head">${headOf(r, r.gid || '')}</div><div id="c-notes"></div>`
+    + CARDS.map(([id, title]) => `<section class="card"><h3 id="h-${id}">${title}</h3><div id="c-${id}">${loadingMark()}</div></section>`).join('');
+}
+const failure = (e, id) => `<div class="warn">${t('screen.part_error', 'This part could not be loaded: {why}', {why: esc(e.message)})}</div><p><button id="retry-${id}">${t('screen.retry', 'Try again')}</button></p>`;
+async function select(number, note) {
+  const mine = ++epoch, row = queue.waiting.concat(queue.stuck).find(r => r.number === number);
+  selected = number; current = null; renderLists();
+  skeleton({number, title: '', author: '', run: '', stuck: '', looked: 0, needed: 0, gid: '', ...row});
+  let d;
+  try { d = await api(`/api/screen/${number}`); } catch (e) { if (epoch === mine) $('main').innerHTML = `<div class="empty">${t('screen.load_error','Could not load it.')}<br>${esc(e.message)}</div>`; return; }
+  if (epoch !== mine) return;
+  if (d.fate) { await load(); if (epoch === mine) empty(fateLabel[d.fate] || d.text); return; }
+  current = {...d, needed: row ? row.needed : 0, later: row ? row.later : 0, note: note || ''}; showHead(current);
+  // Nothing is shown from two commits: an answer of another commit than the head's means the proposal changed meanwhile; it is loaded again.
+  const changed = t('screen.changed', 'The proposal changed while you were looking at it: it is shown again as it is now.');
+  const sameCommit = p => { if (p.head === current.head) return true; if (note) throw new Error(changed); if (epoch === mine) { toast(changed); load().then(() => epoch === mine && select(number, changed)); } return false; };      // once: a proposal that changes again says so
+  const part = async (name, show, cards) => {      // one part by its own request; its failure stays in its own cards, with a button that asks again
+    const again = () => { if (epoch !== mine) return; cards.forEach(id => fill(id, loadingMark())); if (name === 'content') { current.contentError = ''; showDecision(); } part(name, show, cards); };
+    try { const p = await api(`/api/screen/${number}/${name}`); if (epoch === mine && (name === 'history' || sameCommit(p))) show(p); }
+    catch (e) {
+      if (epoch !== mine) return;
+      cards.forEach(id => { fill(id, failure(e, id)); $('retry-' + id).onclick = again; });
+      if (name === 'content') { current.contentError = e.message; current.again = again; showDecision(); }
+    }
+  };
+  await Promise.all([part('content', showContent, ['change']), part('views', showViews, ['model', 'map']), part('history', showHistory, ['history'])]);
+}
+const notes = d => (d.note ? `<div class="notice">${esc(d.note)}</div>` : '') + (d.problems || []).concat(d.alerts || []).map(x => `<div class="warn">${esc(x)}</div>`).join('');
+function showHead(d) {      // the first answer: what GitHub alone says, and the decision where it needs no look at the content
+  fill('head', headOf(d, d.building));
+  fill('notes', notes(d));
+  fill('run', d.result ? pre(d.result) : `<p class="muted">${runLabel['']}</p>`);
+  fill('words', pre(d.description));
+  showDecision();
+}
+function showContent(p) {      // the second: what changes, and (S5 only) the questions
+  Object.assign(current, p, {seen: p.head});      // the OK is for the commit of this content
+  fill('head', headOf(current, p.building || current.building));
+  fill('words', `${pre(current.description)}<p class="muted">${t('screen.rights','Rights text agreed: {v}',{v: esc(p.rights) || t('screen.not_stated','(not stated)')})}</p>`);
+  fill('notes', notes(current));
+  fill('change', `${renderChanges(current)}<details><summary class="muted">${t('screen.files','Files in the commit ({n})',{n:current.files.length})}</summary>${current.files.map(f => `<div>${esc(f.status)} <code>${esc(f.path)}</code> ${f.size} B</div>`).join('')}</details>`);
+  showDecision();
+}
+function showViews(p) { fill('model', renderModel(p)); fill('map', renderMap(p)); }
+function showHistory(p) { fill('history', p.history.length ? p.history.map(h => `<div>${esc(h.when.slice(0, 10))} · ${esc(h.subject)} <span class="muted">(${esc(h.author)}, ${esc(h.commit)})</span></div>`).join('') : `<p class="muted">${t('screen.no_history','No earlier change names this building.')}</p>`); }
+
+function renderChanges(d) {
+  const table = d.changes.length ? `<table><thead><tr><th>${t('screen.th_file','File')}</th><th>${t('screen.before','Before')}</th><th>${t('screen.after','After')}</th></tr></thead><tbody>${d.changes.map(c =>
+    `<tr><td>${esc(c.path)}</td><td class="before">${esc(c.was) || t('screen.none_value','(none)')}</td><td class="after">${esc(c.now)}</td></tr>`).join('')}</tbody></table>` : '';
+  const images = d.images.map(i => `<div class="pair"><figure><figcaption>${t('screen.before','Before')}</figcaption>${i.before ? `<img src="data:${esc(i.media)};base64,${i.before}" alt="">` : `<div class="empty">${t('screen.no_before','(no image before)')}</div>`}</figure>
+    <figure><figcaption>${t('screen.after','After')} · ${esc(i.path)} · ${i.width} × ${i.height}${i.quality ? ' · JPEG ' + i.quality : ''}</figcaption><img src="data:${esc(i.media)};base64,${i.after}" alt=""></figure></div>`).join('');
+  return table + images || `<div class="warn">${t('screen.no_changes','No change could be shown. Look at the files below.')}</div>`;
+}
+// The 3D viewer needs WebGL; a browser without it gets one plain line instead of the viewer's own error boxes (the rest of the page works).
+const webgl = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; } };
+function renderModel(d) {
+  const v = d.views, sides = webgl() ? ['before', 'after'].filter(x => v[x]) : [];
+  const caption = x => x === 'before' ? t('screen.before', 'Before') : t('screen.after', 'After');
+  return sides.length
+    ? `<div class="pair">${sides.map(x => `<figure><figcaption>${caption(x)}</figcaption><iframe data-side="${x}" src="${esc(v[x])}" title="${t('screen.model_title_attr', '3D view of the building')}" allowfullscreen></iframe></figure>`).join('')}</div>
+       <p class="muted">${v.compare ? t('screen.compare_hint', 'Rotate or zoom either 3D view and the other follows the same viewpoint.') : t('screen.one_view', 'The proposal changes neither the shape nor an image of the building: one view is enough.')}</p>`
+    : `<div class="warn">${t('screen.model_missing', 'The 3D model cannot be displayed.')}</div>`;
+}
+const renderMap = d => d.googleMapsEmbedUrl
+  ? `<iframe src="${esc(d.googleMapsEmbedUrl)}" title="${t('screen.map_iframe_title', 'Aerial photo of the site on Google Maps')}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+     <p><a href="${esc(d.googleEarthUrl)}" target="_blank" rel="noopener">${t('screen.map_open', 'Open the 3D view in Google Earth ↗')}</a></p>`
+  : `<div class="warn">${t('screen.geo_missing', 'Location data is not available.')}</div>`;
+const renderViews = d => renderModel(d) + renderMap(d);
+// The two 3D views of a comparison follow each other: the page relays the viewpoint of the one that is moved to the other.
+let cameraDriver = null, cameraTimer = null;
+window.addEventListener('message', ev => {
+  const m = ev.data || {};
+  if (m.type !== 'viewerCamera' || !m.state) return;
+  const from = document.querySelector(`iframe[data-side="${m.role}"]`), to = document.querySelector(`iframe[data-side="${m.role === 'before' ? 'after' : 'before'}"]`);
+  if (!from || !to || ev.source !== from.contentWindow || (cameraDriver && cameraDriver !== ev.source)) return;
+  cameraDriver = ev.source; clearTimeout(cameraTimer); cameraTimer = setTimeout(() => { cameraDriver = null; }, 180);
+  to.contentWindow.postMessage({type: 'setCamera', state: m.state}, '*');
+});
+const boxLabel = {'personal-data': t('screen.box_personal_data','No person or personal information can be seen'), 'rights': t('screen.box_rights','The rights to the images are clear'),
+  'target': t('screen.box_target','The change fits the building it names'), 'quality': t('screen.box_quality','The images can be used as they are')};
+const boxText = b => boxLabel[b.name] || b.text;
+const stuckText = {'check-failed': t('screen.stuck_check_failed','The check on the published copy failed.'),
+  'conflict': t('screen.stuck_conflict','It cannot be merged: the city\'s data has moved on.'),
+  'auto-merge-off': t('screen.stuck_auto_merge_off','GitHub does not merge it by itself: auto-merge is not switched on for it. Press "Merge it".')};
+// A panel with a decision is shown only where a decision is possible: S1 the run has not passed, S2 the person's own proposal,
+// S3 the person's OK is given already (each one line, nothing else);
+// S5 else, one question with two answers for each point.
+function stateOf(d) {
+  if (d.pull !== null || d.returned || d.over) return 'other';
+  return d.run !== 'success' ? 's1' : d.self ? 's2' : d.oks.includes(queue.login) ? 's3' : 's5';
+}
+const answers = () => Object.fromEntries([...document.querySelectorAll('.ans:checked')].map(x => [x.name.slice(2), x.value]));
+// The card says what is and what happens next: a notice (quiet) where there is nothing to do or the content is on its way, a warning
+// (red) where the person is needed or something went wrong.
+const notice = (text, spinner) => `<div class="notice" id="whyNoOk">${spinner ? '<span class="spinner"></span> ' : ''}${esc(text)}</div>`;
+const warning = (text, extra) => `<div class="warn" id="whyNoOk">${esc(text)}</div>${extra || ''}`;
+function renderActions(d) {
+  const state = stateOf(d), s5 = state === 's5', waiting = s5 && !d.boxes;
+  const refresh = t('screen.reload', 'Refresh'), missing = Math.max(d.needed - d.oks.length, 1);
+  const one = {s1: () => notice(runOf(d) === 'error' ? t('screen.run_error_line', 'The checks did not finish. Nothing follows by itself: the proposer sends the proposal again, and it arrives here as a new one. There is nothing to do here. If several proposals show this, the city\'s checks need a look: the operator handbook says how.')
+      : d.run === 'failure' ? t('screen.run_failure_line', 'The checks found something to put right; the proposer was told on the issue and sends the proposal again. There is nothing to do here.')
+      : t('screen.run_none_line', 'The checks have not given a result yet. When they have, you decide here; "{refresh}" shows it.', {refresh})),
+    s2: () => notice(t('screen.self', 'This is your own proposal: another of the city\'s people looks at it and gives the OK. Nothing to do for you here.')),
+    s3: () => notice(t('screen.you_gave_ok', 'You have given your OK for this version of the proposal ({n} of {needed}). OKs still missing: {missing}, from other people of the city. Nothing more to do for you.', {n: d.oks.length, needed: d.needed, missing}))}[state];
+  const questions = s5 && d.boxes ? `<h3>${t('screen.ticks_title','What you looked at')}</h3><p class="muted">${t('screen.ticks_hint','Answer each point with yes or no. Your OK needs yes everywhere; handing it back needs a no, and the points answered no are its reasons.')}</p>
+    ${d.boxes.map(b => `<div class="point"><span>${esc(boxText(b))}</span> <label><input type="radio" class="ans" name="q-${esc(b.name)}" value="yes"> ${t('screen.yes','Yes')}</label>
+      <label><input type="radio" class="ans" name="q-${esc(b.name)}" value="no"> ${t('screen.no','No')}</label></div>`).join('')}
+    <p class="muted" id="willReturn"></p>` : '';
+  const hold = () => d.contentError ? warning(t('screen.content_error','The proposal\'s content could not be fetched, so there is nothing to decide on yet: {why}',{why: d.contentError}), `<p><button id="retry-decide">${t('screen.retry', 'Try again')}</button></p>`)
+    : notice(t('screen.content_wait','The proposal\'s content is still being fetched: the questions appear when it is here.'), true);
+  const stuck = d.stuck ? warning(stuckText[d.stuck] || d.stuck) : d.over ? warning(t('screen.over_line', 'The published copy was closed without being merged.')) : '';
+  const closing = d.over || (d.stuck && !d.mergeable), merging = d.stuck && d.mergeable;
+  const does = merging ? t('screen.merge_does', 'The button merges the published copy into the city\'s data here; the proposer has nothing to do.')
+    : closing ? t('screen.close_does', 'The button closes the published copy and the issue; the proposer is told on the issue and can send the proposal again.') : '';
+  const published = d.pull && !d.stuck && !d.over ? notice(t('screen.fate_merging', 'Published: GitHub merges it by itself once its check has passed.')) : '';
+  const later = d.later && state !== 'other' ? `<div class="notice">${esc(t('screen.later_line', 'Its sender sent #{later} after this one. If it is this same proposal sent again, you can close this one here; if not, decide on it as usual.', {later: d.later}))}</div>` : '';
+  return `${later}${one ? one() : waiting ? hold() : `<p>${t('screen.oks_so_far','OKs so far: {names} ({n} of {needed} asked for)',{names: d.oks.map(x => '@' + esc(x)).join(', ') || t('screen.nobody','nobody'), n: d.oks.length, needed: d.needed})}</p>
+    ${d.pull ? `<p><a href="${esc(d.pull.url)}" target="_blank" rel="noopener">${t('screen.pull','The published copy on GitHub')} #${d.pull.number} ↗</a></p>` : ''}
+    ${stuck}${published}${does ? `<p class="does">${does}</p>` : ''}`}
+    ${questions}
+    <div class="actions">
+      ${s5 && d.boxes ? `<button class="primary" id="ok" disabled>${t('screen.ok_btn','Give my OK')}</button>` : ''}
+      ${d.later && state !== 'other' ? `<button id="dismiss">${t('screen.dismiss_btn','Close this proposal')}</button>` : ''}
+      ${merging ? `<button class="primary" id="merge">${t('screen.merge_btn','Merge it')}</button>` : ''}
+      ${closing ? `<button id="close">${t('screen.close_btn','Close the published copy')}</button>` : ''}
+      ${s5 && d.boxes ? `<button id="return" class="danger" disabled>${t('screen.return_btn','Hand it back')}</button>` : ''}
+    </div>${s5 && d.boxes ? `<p class="muted" id="missing"></p>` : ''}`;
+}
+// OK needs yes on every point; a return needs a no, and its reasons are the points answered no. Neither before: one line says what is missing.
+function syncAnswers(d) {
+  if (!$('ok') || !d.boxes) return;
+  const got = answers(), no = d.boxes.filter(b => got[b.name] === 'no'), yes = d.boxes.filter(b => got[b.name] === 'yes');
+  $('ok').disabled = yes.length !== d.boxes.length;
+  $('return').disabled = no.length === 0;
+  $('missing').textContent = $('ok').disabled && $('return').disabled ? t('screen.answer_missing','Answer each point: your OK needs yes everywhere, handing it back needs at least one no.') : '';
+  $('willReturn').textContent = no.length ? t('screen.will_return','It will be handed back with: {reasons}',{reasons: no.map(b => b.reason).join('; ')}) : '';
+}
+function showDecision() {      // the decision card: its one line where no content is needed, the questions once the content is here
+  const d = current, state = stateOf(d);
+  $('h-decide').textContent = state === 's5' || (d.later && state !== 'other') || d.stuck || d.over ? t('screen.decide', 'Your decision') : t('screen.where', 'Where it stands');
+  fill('decide', renderActions(d));
+  if (d.contentError && $('retry-decide')) $('retry-decide').onclick = d.again;
+  const go = (id, action, ask, body) => { const b = $(id); if (b) b.onclick = () => act(action, ask, body && body()); };
+  document.querySelectorAll('.ans').forEach(x => x.onchange = () => syncAnswers(d));
+  syncAnswers(d);
+  go('ok', 'ok', t('screen.ok_confirm','This gives your OK for this version of the proposal. With the last OK that the city asks for, the proposal is published and GitHub merges it by itself once its check has passed.'), () => ({reviewed: d.seen, answers: answers()}));
+  go('dismiss', 'dismiss', t('screen.dismiss_confirm','This closes the issue as not planned and writes nothing on it. The proposal sent again stays.'));
+  go('merge', 'merge', t('screen.merge_confirm','This merges the published copy into the city\'s data.'));
+  go('close', 'close', t('screen.close_confirm','This closes the published copy if it is still open, says on the issue that it was closed, and closes the issue.'));
+  go('return', 'return', t('screen.return_confirm','This hands the proposal back with the reasons listed. It is not published.'), () => ({answers: answers()}));
+}
+async function act(action, ask, body) {
+  if (!confirm(ask + '\n\n' + t('screen.continue','Continue?'))) return;
+  try { const r = await api(`/api/screen/${current.number}/${action}`, body || {}); const said = r.text + (r.note ? ' ' + r.note : ''), n = current.number, next = nextAfter(action, r.outcome, current); toast(said + (next ? ' ' + next : '')); await load(); if (listed(n)) await select(n); else empty(r.outcome === 'published' ? '' : said, next); }
+  catch (e) { toast(t('screen.act_error','Not done: ') + e.message); }
+}
+$('reload').onclick = load;
+load();
+</script>
+</body>
+</html>

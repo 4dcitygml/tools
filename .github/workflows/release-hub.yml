@@ -40,6 +40,7 @@ on:
       - '.github/workflows/release-publish.yml'
       - 'tools/**'
       - 'scripts/**'
+      - 'kit/**'
       - 'install/**'
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:

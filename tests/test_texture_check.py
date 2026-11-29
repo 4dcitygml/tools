@@ -158,13 +158,27 @@ class TestAnyPrefix(unittest.TestCase):
 
     def test_one_list_of_image_suffixes(self):
         from scripts import gc_textures, texture_check
-        self.assertEqual(set(texture_check.IMAGE_SUFFIXES), {".jpg", ".jpeg", ".png", ".tif", ".tiff"})
+        self.assertEqual(set(texture_check.IMAGE_SUFFIXES), {".jpg", ".jpeg", ".png"})
         self.assertIs(gc_textures.texture_images, texture_check.texture_images)   # one walk of the image folders (W2)
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "x_appearance").mkdir()
-            for name in ("a.JPG", "b.tif", "c.txt"):
+            for name in ("a.JPG", "b.png", "c.tif", "d.txt"):
                 (Path(d) / "x_appearance" / name).write_bytes(b"x")
-            self.assertEqual([p.name for p in texture_check.texture_images(Path(d))], ["a.JPG", "b.tif"])
+            self.assertEqual([p.name for p in texture_check.texture_images(Path(d))], ["a.JPG", "b.png"])      # no .tif: not an image a proposal may bring
+
+    def test_the_kits_list_of_images_is_this_one(self):
+        """#115: what an image is has one owner here; the kit (which ships without scripts/) holds a copy, equal by this test."""
+        import sys
+        from scripts import texture_check
+        kit = Path(__file__).resolve().parents[1] / "kit"
+        sys.path.insert(0, str(kit))
+        try:
+            from shared import image_head
+        finally:
+            sys.path.remove(str(kit))
+        self.assertEqual(set(image_head.BEGINS), set(texture_check.IMAGE_SUFFIXES))
+        for suffix, begins in image_head.BEGINS.items():     # the kit's first bytes are the owner's
+            self.assertIn(begins, texture_check._IMAGE_MAGIC[suffix], suffix)
 
 if __name__ == "__main__":
     unittest.main()

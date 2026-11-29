@@ -108,24 +108,30 @@ def dangling_image_uris(gml_path: Path) -> list[str]:
     return missing
 
 
-# Magic-byte signatures per extension. Extension says what the file claims to
-# be; the leading bytes say what it actually is. A mismatch means the "image"
-# is some other content smuggled in under an image name (never legitimate).
+# The one owner of "an image a proposal may bring": the extensions and how each begins (#115). Extension says what
+# the file claims to be; the leading bytes say what it actually is. A mismatch means the "image" is some other
+# content smuggled in under an image name (never legitimate). The set is the one the contract's `image-kind` row
+# names and the real cities hold (jpg and png only: no .tif in any sample city); the kit's gate and the hub read it
+# (kit/shared/image_head.py BEGINS, tools/hub/city_screen.py via is_image: tests/test_texture_check.py holds them equal).
 _IMAGE_MAGIC: dict[str, tuple[bytes, ...]] = {
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
     ".png": (b"\x89PNG\r\n\x1a\n",),
-    ".tif": (b"II*\x00", b"MM\x00*"),
-    ".tiff": (b"II*\x00", b"MM\x00*"),
 }
 IMAGE_SUFFIXES = tuple(_IMAGE_MAGIC)   # the texture images: the one list (gc_textures, the driver's texture row)
+
+
+def is_image(path) -> bool:
+    """Whether a path names a texture image: its extension is one of IMAGE_SUFFIXES, in any case
+    (`A.PNG` is an image as `a.png` is). The one test: every row and the reading of a change use it."""
+    return str(path).lower().endswith(IMAGE_SUFFIXES)
 
 
 def texture_images(bldg_dir: Path) -> list[Path]:
     """The texture images of a buildings folder: the image files of its *_appearance folders (the
     one walk, W2: gc_textures and strip_lod2 each had theirs)."""
     return sorted(f for app in bldg_dir.glob("*_appearance") if app.is_dir()
-                  for f in app.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES)
+                  for f in app.iterdir() if f.is_file() and is_image(f))
 
 
 def image_magic_mismatches(paths: list[Path]) -> list[str]:

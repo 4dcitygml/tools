@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """hub-v1.2.0: one clone per city, the start script's city only selects the clone,
 the clone's own 4dcitygml.json defines the city; ports step aside; a running hub is
-reused; the review screen follows the exchange contract (A2 trailers, A5 classes,
-A6 CI verdicts)."""
+reused."""
 from __future__ import annotations
 
 import importlib.util
@@ -105,7 +104,7 @@ class TestConfigPerCity(_ConfigSandbox):
         runtime.city_entry(TOKYO, forget=True)
         self.assertNotIn(TOKYO.lower(), runtime.read_config()["cities"])
         import re
-        for rel in ("tools/hub/app.py", "tools/hub/review.py", "tools/hub/session.py", "tools/accounts.py", "tools/attr_editor/app.py", "tools/tex_editor/app.py"):
+        for rel in ("tools/hub/app.py", "tools/hub/city_screen.py", "tools/hub/session.py", "tools/accounts.py", "tools/attr_editor/app.py", "tools/tex_editor/app.py"):
             src = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertEqual(re.findall(r'cities\[[^\]]+\] = |cities\.pop\(', src), [], rel)
 
@@ -204,97 +203,6 @@ class TestStartupSelectsTheRightClone(_ConfigSandbox):
         self.assertIn("citygml-hub:", out, out)
         self.assertEqual(sorted(p.name for p in tokyo.iterdir()), before)
         self.assertEqual(json.loads((tokyo / "4dcitygml.json").read_text())["repo"], TOKYO)
-
-
-class TestReviewFollowsTheContract(unittest.TestCase):
-    def setUp(self):
-        self._home = TempHome()
-        self.tmp = self._home.__enter__()
-
-    def tearDown(self):
-        self._home.__exit__(None, None, None)
-
-    def test_review_kind_uses_the_shared_table_and_keeps_other(self):
-        self.assertEqual(hub.review.review_kind({"title": "x", "head": {"ref": "geom/13101-bldg-1"}}), "geometry")
-        self.assertEqual(hub.review.review_kind({"title": "Attributkorrektur: Geschosse", "head": {"ref": "feature/x"}}), "attribute")
-        self.assertEqual(hub.review.review_kind({"title": "Fix storeys", "head": {"ref": "feature/x"}}), "other")
-        self.assertEqual(hub.review.review_kind({"title": "属性を直した", "head": {"ref": "feature/x"}}), "other")  # no loose matching
-
-    def test_other_prs_are_listed_not_hidden(self):
-        h = hub.Hub.__new__(hub.Hub)
-        h._attribute_labels = {}
-        responses = {
-            "/commits?": (200, [{"commit": {"message": "Fix storeys\n\nBuilding: 13101-bldg-9\n"}}]),
-            "/check-runs?": (200, {"check_runs": []}),
-            "/comments?": (200, []),
-            "/reviews?": (200, []),
-        }
-
-        def fake_api(endpoint, token, *a, **k):
-            for key, value in responses.items():
-                if key in endpoint:
-                    return value
-            return 404, {}
-
-        pr = {"number": 7, "title": "Fix storeys", "body": "## Summary of changes <!--sec:reason-->\n\nsurvey sheet\n",
-              "head": {"ref": "feature/x", "sha": "abc"}, "base": {"ref": "main"}, "user": {"login": "p"}, "state": "open"}
-        with patch.object(runtime, "github_api", fake_api):
-            item = hub.Hub._review_queue_item(h, "t", "o/r", pr)
-        self.assertIsNotNone(item)
-        self.assertEqual(item["kind"], "other")
-        self.assertEqual(item["buildingId"], "13101-bldg-9")   # from the A2 trailer, not the title
-
-    def test_ci_reason_verdict_wins_over_the_local_preview(self):
-        import operator_explanation as contract   # the contract master, on the hub's path
-        h = hub.Hub.__new__(hub.Hub)
-        h._attribute_labels = {}
-        city = tempfile.TemporaryDirectory(); self.addCleanup(city.cleanup)
-        h.root = Path(city.name)   # a PLATEAU city: its building IDs are read from the branch name
-        (h.root / "4dcitygml.json").write_text('{"dialect": "plateau"}', encoding="utf-8")
-        pr = {"number": 8, "title": "Update attributes (Usage)", "body": "## Summary of changes <!--sec:reason-->\n\nlooks fine locally\n",
-              "head": {"ref": "edit/13101-bldg-1", "sha": "abc"}, "base": {"ref": "main", "sha": "base1"},
-              "user": {"login": "p"}, "state": "open"}
-        # CI's report (the ci-report check run, A10) says the reason row fails
-        report = contract.encode_report({
-            "version": 2, "repo": "o/r", "pr": 8, "context": contract.context(pr), "runId": 1, "runAttempt": 1,
-            "runUrl": "u", "state": "fix", "lang": "en", "heading": "h", "labels": {k: k for k in contract.FIELDS},
-            "fields": {k: "" for k in contract.FIELDS}, "lifecycle": [],
-            "checks": [{"key": "reason", "label": "reason", "status": "fail", "severity": "blocking", "ran": True}]})
-        result = contract.check_result("current", report)
-        check_runs = [{"id": 1, "name": "analyze", "app": {"slug": "github-actions"}, "status": "completed",
-                       "conclusion": "success"},
-                      {"id": 2, "name": "ci-report", "app": {"slug": "github-actions"}, "status": "completed",
-                       "conclusion": result["conclusion"], "output": {"text": result["text"]}}]
-        responses = {
-            "/commits?": (200, []),
-            "/check-runs?": (200, {"check_runs": check_runs}),
-            "/comments?": (200, []),
-            "/reviews?": (200, []),
-        }
-
-        def fake_api(endpoint, token, *a, **k):
-            for key, value in responses.items():
-                if key in endpoint:
-                    return value
-            return 404, {}
-
-        with patch.object(runtime, "github_api", fake_api):
-            item = hub.Hub._review_queue_item(h, "t", "o/r", pr)
-        self.assertIn("Reason and evidence not filled in", " ".join(item["adjustmentReasons"]))
-
-    def test_latest_reviews_one_vote_per_account(self):
-        reviews = [
-            {"id": 1, "user": {"login": "A"}, "state": "CHANGES_REQUESTED", "commit_id": "abc"},
-            {"id": 2, "user": {"login": "a"}, "state": "APPROVED", "commit_id": "abc"},
-            {"id": 3, "user": {"login": "b"}, "state": "COMMENTED", "commit_id": "abc"},
-        ]
-        latest = hub.review.latest_reviews(reviews)
-        self.assertEqual(set(latest), {"a"})
-        self.assertEqual(latest["a"]["state"], "APPROVED")
-
-    def test_building_id_from_trailers(self):
-        self.assertEqual(hub.review.building_id_from_commit_messages(["Docs\n", "Add\n\nBuilding-Added: X-1\n"]), "X-1")
-        self.assertEqual(hub.review.building_id_from_commit_messages(["no trailer"]), "")
 
 
 if __name__ == "__main__":

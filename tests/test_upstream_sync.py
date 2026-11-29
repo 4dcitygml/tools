@@ -8,7 +8,7 @@ Covers, without touching the network or real GitHub (upstreams are local paths):
   reset), dirty-tree skip, untracked files not blocking, ref-only move when main
   is not checked out, fail-open on unreachable upstream / non-clone folders
   (attr_editor and the hub's self-contained copy behave identically)
-- PR flow: the edit branch is cut from the freshly fetched upstream main; when
+- send flow: the edit branch is cut from the freshly fetched upstream main; when
   upstream moved the target file itself the user is asked to reload (and main is
   synced so the reload serves fresh bytes); offline falls back to the local HEAD.
 """
@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support import TempHome, load_app, ready_to_send, runtime
+from tests.support import TempHome, kit_github, load_app, ready_to_send, runtime
 
 attr = load_app("attr_app", "tools/attr_editor/app.py")
 
@@ -59,9 +59,13 @@ def make_upstream(base: Path) -> Path:
     (up / "city/udx/bldg/53394611_bldg_6697_op.gml").write_text(GML, encoding="utf-8")
     (up / "city/codelists/DataQualityAttribute_thematicSrcDesc.xml").write_text(
         CODELIST, encoding="utf-8")
-    # PLATEAU data: the city declares its dialect (v2.0.0: an undeclared building ID is the gml:id)
+    # PLATEAU data: the city declares its dialect (v2.0.0: an undeclared building ID is the gml:id);
+    # it has moved to v3, so the editors send to it (#99)
+    (up / "docs").mkdir()
+    (up / "docs/data-contribution-policy.md").write_text("# Data Contribution Policy\n\nversion: 2026-11-29\n", encoding="utf-8")   # the version the editors record (building_identity.policy_version)
     (up / "4dcitygml.json").write_text('{"repo": "4dcitygml/sample-tokyo-station", "building_id": {"type": "uro:buildingID"}, '
-                                      '"dialect": "plateau", "data_dirs": ["city"], "crs": "EPSG:6697"}', encoding="utf-8")
+                                      '"dialect": "plateau", "data_dirs": ["city"], "crs": "EPSG:6697", '
+                                      '"min_hub": "hub-v3.0.0"}', encoding="utf-8")
     subprocess.run(["git", "init", "-q", "-b", "main", str(up)], check=True)
     git(up, "add", ".")
     git(up, "commit", "-q", "-m", "initial")
@@ -196,10 +200,10 @@ class TestPrBranchBase(_SyncFixture):
     def setUp(self):
         super().setUp()
         self.repo = attr.Repo(self.clone)
-        ready_to_send(self.repo)   # the PR request itself is not under test here: GitHub is not asked
-        api = patch.object(runtime, "github_api", lambda *a, **k: (201, {"html_url": "https://github.com/x/y/pull/1"}))
-        api.start()
-        self.addCleanup(api.stop)
+        ready_to_send(self.repo)   # the send itself is not under test here: the kit's in-memory GitHub takes it
+        kit = kit_github(attr.Repo)
+        kit.__enter__()
+        self.addCleanup(kit.__exit__, None, None, None)
         self.payload = {
             "tile": "53394611", "gid": "gml-bldg-1",
             "reason": "現地調査票で地上階数を確認しました。",
@@ -214,12 +218,9 @@ class TestPrBranchBase(_SyncFixture):
     def test_branch_cut_from_fresh_upstream_main(self):
         new = advance_upstream(self.up)  # unrelated upstream progress
         result = self.repo.create_pr(self.payload)
-        self.assertTrue(result["ok"])
-        self.assertTrue(result["pushed"])
+        self.assertEqual(result["receipt"], 1)
         # The commit's parent is the just-fetched upstream main, not the stale local HEAD
         self.assertEqual(git(self.clone, "rev-parse", f"{result['branch']}~1"), new)
-        # The pushed branch exists on origin (the upstream fixture repo)
-        self.assertEqual(git(self.up, "rev-parse", f"refs/heads/{result['branch']}~1"), new)
 
     def test_overlap_asks_reload_and_syncs_main(self):
         new = advance_upstream(

@@ -68,7 +68,7 @@ class TestLxmlIsConfined(unittest.TestCase):
 
     def test_three_modules_import_lxml(self):
         imports = re.compile(r"^\s*(?:from lxml|import lxml)", re.M)
-        found = sorted(str(p.relative_to(REPO_ROOT)) for top in ("scripts", "tools", "dialects", "ci")
+        found = sorted(str(p.relative_to(REPO_ROOT)) for top in ("scripts", "tools", "dialects", "ci", "kit")
                        for p in (REPO_ROOT / top).rglob("*.py") if imports.search(p.read_text(encoding="utf-8")))
         self.assertEqual(found, ["dialects/plateau/convert_citygml2_to3_iur4.py", "scripts/citygml_xml.py", "scripts/safe_xml.py"])
 
@@ -85,7 +85,8 @@ class TestEveryParseIsHardened(unittest.TestCase):
 
     def test_no_script_parses_on_its_own(self):
         own = re.compile(r"\b(?:etree|ET|ElementTree)\.(?:parse|fromstring|iterparse|XMLParser)\(|import xml\.etree|from xml\.etree")
-        found = [f"{p.name}:{n}" for p in sorted((REPO_ROOT / "scripts").glob("*.py")) if p.name != "safe_xml.py"
+        found = [f"{p.name}:{n}" for p in [*sorted((REPO_ROOT / "scripts").glob("*.py")), *sorted(p for p in (REPO_ROOT / "kit").rglob("*.py") if "tests" not in p.parts)]
+                 if p.name != "safe_xml.py"
                  for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if own.search(line)]
         self.assertEqual(found, [])
 
@@ -115,7 +116,8 @@ class TestTheGatesRunOnTheStandardLibrary(unittest.TestCase):
         import sys
         drivers = " ".join((REPO_ROOT / "ci" / name).read_text(encoding="utf-8") for name in
                            ("pr_analysis_main.sh", "topology_gate.sh", "inspection_summary.sh"))
-        names = sorted(set(re.findall(r"scripts/([a-z_0-9]+)\.py", drivers)))
+        owner = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")   # the rows it runs (#106)
+        names = sorted(set(re.findall(r"scripts/([a-z_0-9]+)\.py", drivers)) | set(re.findall(r'"([a-z_0-9]+)\.py"', owner)))
         self.assertIn("citygml_lint", names)
         code = ("import importlib, sys; sys.modules['lxml'] = sys.modules['lxml.etree'] = None\n"
                 f"for n in {names!r}: importlib.import_module('scripts.' + n)")

@@ -5,7 +5,7 @@
 nothing a browser receives may change).
 
 A real hub HTTP server over a fixture clone, GitHub stubbed: the setup screen without a clone,
-then the dashboard, review and settings screens with an account and a clone, and every GET the
+then the dashboard, the city's screen and settings screens with an account and a clone, and every GET the
 screens make. Machine-specific parts (the temporary HOME, git and Python, the port, local clock times) are normalised.
 Regenerate after an intended change: CITYGML_SNAPSHOT_WRITE=1.
 """
@@ -24,8 +24,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support import TOKYO, TempHome, accounts, fresh_hub, load_app, runtime
-from tests.test_hub_review import ci_checks, example_pr
+from tests.support import TOKYO, TempHome, accounts, fresh_hub, kit_fake, load_app, runtime
 
 hub = load_app("hub_screen_snapshot", "tools/hub/app.py")
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hub_screen_snapshot.json"
@@ -40,42 +39,33 @@ GML = ('<?xml version="1.0" encoding="UTF-8"?>'
        '</bldg:Building></core:cityObjectMember></core:CityModel>')
 
 
+def example_pr(number=123):
+    """The city's own open pull request (a reset, a template sync): a branch the intake did not make."""
+    return {"number": number, "title": "Reset the practice data", "user": {"login": "city-admin"}, "html_url": f"https://github.example/pull/{number}",
+            "head": {"ref": "edit/old", "repo": {"full_name": NWO}}}
+
+
 def github(path, token, method="GET", payload=None, timeout=30):
-    """GitHub as the screens see it: one account, its fork, one open proposal with CI's checks."""
-    pr = example_pr()
-    pr["base"]["repo"] = {"full_name": NWO}
+    """GitHub as the screens see it: one account, one open pull request of the city's own."""
     routes = {
         "/user": {"login": "alice", "id": 1},
-        f"/repos/{NWO}": {"full_name": NWO, "permissions": {"admin": False, "maintain": False, "push": True,
-                                                           "triage": True, "pull": True}},
-        "/repos/alice/sample-tokyo-station": {"full_name": "alice/sample-tokyo-station", "fork": True,
-                                              "parent": {"full_name": NWO}},
-        f"/repos/{NWO}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=1": [pr],
-        f"/repos/{NWO}/pulls/123": pr,
-        f"/repos/{NWO}/pulls/123/commits?per_page=100&page=1": [{"sha": "abc123", "commit": {
-            "message": "Update attributes (Storeys Above Ground): 2 → 3\n\nBuilding: 13101-bldg-1\n"}}],
-        f"/repos/{NWO}/pulls/123/files?per_page=100&page=1": [{
-            "filename": "city/udx/bldg/53394611_bldg_6697_op.gml", "status": "modified",
-            "additions": 1, "deletions": 1, "patch": "@@ -1 +1 @@\n-2\n+3"}],
-        f"/repos/{NWO}/issues/123/comments?per_page=100&page=1": [],
-        f"/repos/{NWO}/pulls/123/reviews?per_page=100&page=1": [],
-        f"/repos/{NWO}/commits/abc123/check-runs?per_page=100&page=1": {"check_runs": ci_checks(pr)},
+        f"/repos/{NWO}": {"full_name": NWO, "permissions": {"admin": False, "maintain": False, "push": True, "triage": True, "pull": True}},
+        f"/repos/{NWO}/pulls?state=open&per_page=50": [example_pr()],
     }
-    if path in routes:
-        return 200, routes[path]
-    if "/actions/runs?status=action_required" in path:
-        return 200, {"workflow_runs": []}
-    if "/compare/main..." in path:
-        return 200, {"status": "ahead", "ahead_by": 1, "behind_by": 0}
-    if path.startswith("/search/issues?"):
-        return 200, {"items": [pr]}
-    if path == "/graphql":
-        node = {"number": 123, "title": pr["title"], "state": "OPEN", "isDraft": False, "url": pr["html_url"],
-                "updatedAt": "2026-10-01T00:00:00Z", "headRefName": pr["head"]["ref"],
-                "reviews": {"totalCount": 0}, "comments": {"totalCount": 0},
-                "commits": {"nodes": [{"commit": {"oid": "abc123", "checkSuites": {"nodes": []}}}]}}
-        return 200, {"data": {"prs": {"nodes": [node]}, "issues": {"nodes": []}, "merged": {"issueCount": 4}}}
-    return 404, {"message": "Not Found"}
+    return (200, routes[path]) if path in routes else (404, {"message": "Not Found"})
+
+
+def kit_github():
+    """The kit's GitHub as the dashboard's list sees it: one proposal of alice's waiting for the
+    city's look, one made before proposals came as issues (her own pull request, open)."""
+    gh, client = kit_fake(NWO)
+    gh.today = "2026-10-01T00:00:00Z"
+    gh.users["tok-a"]["role"] = "write"          # alice is of the city: the screen of the city's people is open to her
+    made = gh.call(f"/repos/{NWO}/issues", "tok-a", "POST", {"title": "Update attributes: 13101-bldg-1", "body": "about\n\n<!-- proposal v1 -->\n"})[1]
+    gh.call(f"/repos/{NWO}/issues/{made['number']}", "tok-a", "PATCH", {"body": "about\n\nreceived (pending review)"})
+    gh.branches.add("edit/old")
+    gh.call(f"/repos/{NWO}/pulls", "tok-a", "POST", {"title": example_pr()["title"], "head": "edit/old", "base": "main", "body": ""})
+    return lambda _hub, token: client(token)
 
 
 @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -83,7 +73,7 @@ class TestScreenSnapshot(unittest.TestCase):
     def setUp(self):
         self._home = TempHome(city=TOKYO)
         self.home = self._home.__enter__()
-        self._patches = [patch.object(runtime, "github_api", github),
+        self._patches = [patch.object(runtime, "github_api", github), patch.object(hub.Hub, "kit_github", kit_github()),
                          patch.object(runtime, "fetch_latest_hub", lambda *a, **k: None),
                          patch.dict(os.environ, {"CITYGML_HUB_TAG": "hub-v9.9.9"})]
         for p in self._patches:
@@ -124,7 +114,7 @@ class TestScreenSnapshot(unittest.TestCase):
             "name": {"en": "Tokyo Station (practice)"}}), encoding="utf-8")
         git = ["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
-        subprocess.run([*git, "remote", "add", "origin", "https://github.com/alice/sample-tokyo-station.git"], check=True)
+        subprocess.run([*git, "remote", "add", "origin", f"https://github.com/{NWO}.git"], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "initial"], check=True,
                        env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
@@ -137,9 +127,8 @@ class TestScreenSnapshot(unittest.TestCase):
         accounts.bind_city_login(TOKYO, "alice")
         accounts.apply_clone_identity(root := self.clone(), "alice", 1)
         hub.SESSION.start(root, TOKYO, sync=False)
-        for p in ("/", "/review.html", "/settings.html", "/api/status", "/api/update", "/api/settings",
-                  "/api/tools", "/api/contributions", "/api/reviews/permission", "/api/reviews/pending-runs",
-                  "/api/reviews", "/api/reviews/123", "/api/setup/status", "/no-such-page"):
+        for p in ("/", "/city-screen.html", "/settings.html", "/api/status", "/api/update", "/api/settings",
+                  "/api/tools", "/api/contributions", "/api/screen/permission", "/api/screen", "/api/setup/status", "/no-such-page"):
             seen[p] = self.get(p)
         return seen
 

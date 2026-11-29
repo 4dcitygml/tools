@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from scripts import safe_xml  # noqa: E402
     from scripts.citygml_xml import localname  # noqa: E402
-except ImportError:   # the hub bundle: the modules sit side by side
+except ImportError:   # run with scripts/ itself on sys.path
     import safe_xml  # noqa: E402
     from citygml_xml import localname  # noqa: E402
 

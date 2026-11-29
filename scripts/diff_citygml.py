@@ -50,7 +50,8 @@ GML_ATTRIBUTES = {"name", "description"}
 XML_ATTRIBUTES = ("uom", "codeSpace")
 
 # Elements carrying geometry coordinates (within the gml namespace).
-_GEOM_LEAVES = {"posList", "pos"}
+_GEOM_LEAVES = {"posList", "pos", "coordinates"}   # coordinates: GML 3.1's own form (LinearRing)
+_SRS = ("srsName", "srsDimension")                 # what the coordinates are in, and how many numbers a position has
 
 
 # --- Numeric normalization (A-3 / A-4) --------------------------------------
@@ -128,11 +129,13 @@ def _extract_attributes(building) -> dict[str, str]:
 def geometry_hash(building) -> Optional[str]:
     """Fold a building's geometry into a single sha256 hash (A-3).
 
-    Numerically normalize the coordinates of all `gml:posList`/`gml:pos`,
+    Numerically normalize the coordinates of all `gml:posList`/`gml:pos`/`gml:coordinates`
+    and, when there are coordinates, the `srsName` / `srsDimension` of the gml elements,
     then sha256 them as a sorted set so the result is independent of face order.
     Returns None when there is no geometry.
     """
     faces: list[str] = []
+    systems: list[str] = []
     for elem in building.iter():
         if not isinstance(elem.tag, str):
             continue
@@ -141,8 +144,11 @@ def geometry_hash(building) -> Optional[str]:
             tokens = (elem.text or "").split()
             if tokens:
                 faces.append(" ".join(_norm_num(t) for t in tokens))
+        if ns == GML_NS and any(elem.get(key) for key in _SRS):   # the same numbers in another system are another geometry
+            systems.append(f"@{name} " + " ".join(f"{key}={elem.get(key)}" for key in _SRS if elem.get(key)))
     if not faces:
-        return None
+        return None   # a coordinate system alone (an Envelope's) is no geometry
+    faces += systems
     faces.sort()
     digest = hashlib.sha256("\n".join(faces).encode("utf-8"))
     return digest.hexdigest()

@@ -46,7 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.repo_git import GitError, blob as _blob, changed, commits as range_commits, git as _git  # noqa: E402
+from scripts.repo_git import GitError, blob as _blob, changed, commits as range_commits, git as _git, paths as _paths  # noqa: E402
 from scripts.provenance_manifest import parse_manifest_ref, sha256_hex, validate as validate_manifest  # noqa: E402
 from scripts import city_declaration  # noqa: E402
 from scripts.repo_scope import is_data, is_schema  # noqa: E402
@@ -143,9 +143,9 @@ def _data_path_test(repo: Path, sha: str):
 def _data_blobs(repo: Path, sha: str, in_data) -> dict[str, str]:
     """path -> blob id of every data path at that commit."""
     out = {}
-    for line in str(_git(repo, "ls-tree", "-r", sha)).splitlines():
-        meta, _, path = line.partition("\t")
-        if in_data(path):
+    for entry in str(_git(repo, "ls-tree", "-r", "-z", sha)).split("\0"):
+        meta, _, path = entry.partition("\t")
+        if path and in_data(path):
             out[path] = meta.split()[2]
     return out
 
@@ -181,8 +181,8 @@ def inspect_commit(repo: Path, commit: dict, base_sha: str = "") -> CommitResult
         return result
     if len(parents) != 1:
         result.errors.append(
-            "Merge commits inside a PR branch cannot be inspected, except a merge that only brings in "
-            "main (GitHub's Update branch). Rebase onto main for a linear history."
+            "A proposal that holds a merge cannot be inspected, except a merge that only brings in "
+            "main (GitHub's Update branch). Send the proposal again on the city's current data."
         )
         return result
 
@@ -279,7 +279,7 @@ def inspect_commit(repo: Path, commit: dict, base_sha: str = "") -> CommitResult
             result.changed_ids.add(stable)
 
     if change_type == "source-baseline":
-        parent_paths = str(_git(repo, "ls-tree", "-r", "--name-only", parent)).splitlines()
+        parent_paths = _paths(repo, "ls-tree", "-r", "--name-only", parent)
         if any(path.endswith(".gml") for path in parent_paths):
             result.errors.append("Commit is source-baseline, but the parent commit already has GML files.")
         if identities:
@@ -422,7 +422,7 @@ def inspect_commit(repo: Path, commit: dict, base_sha: str = "") -> CommitResult
             result.errors.append('A building outside this lifecycle event was modified.')
         if trailers.get('Provenance-Manifest') or trailers.get('Building-ID-From') or trailers.get('Building-ID-To'):
             result.errors.append('Do not mix lifecycle with bulk conversion or identity correction trailers.')
-        prior_paths = str(_git(repo, 'ls-tree', '-r', '--name-only', parent)).splitlines()
+        prior_paths = _paths(repo, 'ls-tree', '-r', '--name-only', parent)
         for path in prior_paths:
             if re.fullmatch(r'provenance/lifecycle/[A-Za-z0-9][A-Za-z0-9._-]*\.json', path):
                 try:
@@ -440,7 +440,7 @@ def inspect_commit(repo: Path, commit: dict, base_sha: str = "") -> CommitResult
 
     if len(result.changed_ids) != 1:
         result.errors.append(
-            f"A normal commit must change exactly one building ID (actual: {len(result.changed_ids)})."
+            f"A proposal must change exactly one building (it changes {len(result.changed_ids)})."
         )
         return result
 
@@ -485,11 +485,21 @@ def _dialect_change_is_configuration_only(repo: Path, base_sha: str, head_sha: s
             "in a PR after it is merged.")
 
 
+WHOLE_CHANGE_KINDS = ("source-baseline", "practice-reset")   # the Change-Type kinds that make the whole change one of the whole dataset
+
+
 def inspect_range(repo: Path, base_sha: str, head_sha: str) -> list[CommitResult]:
     inspected = [inspect_commit(repo, commit, base_sha) for commit in range_commits(repo, base_sha, head_sha)]
     # the base updates carry the base, not the PR's change: the range rules below see the rest
     results = [r for r in inspected if r.change_type != BASE_UPDATE]
     _dialect_change_is_configuration_only(repo, base_sha, head_sha, results)
+    # a change of the whole dataset is judged without the per-building rows (judge_change: `whole`): that holds
+    # only when every commit is of that kind, or one such commit would switch the rows off for the others
+    for kind in WHOLE_CHANGE_KINDS:
+        others = [r for r in results if r.change_type != kind]
+        if others and len(others) < len(results):
+            others[0].errors.append(f"A {kind} change is made of {kind} commits only, because it is judged as a whole: "
+                                    "send the other changes as proposals of their own.")
     lifecycle = [item for item in results if item.change_type == 'lifecycle']
     if lifecycle and len(results) != 1:
         for item in lifecycle:
@@ -514,8 +524,8 @@ def inspect_range(repo: Path, base_sha: str, head_sha: str) -> list[CommitResult
             previous = seen.get(stable)
             if previous is not None:
                 result.errors.append(
-                    f"The same building ID is changed by multiple commits in this PR: {stable} "
-                    f"(earlier commit {previous.sha[:12]}). Squash into one building commit."
+                    f"The same building ID is changed more than once in this proposal: {stable} "
+                    f"(earlier commit {previous.sha[:12]}). Send this building's change as one proposal."
                 )
             else:
                 seen[stable] = result
@@ -525,7 +535,7 @@ def inspect_range(repo: Path, base_sha: str, head_sha: str) -> list[CommitResult
 def _repository_building_ids(repo: Path, sha: str, rule: IdentityRule) -> dict[str, list[str]]:
     """Every stable building ID (the city's rule) in every .gml of the tree at ``sha`` -> paths."""
     ids: dict[str, list[str]] = {}
-    for path in str(_git(repo, "ls-tree", "-r", "--name-only", sha)).splitlines():
+    for path in _paths(repo, "ls-tree", "-r", "--name-only", sha):
         if not path.endswith(".gml"):
             continue
         raw = _blob(repo, sha, path)

@@ -48,7 +48,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts import city_declaration  # noqa: E402
 from scripts.citygml_constants import tools_repo  # noqa: E402
 from scripts.provenance_manifest import validate  # noqa: E402
-from scripts.repo_git import blob, changed, git as _git  # noqa: E402
+from scripts.repo_git import blob, changed, paths  # noqa: E402
 
 CODE_SUFFIXES = {".py", ".sh", ".bash", ".zsh", ".command", ".ps1", ".bat", ".cmd", ".exe", ".dll",
                  ".js", ".mjs", ".ts", ".rb", ".php", ".pl", ".jar", ".dylib", ".so", ".app"}
@@ -67,8 +67,7 @@ def changed_files(repo, base, head) -> list:
 
 def deleted_files(repo, base, head) -> set:
     """Paths removed by the change. A removed file cannot run: removal is always accepted (A11)."""
-    out = _git(repo, "diff", "--name-only", "--diff-filter=D", base, head)
-    return {ln.strip() for ln in out.splitlines() if ln.strip()}
+    return set(paths(repo, "diff", "--name-only", "--diff-filter=D", base, head))
 
 
 def is_data(path: str, dirs: list) -> bool:
@@ -220,7 +219,7 @@ def main(argv=None) -> int:
     ap.add_argument("--tools-repo", default=tools_repo())
     args = ap.parse_args(argv)
     files = changed_files(args.repo, args.base_sha, args.head_sha)
-    rows = classify(args.repo, args.base_sha, args.head_sha, files, city_declaration.read(args.repo), pr_labels(args.event), args.tools_repo,
+    rows = classify(args.repo, args.base_sha, args.head_sha, files, city_declaration.read(args.repo, args.head_sha), pr_labels(args.event), args.tools_repo,
                     removed=deleted_files(args.repo, args.base_sha, args.head_sha))
     result = {"ok": all(r["ok"] for r in rows), "files": rows,
               "rejected": [r for r in rows if not r["ok"]], "label": TOOLING_LABEL in pr_labels(args.event)}

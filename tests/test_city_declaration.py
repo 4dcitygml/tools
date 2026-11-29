@@ -23,7 +23,8 @@ TOKYO = {"id": "tokyo-station", "name": {"en": "Tokyo Station demo", "de": "Demo
          "country": "JP", "lang": "ja", "dialect": "plateau", "crs": "EPSG:6697",
          "building_id": {"type": "uro:buildingID"}, "data_dirs": ["13101_chiyoda-ku_pref_2023_citygml_1_op"],
          "map": {"tiles": "gsi", "center": [35.6812, 139.7671], "zoom": 16}, "logo": "logo.png",
-         "attribution": "PLATEAU", "license": "CC-BY-4.0", "tools": "a" * 40, "min_hub": "hub-v1.5.0"}
+         "attribution": "PLATEAU", "license": "CC-BY-4.0", "tools": "a" * 40, "min_hub": "hub-v1.5.0",
+         "proposal_reviewers": 2}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -53,6 +54,31 @@ class TestReader(unittest.TestCase):
             for text in ("{not json", "[1, 2]", '"a string"'):
                 (repo / cd.FILE).write_text(text, encoding="utf-8")
                 self.assertEqual(cd.read(repo).raw, {}, text)
+
+    def test_a_city_has_moved_to_v3_when_its_min_hub_names_v3_or_later(self):
+        # B1 (#99): the series is the major version of min_hub, read by the release tag grammar
+        for min_hub, tag, moved in (("hub-v3.0.0", "hub-v3.0.0", True), ("hub-v3.0.0-rc.2", "hub-v3.0.0-rc.2", True),
+                                    ("hub-v3.0.0-rc.1", "hub-v3.0.0-rc.1", True), ("hub-v12.0.1", "hub-v12.0.1", True),
+                                    ("hub-v2.0.0", "hub-v2.0.0", False), ("hub-v2.0.0-rc.2", "hub-v2.0.0-rc.2", False),
+                                    ("hub-v1.5.0", "hub-v1.5.0", False), (" hub-v3.0.0 ", "hub-v3.0.0", True),
+                                    ("tools-v3.0.0", None, False), ("3.0.0", None, False), (3, None, False),
+                                    (None, None, False)):
+            with self.subTest(min_hub=min_hub):
+                declared = cd.Declaration({"repo": "o/r", **({} if min_hub is None else {"min_hub": min_hub})})
+                self.assertEqual((declared.min_hub, declared.takes_issues), (tag, moved))
+
+    def test_how_many_people_look_is_read_strictly(self):
+        # v3: the intake asks so many of the city's people for their OK; absent: the intake's default.
+        # A value that is no number of people is not read as absent (that could ask fewer than meant)
+        for value in (1, 2, 7):
+            self.assertEqual(cd.Declaration({"proposal_reviewers": value}).proposal_reviewers, value)
+        self.assertIsNone(cd.Declaration({"repo": "o/r"}).proposal_reviewers)
+        self.assertIsNone(cd.Declaration({"proposal_reviewers": None}).proposal_reviewers)
+        self.assertIsNone(cd.parse(b"not json").proposal_reviewers)
+        for wrong in (0, -1, "2", True, 1.5, [2]):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(
+                    ValueError, r"^gives 'proposal_reviewers' as .*, which is not a number of people \(1 or more\)$"):
+                cd.Declaration({"proposal_reviewers": wrong}).proposal_reviewers
 
     def test_the_accessors_are_tolerant(self):
         empty = cd.Declaration()
@@ -143,7 +169,9 @@ class TestSchema(unittest.TestCase):
                 ({"data_dirs": []}, "at least 1"), ({"map": {"center": [1.0, 2.0, 3.0]}}, "at most 2"),
                 ({"map": {"zoom": 30}}, "above maximum"), ({"tools": "tools-v2.0.0"}, "does not match"),
                 ({"min_hub": "2.0.0"}, "does not match"), ({"logo": "logo.svg"}, "does not match"),
-                ({"oauthClientId": ""}, "unexpected property oauthClientId")):
+                ({"oauthClientId": ""}, "unexpected property oauthClientId"),
+                ({"proposal_reviewers": 0}, "below minimum 1"), ({"proposal_reviewers": "2"}, "integer expected"),
+                ({"proposal_reviewers": True}, "integer expected"), ({"proposal_reviewers": 1.5}, "integer expected")):
             with self.subTest(change=change):
                 self.assertTrue(any(needle in e for e in self.errors({**TOKYO, **change})), self.errors({**TOKYO, **change}))
         missing = dict(TOKYO)
@@ -164,14 +192,19 @@ class TestOneReader(unittest.TestCase):
         opening = re.compile(r'/ *"4dcitygml\.json"|:4dcitygml\.json|4dcitygml\.json"\)\.(read|is_file|exists)'
                              r'|open\([^)]*4dcitygml')
         offenders = []
-        for path in [*(REPO_ROOT / "scripts").glob("*.py"), *(REPO_ROOT / "tools").rglob("*.py"),
+        for path in [*(REPO_ROOT / "scripts").glob("*.py"), *(REPO_ROOT / "tools").rglob("*.py"), *(REPO_ROOT / "kit").rglob("*.py"),
                      *(REPO_ROOT / "ci").glob("*.sh")]:
             if path.name == "city_declaration.py":
                 continue
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if opening.search(line):
                     offenders.append(f"{path.relative_to(REPO_ROOT)}:{number}")
-        self.assertEqual([o.split(":")[0] for o in offenders], ["ci/city_checkouts.sh"])   # it pipes the bytes in
+        # ci/city_checkouts.sh pipes the bytes in. The two kit files are a finding of this guard, not a
+        # rule: the kit reads the declaration's data folders itself (kit/issue_stage/issue_receiving.py,
+        # which the receiving's real-git tests repeat) instead of asking scripts/city_declaration.py;
+        # the list shrinks when the kit gets its reader handed in like the reviewers.
+        self.assertEqual(sorted({o.split(":")[0] for o in offenders}),
+                         ["ci/city_checkouts.sh", "kit/issue_stage/issue_receiving.py"])
         checkouts = (REPO_ROOT / "ci" / "city_checkouts.sh").read_text(encoding="utf-8")
         self.assertIn('python3 "$TOOLS/scripts/city_declaration.py"', checkouts)
 

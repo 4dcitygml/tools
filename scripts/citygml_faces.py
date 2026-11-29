@@ -13,13 +13,13 @@ Here a face is its exterior ring with its holes, and coordinates are looked up b
 
 A face is {"id", "pts", "holes"?}: points as [lon, lat, z] without the closing point; "holes"
 only when the polygon has interior rings. Its texture is {"img", "uv", "holes"?}, the uv lists
-in the same order as the rings. Shipped next to the hub as program/citygml_faces.py.
+in the same order as the rings. Shipped with the hub as program/scripts/citygml_faces.py.
 """
 from __future__ import annotations
 
 try:
     from scripts.citygml_dialect import NS
-except ImportError:   # the hub bundle: the modules sit side by side
+except ImportError:   # run with scripts/ itself on sys.path
     from citygml_dialect import NS
 
 NS_GML = NS["gml"]

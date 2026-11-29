@@ -18,7 +18,7 @@ from tests.support import TempHome, runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMMON = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
-SCREENS = ["hub/index.html", "hub/review.html", "hub/setup.html", "hub/settings.html",
+SCREENS = ["hub/index.html", "hub/city-screen.html", "hub/setup.html", "hub/settings.html",
            "attr_editor/index.html", "attr_editor/viewer.html", "tex_editor/index.html"]
 SHARED = ("$", "esc", "api", "toast", "ago", "makeShortcut", "showErrBanner", "postJson")
 

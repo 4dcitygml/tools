@@ -3,14 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Determine whether topology checking is needed for this PR.
 
-Geometry changes are always checked. For attribute and texture changes, run baseline
-checks only on the "first" occurrence where target buildingID hasn't yet appeared in
-past merged history; subsequent occurrences are out of scope. History uses Building-family
+Geometry changes are always checked (the caller reads from the change whether coordinates changed or a
+building was added or deleted). For every other change, run baseline checks only on the "first"
+occurrence where target buildingID hasn't yet appeared in past merged history; subsequent occurrences
+are out of scope. History uses Building-family
 trailers in commits, so no separate ledger needs maintenance.
 
 Usage:
     python scripts/topology_scope.py --repo . --base-sha SHA --head-sha SHA \
-      --kind attribute --github-output "$GITHUB_OUTPUT"
+      --geometry-changed --github-output "$GITHUB_OUTPUT"
 """
 from __future__ import annotations
 
@@ -39,11 +40,11 @@ def building_ids(messages: str) -> set[str]:
     return {value for message in messages.split("\x00") for value in trailer_buildings(trailers(message)) if value}
 
 
-def decide(repo: Path, base_sha: str, head_sha: str, kind: str) -> Decision:
+def decide(repo: Path, base_sha: str, head_sha: str, geometry_changed: bool) -> Decision:
     current_messages = _git(repo, "log", "--format=%B%x00", f"{base_sha}..{head_sha}")
     current_ids = building_ids(current_messages)
 
-    if kind == "geometry":
+    if geometry_changed:
         return Decision(True, "Building geometry changed; checking every time.", tuple(sorted(current_ids)))
     if not current_ids:
         return Decision(
@@ -82,11 +83,11 @@ def main() -> int:
     parser.add_argument("--repo", type=Path, default=Path("."))
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--head-sha", required=True)
-    parser.add_argument("--kind", choices=("attribute", "texture", "geometry"), required=True)
+    parser.add_argument("--geometry-changed", action="store_true", help="the change alters coordinates or adds or deletes a building")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
 
-    decision = decide(args.repo.resolve(), args.base_sha, args.head_sha, args.kind)
+    decision = decide(args.repo.resolve(), args.base_sha, args.head_sha, args.geometry_changed)
     print(f"run={'true' if decision.run else 'false'}")
     print(f"reason={decision.reason}")
     print(f"building_ids={','.join(decision.building_ids)}")

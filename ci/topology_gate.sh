@@ -13,8 +13,7 @@
 #   - writes the topology row to $CITYGML_RUN/gates/topology.json (scripts/gate_result.py)
 #
 # The gate is differential and advisory: it validates only the buildings the PR
-# changed and warns only about invalids newly introduced by the PR. Missing
-# tools auto-skip (advisory).
+# changed and warns only about invalids newly introduced by the PR.
 
 set -uo pipefail
 
@@ -23,22 +22,9 @@ export PYTHONPATH="${TOOLS_DIR}${PYTHONPATH:+:$PYTHONPATH}"
 PY="$(command -v python || command -v python3)"   # setup-python provides `python` on runners; python3 is the local fallback
 
 EVENT="${CITYGML_EVENT:-${GITHUB_EVENT_PATH:?}}"   # the PR the analysis judged (D23)
-BASE_SHA="$(jq -r '.pull_request.base.sha' "$EVENT")"
-HEAD_SHA="$(jq -r '.pull_request.head.sha' "$EVENT")"
-WORKSPACE="${GITHUB_WORKSPACE:-$(pwd)}"
-RUN="${CITYGML_RUN:-${RUNNER_TEMP:-/tmp}/citygml}"
-set +e
-(
-  set -uo pipefail
-  # --enforce: new invalids exit 1 (a finding of this advisory row, shown as a warning); missing
-  # tools in CI or a crash exit 2 (S17).
-  "$PY" "$TOOLS_DIR/scripts/val3dity_gate.py" \
-    --repo "$WORKSPACE" \
-    --base-sha "$BASE_SHA" \
-    --head-sha "$HEAD_SHA" \
-    --file-list "$RUN/changed_gml.txt" --enforce > out/val3dity.md
-  "$PY" "$TOOLS_DIR/scripts/gate_result.py" write --key topology --exit-code "$?" --out "$RUN" > /dev/null || true
-  # A clean check writes nothing, so nothing is posted; new invalids stay as an advisory comment (U2/U3).
-  [ -s out/val3dity.md ] || rm -f out/val3dity.md
-)
+# How the row is judged has one owner, which the run on an issue calls too (scripts/judge_change.py,
+# Analysis.topology, #115): new invalids are a finding of this advisory row, shown as a warning;
+# missing tools in CI or a crash are an error (S17); a clean check leaves no comment (U2/U3).
+"$PY" "$TOOLS_DIR/scripts/judge_change.py" --topology --event "$EVENT" --repo "${GITHUB_WORKSPACE:-$(pwd)}" \
+  --run "${CITYGML_RUN:-${RUNNER_TEMP:-/tmp}/citygml}"
 exit 0

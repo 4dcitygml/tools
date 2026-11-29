@@ -15,7 +15,7 @@ from pathlib import Path
 try:
     from scripts import safe_xml
     from scripts.citygml_dialect import NS, NS10
-except ImportError:   # the hub bundle: the modules sit side by side
+except ImportError:   # run with scripts/ itself on sys.path
     import safe_xml
     from citygml_dialect import NS, NS10
 

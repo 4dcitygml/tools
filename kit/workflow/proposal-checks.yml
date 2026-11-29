@@ -1,0 +1,318 @@
+# Copyright (c) 2026 4dcitygml
+# SPDX-License-Identifier: Apache-2.0
+#
+# The city's checks on a proposal, run where it was sent: on its issue (v3.0.0). A city
+# repository holds this file as .github/workflows/proposal-checks.yml.
+#
+# When the last part of a proposal's data is in, the proposer's commit is taken out of the
+# issue, judged beside the city's main with the checks of the pinned tools, and the result is
+# written on the issue as one new comment. A proposal with a defect is closed as not planned;
+# a run that could not finish judging says so and closes nothing; an issue that is no complete
+# proposal gets nothing. Nothing is pushed: the commit never enters the city's repository here.
+#
+# When it starts: a proposal's data goes in by an edit of the proposer's own text (the issue's
+# text, then one comment a further part), so the events are `edited` only, by the issue's
+# author on the author's own text. A new comment starts nothing: not a line of the city's
+# people, and not this run's result (which the workflow's token writes, and GitHub starts no
+# run for what that token writes). One run an issue at a time: a newer edit by the proposer
+# cancels the older run, so the edit that takes the data out of sight, a moment after the edit
+# that put it in, leaves one run and one result.
+#
+# Security model: `issues` and `issue_comment` run the default branch's workflow in the
+# base's context, started by anyone who can write an issue. The proposer's commit is data:
+#   - nothing of a pull request is read, and nothing of the proposal is run: git reads the
+#     bundle with hooks off and no configuration of the runner's, its files are checked out in
+#     a temporary folder only for the checks to read, once the kit found nothing in the commit
+#     but data files; the checks run from the tools at the commit the city's declaration pins;
+#   - `read` and `judge` may read and nothing else, and the step that touches the commit holds
+#     no token;
+#   - `write` holds the token that writes issues, fetches the kit alone and reads nothing the
+#     proposer sent: what `read` and `judge` found crosses as job outputs (two commit ids and
+#     rows of text), and `write` makes the comment of them itself and reads it back before it
+#     is written;
+#   - an output is relied on only from a job whose result is success (GitHub's documentation
+#     does not say what a job that failed hands on): `judge`'s rows only when its result is
+#     success, else `write` says that the judging did not finish.
+# No checkout keeps a token.
+#
+# This run is the gate, so it judges every row (the tools' scripts/judge_change.py). Two rows
+# need what the job sets up: the CityGML format is validated against the schemas with the
+# packages of the tools' list, and the topology of the changed buildings is checked with the
+# val3dity toolchain (Java, citygml-tools, val3dity), whose commands the judging step names in
+# its environment. Both read the proposal's files as data; a row that cannot be judged because
+# something of this is missing refuses, it never passes.
+#
+# No CITYGML_CI switch and no workflow_dispatch, as in intake.yml: without a proposal the run
+# ends in seconds, and a copy that switched it off would leave its proposals unjudged.
+name: Proposal checks
+
+on:
+  issues:
+    types: [edited]
+  issue_comment:
+    types: [edited]
+
+# An event that is not the proposer's gets a group of its own: it must not cancel a run.
+concurrency:
+  group: proposal-checks-${{ github.event.issue.number }}-${{ github.event.sender.login == github.event.issue.user.login && 'proposer' || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  # As in pr-analysis.yml: CITYGML_TOOLS_REPO names your own audited mirror of the tools,
+  # CITYGML_TOOLS_TOKEN (secret, read-only Contents) is needed only when it is private.
+  CITYGML_TOOLS_REPO: ${{ vars.CITYGML_TOOLS_REPO || '4dcitygml/tools' }}
+
+jobs:
+  read:
+    # An open issue (no pull request's conversation), edited by its author in the author's own text.
+    if: >-
+      !github.event.issue.pull_request && github.event.issue.state == 'open'
+      && github.event.sender.login == github.event.issue.user.login
+      && (github.event_name == 'issues' || github.event.comment.user.login == github.event.issue.user.login)
+    # Nothing of the proposer's commit is touched here: the issue's texts are read, and two commit
+    # ids come out. A job that does not succeed gives no output anybody relies on: then nothing is
+    # judged and nothing is written.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read         # the city's main, with its declaration
+      issues: read           # the proposal: the issue's texts and their edit histories
+      pull-requests: read    # whether the issue is taken up already (the pull requests tied to it)
+    outputs:
+      head: ${{ steps.read.outputs.head }}      # the commit to judge; empty: nothing to judge, nothing to write
+      base: ${{ steps.read.outputs.base }}      # the city's main it is judged against
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The city's main, whole: a proposal builds on any commit of it.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Read the tools pin (tools in 4dcitygml.json)
+        run: |
+          set -euo pipefail
+          # The template repository has no declaration of its own; its example carries the pin.
+          for file in 4dcitygml.json 4dcitygml.json.example; do
+            if [ -f "$file" ]; then
+              ref="$(jq -r '.tools // empty' "$file")"
+              break
+            fi
+          done
+          if ! [[ "${ref:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The default branch's 4dcitygml.json pins no tools commit (tools: 40 hex)."
+            exit 1
+          fi
+          echo "CITYGML_TOOLS_REF=$ref" >> "$GITHUB_ENV"
+
+      - name: Fetch the tools (SHA-pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.CITYGML_TOOLS_REPO }}
+          ref: ${{ env.CITYGML_TOOLS_REF }}
+          path: .citygml-ci
+          token: ${{ secrets.CITYGML_TOOLS_TOKEN || github.token }}
+          persist-credentials: false
+
+      # The only step of this job that holds a token: it reads the issue and runs nothing of it.
+      - name: Read the proposal out of the issue
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .citygml-ci/scripts/intake.py run read
+
+  judge:
+    # Only for a complete proposal, and only when `read` succeeded (a job that needs another is
+    # skipped when that one fails or is skipped).
+    needs: read
+    if: needs.read.outputs.head != ''
+    # The runner is named, not "latest": the toolchain below is built from source for this Ubuntu.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read         # the city's main, with its declaration
+      issues: read           # the proposal again: a job's files do not reach another job
+      pull-requests: read    # whether the issue is taken up already (the pull requests tied to it)
+    outputs:
+      found: ${{ steps.judge.outputs.found }}   # the rows; read only when this job succeeded
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The city's main, whole: a proposal builds on any commit of it.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Read the tools pin (tools in 4dcitygml.json)
+        run: |
+          set -euo pipefail
+          # The template repository has no declaration of its own; its example carries the pin.
+          for file in 4dcitygml.json 4dcitygml.json.example; do
+            if [ -f "$file" ]; then
+              ref="$(jq -r '.tools // empty' "$file")"
+              break
+            fi
+          done
+          if ! [[ "${ref:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The default branch's 4dcitygml.json pins no tools commit (tools: 40 hex)."
+            exit 1
+          fi
+          echo "CITYGML_TOOLS_REF=$ref" >> "$GITHUB_ENV"
+
+      - name: Fetch the tools (SHA-pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.CITYGML_TOOLS_REPO }}
+          ref: ${{ env.CITYGML_TOOLS_REF }}
+          path: .citygml-ci
+          token: ${{ secrets.CITYGML_TOOLS_TOKEN || github.token }}
+          persist-credentials: false
+
+      # The only step of this job that holds a token: it reads the issue and runs nothing of it.
+      - name: Read the proposal out of the issue
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .citygml-ci/scripts/intake.py run read
+
+      # What is judged is what `write` will name: the same commit, beside the same main.
+      - name: Check that it is the proposal the first read named
+        env:
+          NAMED_HEAD: ${{ needs.read.outputs.head }}
+          NAMED_BASE: ${{ needs.read.outputs.base }}
+          HEAD: ${{ steps.read.outputs.head }}
+          BASE: ${{ steps.read.outputs.base }}
+        run: |
+          if [ -z "$HEAD" ] || [ "$HEAD" != "$NAMED_HEAD" ] || [ "$BASE" != "$NAMED_BASE" ]; then
+            echo "::error::The proposal or the city's main changed between the two reads; nothing is judged."
+            exit 1
+          fi
+
+      # Python, the packages and the toolchain as pr-analysis.yml sets them up (the same steps,
+      # the same cache key).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version-file: .citygml-ci/.python-version
+
+      - name: Install dependencies (the pinned tools' list)
+        run: |
+          # A fetch that fails for a moment is tried again, at most three times; when the tries
+          # are used up the step fails.
+          retry() { local n; for n in 1 2 3; do "$@" && return 0; sleep $((n * 10)); done; return 1; }
+          retry python -m pip install --quiet -r .citygml-ci/requirements-ci.txt
+
+      - name: Set up Java (for citygml-tools)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore val3dity toolchain
+        id: v3dcache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/tools/citygml-tools-2.5.0
+            ~/tools/val3dity
+          key: v3d-toolchain-ct250-val3dity260-ubuntu2404
+
+      - name: Build val3dity + fetch citygml-tools (cache miss only)
+        if: steps.v3dcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A fetch that fails for a moment is tried again, at most three times; when the tries
+          # are used up the step fails.
+          retry() { local n; for n in 1 2 3; do "$@" && return 0; sleep $((n * 10)); done; return 1; }
+          mkdir -p ~/tools && cd ~/tools
+          retry curl -fsSL -o ct.zip https://github.com/citygml4j/citygml-tools/releases/download/v2.5.0/citygml-tools-2.5.0.zip
+          unzip -q ct.zip
+          # Build val3dity (pinned 2.6.0) from source (dependencies identical to the official build.yml).
+          retry sudo apt-get update
+          retry sudo apt-get install -y libgmp-dev libmpfr-dev libboost-all-dev libeigen3-dev libgeos-dev
+          retry curl -fsSL -o cgal.tar.xz https://github.com/CGAL/cgal/releases/download/v5.6.1/CGAL-5.6.1-library.tar.xz
+          tar -xf cgal.tar.xz
+          retry git clone --depth 1 --branch 2.6.0 https://github.com/tudelft3d/val3dity.git v3dsrc
+          cd v3dsrc && mkdir build && cd build
+          cmake .. -DCGAL_DIR="$HOME/tools/CGAL-5.6.1" -DCMAKE_BUILD_TYPE=Release && make -j4
+          cp val3dity "$HOME/tools/val3dity"
+
+      # Saved here, right after the build and before any step reads a proposer's data: the job's
+      # own end would save whatever the toolchain's programs did to these folders while they
+      # judged strangers' files, for every later run (pull requests, proposals) to restore.
+      - name: Save val3dity toolchain (cache miss only)
+        if: steps.v3dcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/tools/citygml-tools-2.5.0
+            ~/tools/val3dity
+          key: v3d-toolchain-ct250-val3dity260-ubuntu2404
+
+      # No token here: the proposer's commit is unbundled and judged by a step that can write nowhere.
+      # The two commands say to the checks that this is the run: every row is judged.
+      - name: Judge the proposal's commit
+        id: judge
+        env:
+          CITYGML_TOOLS: /home/runner/tools/citygml-tools-2.5.0/citygml-tools
+          VAL3DITY_CMD: /home/runner/tools/val3dity
+        run: python .citygml-ci/scripts/intake.py run judge
+
+  write:
+    # Also when the judging failed or ran out of time: then the result says that it did not
+    # finish. Not when a newer run cancelled this one, and not when there was nothing to judge.
+    # Only what a job that succeeded handed on is read: `read` is checked here, and `judge`'s rows
+    # are taken only when its result is success; any other result gives no rows.
+    needs: [read, judge]
+    if: ${{ !cancelled() && needs.read.result == 'success' && needs.read.outputs.head != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read         # the declaration, for the tools pin
+      issues: write          # the result as a comment; close an issue whose proposal has a defect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The default branch's declaration only.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            /4dcitygml.json
+            /4dcitygml.json.example
+          sparse-checkout-cone-mode: false
+
+      - name: Read the tools pin (tools in 4dcitygml.json)
+        run: |
+          set -euo pipefail
+          # The template repository has no declaration of its own; its example carries the pin.
+          for file in 4dcitygml.json 4dcitygml.json.example; do
+            if [ -f "$file" ]; then
+              ref="$(jq -r '.tools // empty' "$file")"
+              break
+            fi
+          done
+          if ! [[ "${ref:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The default branch's 4dcitygml.json pins no tools commit (tools: 40 hex)."
+            exit 1
+          fi
+          echo "CITYGML_TOOLS_REF=$ref" >> "$GITHUB_ENV"
+
+      - name: Fetch the tools (SHA-pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.CITYGML_TOOLS_REPO }}
+          ref: ${{ env.CITYGML_TOOLS_REF }}
+          path: .citygml-ci
+          token: ${{ secrets.CITYGML_TOOLS_TOKEN || github.token }}
+          persist-credentials: false
+          sparse-checkout: kit
+
+      - name: Write the result on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ needs.read.outputs.head }}
+          BASE: ${{ needs.read.outputs.base }}
+          FOUND: ${{ needs.judge.result == 'success' && needs.judge.outputs.found || '' }}
+        run: python3 .citygml-ci/kit/workflow/issue_run.py write

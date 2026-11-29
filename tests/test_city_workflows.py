@@ -8,10 +8,15 @@ public layout: <root>/tools, <root>/city-template, <root>/sample-*-station).
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import re
+import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tests import city_checkouts
 
@@ -20,6 +25,9 @@ ROOT = REPO_ROOT.parent
 SIBLING_SUFFIX = REPO_ROOT.name.removeprefix("tools")   # sibling checkouts share this checkout's suffix
 TEMPLATE = ROOT / ("city-template" + SIBLING_SUFFIX)
 SAMPLES = sorted(ROOT.glob("sample-*-station" + SIBLING_SUFFIX))
+for _folder in (REPO_ROOT / "kit", REPO_ROOT / "kit" / "tests"):      # the kit's rules and its in-memory GitHub, as tests/test_intake.py reads them
+    if str(_folder) not in sys.path:
+        sys.path.insert(0, str(_folder))
 
 
 @city_checkouts.skip_unless(TEMPLATE.is_dir() and bool(SAMPLES), "sibling city repositories not checked out")
@@ -35,8 +43,9 @@ class CityWorkflowContractTest(unittest.TestCase):
         self.assertNotIn("github.repository_owner", wf)
         self.assertIn("CITYGML_TOOLS_REPO: ${{ vars.CITYGML_TOOLS_REPO || '4dcitygml/tools' }}", wf)
 
-    def test_posting_workflow_truncates_instead_of_failing_on_long_comments(self) -> None:
-        # The posting logic is one script the thin workflow calls; its limits are the contract.
+    def test_posting_workflow_writes_the_report_into_the_check_and_no_comment(self) -> None:
+        # The posting logic is one script the thin workflow calls; it knows its files by name, writes no comment
+        # and shortens each per-check text to its share of the check's room (the contract master owns the limit).
         wf = self._wf(TEMPLATE, "pr-comment.yml")
         self.assertIn("python .github/scripts/post_comments.py", wf)
         import importlib.util, sys
@@ -46,19 +55,113 @@ class CityWorkflowContractTest(unittest.TestCase):
         post = importlib.util.module_from_spec(spec)
         with patch.object(sys, "path", [str(scripts), *sys.path]):   # it imports its siblings by name
             spec.loader.exec_module(post)
-        self.assertEqual(post.COMMENT_LIMIT, 60000)          # GitHub rejects bodies over 65,536 characters
-        # an intended duplicate, proven equal: the trusted poster fetches no tools, so it keeps its own
-        # limit, and the tools' reports (md_report) are cut to the same one
-        from scripts import md_report
-        self.assertEqual(post.COMMENT_LIMIT, md_report.COMMENT_LIMIT)
-        for city in SAMPLES:
-            copy = (city / ".github" / "scripts" / "post_comments.py").read_text(encoding="utf-8")
-            self.assertIn(f"COMMENT_LIMIT = {md_report.COMMENT_LIMIT} ", copy, city.name)
+        for gone in ("MARKERS", "COMMENT_LIMIT", "TRUNCATED", "truncated", "post"):
+            self.assertFalse(hasattr(post, gone), gone)
         self.assertEqual(post.ARTIFACT_LIMIT, 4194304)       # absurd sizes are still rejected
-        self.assertIn("Truncated to fit the GitHub comment size limit", post.TRUNCATED)
-        body = post.truncated(b"x" * (post.COMMENT_LIMIT + 10))
-        self.assertLessEqual(len(body), post.COMMENT_LIMIT + len(post.TRUNCATED.encode()))
-        self.assertTrue(body.endswith(post.TRUNCATED.encode()))
+        source = (scripts / "post_comments.py").read_text(encoding="utf-8") + (scripts / "github_api.py").read_text(encoding="utf-8")
+        self.assertNotIn("upsert_comment", source)
+        self.assertNotIn("/comments", source)
+        # S4: the token holds what the scripts use and no more: the only writes are the check
+        written = [call for call in re.findall(r'checked\(f?"([^"]+)"(?:, "(POST|PATCH|PUT|DELETE)")?', source) if call[1]]
+        self.assertEqual(sorted(path.split("/", 3)[3].split("/")[0] + ":" + method for path, method in written), ["check-runs:PATCH", "check-runs:PATCH", "check-runs:POST"])
+        granted = re.findall(r"^  ([a-z-]+): (read|write)\b", wf.split("\npermissions:\n", 1)[1].split("\n\n", 1)[0], re.M)
+        # actions: read is what lets the poster download the ANALYSIS run's artifact (another run's); without it the download is refused
+        self.assertEqual(granted, [("contents", "read"), ("pull-requests", "read"), ("checks", "write"), ("actions", "read")])
+        for city in SAMPLES:
+            self.assertEqual((city / ".github" / "scripts" / "post_comments.py").read_bytes(),
+                             (scripts / "post_comments.py").read_bytes(), city.name)
+
+    def _template_script(self, folder: str, name: str):
+        """A script of the template, read as the workflow reads it: its siblings by name, the tools' kit at CITYGML_TOOLS_DIR."""
+        scripts = TEMPLATE / ".github" / folder
+        spec = importlib.util.spec_from_file_location(name, scripts / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        kit = REPO_ROOT / "kit"
+        with patch.object(sys, "path", [str(scripts), str(scripts.parent / "scripts"), str(kit), str(kit / "tests"), *sys.path]), \
+                patch.dict(os.environ, {"CITYGML_TOOLS_DIR": str(REPO_ROOT)}):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_a_pull_request_made_for_a_proposal_has_one_check(self) -> None:
+        # The check is the kit's rule (fair_copy) read through the run's result on the issue; the workflows that
+        # start and skip things name the branches by the same prefix the kit makes them with.
+        from interfaces import handover_pull_request as proposal
+        for name, expected in (("pr-analysis.yml", "pull_request.head.ref, '"), ("pr-comment.yml", "workflow_run.head_branch, '")):
+            self.assertIn(f"startsWith(github.event.{expected}{proposal.PREFIX}')", self._wf(TEMPLATE, name), name)
+        self.assertNotIn("pr-recheck.yml", {path.name for path in (TEMPLATE / ".github" / "workflows").iterdir()})
+        from intake_world import REPO, Intake
+        from test_handover import blob, commit_id
+        copy = self._template_script("scripts", "proposal_copy")
+        w = Intake(run=True)
+        number = w.post(w.ann, blob(4000))
+        head = commit_id(blob(4000))
+        branch = proposal.branch(number, head)
+
+        def pull(ref=branch, sha=head, repo=REPO):
+            return {"head": {"ref": ref, "sha": sha, "repo": {"full_name": repo}}}
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "x"}), patch.object(copy, "GitHub", lambda token, pause=0: w.admin):
+            passed = copy.verdict(REPO, pull())
+            self.assertEqual((passed["conclusion"], passed["reason"]), ("success", "current"))
+            self.assertEqual(json.loads(passed["text"]), {"version": 2, "reason": "current", "report": None})
+            self.assertIn(copy.PASSED, passed["summary"])
+            other = "c" * 40
+            for why, got in (("added commit", copy.verdict(REPO, pull(sha=other))),                       # not the commit the branch names
+                             ("another commit", copy.verdict(REPO, pull(ref=proposal.branch(number, other), sha=other))),   # not the one the run judged
+                             ("no issue", copy.verdict(REPO, pull(ref="intake/x")))):
+                self.assertEqual((got["conclusion"], got["reason"]), ("failure", "not-the-fair-copy"), why)
+            self.assertEqual(copy.verdict(REPO, pull(ref="intake/x"))["summary"].split("\n")[0], copy.NO_ISSUE)
+            # the city's own pull request, opened by hand, or from a fork: no verdict here (it keeps its analysis)
+            self.assertIsNone(copy.verdict(REPO, pull(ref="docs/fix")))
+            self.assertIsNone(copy.verdict(REPO, pull(repo="someone/fork")))
+            # a proposal whose run found a defect did not pass: its pull request is not the fair copy
+            failing = Intake(run=True)
+            failing.checks = lambda *_handed: [("CityGML format", True, ["data/t.gml: not well-formed"])]
+            bad = failing.post(failing.ann, blob(4000))
+            with patch.object(copy, "GitHub", lambda token, pause=0: failing.admin):
+                self.assertEqual(copy.verdict(REPO, pull(ref=proposal.branch(bad, head)))["conclusion"], "failure")
+
+    def test_the_practice_reset_notes_the_issue_of_a_proposal_it_closes(self) -> None:
+        from interfaces import handover_pull_request as proposal
+        reset = self._template_script("practice", "practice_reset")
+        head = "0123456789abcdef0123456789abcdef01234567"
+        for ref in (proposal.branch(12, head), proposal.branch(7, head), "intake/12", "intake/x-" + head[:10], "intake/12-" + head[:9],
+                    proposal.branch(12, head) + "-more", "x/" + proposal.branch(12, head), "docs/fix"):
+            made = reset.PROPOSAL.fullmatch(ref)
+            self.assertEqual(int(made.group(1)) if made else None, proposal.issue_of(ref, False), ref)   # the same branches, the same issue
+        self.assertEqual((reset.CLOSES.pattern, reset.CLOSES.flags), (proposal.CLOSES_RE.pattern, proposal.CLOSES_RE.flags))   # the same closing line
+        closing = lambda number: f"Closes #{number}\n\nThe proposer's text.\n"
+        pulls = [{"number": 31, "body": closing(12), "head": {"ref": proposal.branch(12, head), "repo": {"full_name": "o/r"}}},
+                 {"number": 32, "body": closing(13), "head": {"ref": proposal.branch(13, head), "repo": {"full_name": "fork/r"}}},
+                 {"number": 33, "body": None, "head": {"ref": "docs/fix", "repo": {"full_name": "o/r"}}},
+                 {"number": 34, "body": closing(14), "head": {"ref": proposal.branch(14, head), "repo": {"full_name": "o/r"}}},
+                 {"number": 35, "body": "no closing line", "head": {"ref": proposal.branch(15, head), "repo": {"full_name": "o/r"}}},     # the branch alone names no issue
+                 {"number": 36, "body": closing(99), "head": {"ref": proposal.branch(16, head), "repo": {"full_name": "o/r"}}}]            # another issue than the line
+        files = {31: ["data/a.gml"], 32: ["data/b.gml"], 33: ["data/c.gml"], 34: ["README.md"], 35: ["data/d.gml"], 36: ["data/e.gml"]}
+        calls = []
+        with patch.object(reset.gh, "city_language", lambda repo: "en"), \
+                patch.object(reset.gh, "pages", lambda path: pulls if path.endswith("state=open") else [{"filename": f} for f in files[int(path.split("/")[5])]]), \
+                patch.object(reset.gh, "checked", lambda path, method="GET", payload=None: calls.append((method, path, payload))):
+            reset.close("o/r", ["data"])
+        note = reset.texts.language("en")["reset_closed"]
+        self.assertEqual(calls, [("POST", "/repos/o/r/issues/12/comments", {"body": note}),                  # the issue is told first
+                                 ("PATCH", "/repos/o/r/issues/12", {"state": "closed", "state_reason": "not_planned"}),
+                                 ("PATCH", "/repos/o/r/pulls/31", {"state": "closed"}),
+                                 ("PATCH", "/repos/o/r/pulls/32", {"state": "closed"}),      # from a fork: no proposal of this city
+                                 ("PATCH", "/repos/o/r/pulls/33", {"state": "closed"}),      # the city's own: closed, nobody to tell; #34 keeps (not data only)
+                                 ("PATCH", "/repos/o/r/pulls/35", {"state": "closed"}),      # a branch that no closing line backs: no issue is touched
+                                 ("PATCH", "/repos/o/r/pulls/36", {"state": "closed"})])
+        # a note that cannot be written stops the run with the pull request still open (a re-run finds it)
+        calls.clear()
+
+        def failing(path, method="GET", payload=None):
+            calls.append((method, path))
+            if path.endswith("/comments"):
+                raise RuntimeError("GitHub API failed: HTTP 403")
+        with patch.object(reset.gh, "city_language", lambda repo: "en"), \
+                patch.object(reset.gh, "pages", lambda path: pulls if path.endswith("state=open") else [{"filename": f} for f in files[int(path.split("/")[5])]]), \
+                patch.object(reset.gh, "checked", failing), self.assertRaises(RuntimeError):
+            reset.close("o/r", ["data"])
+        self.assertEqual(calls, [("POST", "/repos/o/r/issues/12/comments")])
 
 
 def tracked(repo: Path) -> set[str]:

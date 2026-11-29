@@ -59,6 +59,7 @@
 Cesium.Ion.defaultAccessToken = '';
 const pageQuery = new URLSearchParams(location.search);
 const compareRole = pageQuery.get('compare') || '';
+const dataFrom = /^\/api\/screen\/\d+\/(before|after)$/.test(pageQuery.get('from') || '') ? pageQuery.get('from') : '';   // where the building and its textures are read from (the hub's screen: one side of a proposal)
 if (compareRole) document.body.classList.add('compare');
 
 // Create the Cesium viewer with a bare ellipsoid terrain and most UI widgets
@@ -397,7 +398,7 @@ function cropUV(img, uvs) {
 }
 
 function loadTex(imgRef, cb) {
-  const url = `/textures/${imgRef}`;
+  const url = `${dataFrom}/textures/${imgRef}`;
   const cached = texCache[url];
   if (cached) {
     cb(cached);
@@ -622,7 +623,7 @@ async function load() {
   if (!tile || !bid) { info.textContent = t('viewer.usage_hint', 'Specify ?tile=<tile>&bid=<gml:id>'); return; }
   info.textContent = t('viewer.loading_mesh', 'Loading… (tile {tile})').replace('{tile}', tile);
   try {
-    bldg = (await api(`/api/building/${tile}/${encodeURIComponent(bid)}`)).building;
+    bldg = (await api(`${dataFrom}/api/building/${tile}/${encodeURIComponent(bid)}`)).building;
   } catch (e) {
     info.textContent = t('viewer.load_error', 'Load error: ') + e.message;
     return;

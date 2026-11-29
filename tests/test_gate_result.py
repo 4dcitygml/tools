@@ -36,8 +36,9 @@ class TestGateResult(unittest.TestCase):
         self.assertEqual(g.status_for("plausibility", 0), "pass")
 
     def test_rows_are_the_contract_rows_in_order(self):
-        # the <!--cp:key--> anchors of the inspection comment; the ci catalogs name every row
-        self.assertEqual([r.key for r in g.ROWS][:3], ["reason", "classification", "commit-scope"])
+        self.assertEqual(len(g.ROWS), 13)   # the kind of change is read from the change, no row declares it (R7)
+        # the ci catalogs name every row
+        self.assertEqual([r.key for r in g.ROWS][:3], ["reason", "commit-scope", "scope-reproducibility"])
         catalog = json.loads((REPO_ROOT / "tools/i18n/catalogs/ci/en.json").read_text(encoding="utf-8"))
         for row in g.ROWS:
             self.assertEqual(catalog.get(row.label_key), row.label, row.key)
@@ -61,10 +62,10 @@ class TestGateResult(unittest.TestCase):
 
     def test_the_driver_does_not_call_a_crash_a_structure_defect(self):
         # D-a3: the structure step printed "defects detected" for any non-zero exit, a crash too
-        driver = (REPO_ROOT / "ci" / "pr_analysis_main.sh").read_text(encoding="utf-8")
-        step = driver[driver.index("scripts/citygml_lint.py"):driver.index("gate_na structure")]
-        self.assertLess(step.index('[ "$rc" = "1" ]'), step.index("structure defects detected"))
-        self.assertIn("could not run (exit $rc)", step)
+        owner = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")   # how the analysis judges (#106)
+        step = owner[owner.index('"citygml_lint.py"'):owner.index('self.gate("structure", None)')]
+        self.assertLess(step.index("if rc == 1:"), step.index("structure defects detected"))
+        self.assertIn("could not run (exit {rc})", step)
 
     def test_a_git_failure_is_never_hidden_behind_grep(self):
         # D-a6: `git diff ... | grep ... || true` read a git failure as "no image changed" (R1 OK,
