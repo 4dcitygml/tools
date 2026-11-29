@@ -199,8 +199,8 @@ class TestExitCodes(unittest.TestCase):
             r = run()
             self.assertEqual(r.returncode, 2, r.stderr[-300:])
             self.assertIn("not well-formed XML", r.stderr)
-        driver = (root / "ci/pr_analysis_main.sh").read_text(encoding="utf-8")
-        self.assertIn('echo "::error::The minimal-diff check could not process ${f} (exit ${rc}); see the log above."', driver)
+        owner = (root / "scripts/judge_change.py").read_text(encoding="utf-8")   # how the analysis judges (#106)
+        self.assertIn('f"::error::The minimal-diff check could not process {f} (exit {rc}); see the log above."', owner)
 
 
 class TestMultiModified(unittest.TestCase):

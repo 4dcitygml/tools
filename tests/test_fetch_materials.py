@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import fetch_materials, provenance_manifest
 
@@ -71,6 +72,63 @@ class FetchStaysInsideTheFolder(unittest.TestCase):
         self.assertIn("schema", str(refused.exception))
         self.assertFalse((Path(self.tmp.name) / "escaped.py").exists())
         self.assertFalse(self.out.exists() and any(self.out.iterdir()))
+
+
+class WhatAManifestMayNameAsAUri(unittest.TestCase):
+    """F1 (#115): a manifest's `uri` is a stranger's text. It was split and handed to git as an
+    option (`git show --output=...` wrote a file of the stranger's choosing), `file:` read any
+    file of the runner and any URL was fetched."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self.tmp.name) / "materials"
+        self.digest = hashlib.sha256(b"x").hexdigest()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def refused(self, uri):
+        with self.assertRaises(SystemExit) as why:
+            fetch_materials.fetch_material({"name": "a", "uri": uri, "sha256": self.digest, "bytes": 1}, self.out, Path(self.tmp.name))
+        return str(why.exception)
+
+    def test_a_git_uri_is_a_full_commit_id_and_a_plain_relative_path(self):
+        target = Path(self.tmp.name) / "written-by-git"
+        for uri in (f"git:--output={target}:y", "git:HEAD:data.gml", f"git:{'a' * 40}:../x", f"git:{'a' * 40}:/etc/passwd",
+                    f"git:{'a' * 40}:", f"git:{'a' * 40}:a/./b", "git:abc:x"):
+            with self.subTest(uri=uri):
+                self.assertIn("git:", self.refused(uri))
+        self.assertFalse(target.exists())
+
+    def test_nothing_taken_from_a_manifest_reaches_git_as_an_option(self):
+        seen = []
+        with mock.patch.object(fetch_materials.repo_git, "git", side_effect=lambda *a, **k: seen.append(a) or b"x"):
+            fetch_materials.fetch_material({"name": "a", "uri": f"git:{'a' * 40}:data.gml", "sha256": self.digest, "bytes": 1},
+                                           self.out, Path(self.tmp.name))
+        self.assertEqual(seen[0][1:3], ("show", "--end-of-options"))
+
+    def test_the_analysis_reads_no_local_file(self):
+        local = Path(self.tmp.name) / "local.gml"
+        local.write_bytes(b"x")
+        uri = local.as_uri()
+        self.assertIn("file:", self.refused(uri))
+        # an operator's own run may name its local files; the pull request analysis never says so
+        self.assertEqual(fetch_materials.fetch_material({"name": "a", "uri": uri, "sha256": self.digest, "bytes": 1}, self.out,
+                                                        allow_local=True).resolve(), local.resolve())
+
+    def test_only_https_to_a_public_host_is_fetched(self):
+        for uri in ("http://example.com/a.zip", "https://127.0.0.1/a.zip", "https://localhost/a.zip", "https://169.254.169.254/a",
+                    "https://[::1]/a", "https://10.0.0.5/a", "ftp://example.com/a", "https:///a"):
+            with self.subTest(uri=uri):
+                self.assertTrue(self.refused(uri))
+
+    def test_a_download_larger_than_the_declared_size_is_refused(self):
+        class Reply:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return b"x" * (n if n >= 0 else 10)
+        with mock.patch.object(fetch_materials, "_open", return_value=Reply()):
+            self.assertIn("size", self.refused("https://example.com/a.bin"))
 
 
 if __name__ == "__main__":

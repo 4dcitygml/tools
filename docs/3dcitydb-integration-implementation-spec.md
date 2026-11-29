@@ -169,8 +169,9 @@ Flow:
     show the source field names as gray placeholders when no value exists.
 17. Fetch and repeat the conflict check immediately before creating the PR.
 18. Create a temporary worktree and a one-building branch and commit.
-19. Push the proposal branch and open a pull request. Never push to the
-    protected official branch.
+19. Hand the commit to the kit (interface A), which sends it to the city as an
+    issue that carries it as a git bundle; the city opens the pull request after
+    its people have looked at it. Nothing is pushed.
 
 The initial automatic PR scope is:
 

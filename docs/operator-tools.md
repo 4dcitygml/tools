@@ -62,8 +62,7 @@ or, as before, `python3 scripts/<tool>.py [arguments]`; `--help` shows its argum
 
 | Tool | What it does |
 |---|---|
-| `pr_classification` | PR classification — Exchange Contract A5, the single source of truth. |
-| `pr_reason` | The reason section of a pull request body and whether it is filled in (Exchange Contract A1). |
+| `pr_reason` | The reason section of a proposal's text and whether it is filled in (Exchange Contract A1). |
 | `commit_building_scope` | Check whether each commit in a PR adheres to "normal update: 1 commit = 1 building ID". |
 | `repo_scope` | What a city repository accepts — Exchange Contract A11 (`file-scope` gate). |
 | `validate_citygml` | CityGML validity check (validate / feature list C). |
@@ -77,8 +76,14 @@ or, as before, `python3 scripts/<tool>.py [arguments]`; `--help` shows its argum
 | `extract_building_preview` | Detect CityGML building changes between two git commits and emit a preview URL. |
 | `ci_change_summary` | Format building diffs to PR comment Markdown (W2 / feature list D-2, A-8). |
 | `suggest_commit` | Generate recommended commit message for building commits from changed buildings (W7 / traceability). |
-| `pr_comment_metadata` | PR comment hidden metadata (W4 / feature list D-3). |
 | `gate_result` | One result per inspection gate, in one form (S17). |
 | `md_report` | The Markdown reports the gates post as PR comments: one shape, one limit, one list reader (U7). |
 | `inspection_summary` | The automatic inspection summary: one row per gate, the resubmission comment, inspection.json. |
 | `pr_event` | The PR an analysis judges, read once (Exchange Contract A10, D23). |
+| `judge_change` | How a change is judged: which rows apply to it, and how each is judged (#106). |
+
+## The city's intake (proposals sent through issues)
+
+| Tool | What it does |
+|---|---|
+| `intake` | The city's intake of proposals sent through issues, with the city's checks (#106). |

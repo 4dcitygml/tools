@@ -40,8 +40,14 @@ _BUILDING_GML_ID_RE = re.compile(rb'<(?:\w+:)?Building\b[^>]*?\sgml:id="([^"]+)"
 
 # Every trailer the commit scope gate reads (A2); Created-By and others are convention only.
 TRAILER_KEYS = ("Building", "Building-Added", "Building-Deleted", "Change-Type", "Scope-Municipality",
-                "Building-ID-From", "Building-ID-To", "Provenance-Manifest", "Lifecycle-Manifest", "Corrects", "Reset-To")
+                "Building-ID-From", "Building-ID-To", "Provenance-Manifest", "Lifecycle-Manifest", "Corrects", "Reset-To",
+                "Rights-Text")
 BUILDING_TRAILERS = ("Building", "Building-Added", "Building-Deleted")   # one building per value
+# The version of the data contribution policy a proposer agrees to is the date the policy's own text carries (a line
+# `version: <date>`: policy_version reads it, the city's text is its one owner); the editors write it into the
+# proposer's own commit as `Rights-Text: <version>` (rights_text_trailer), the city reads it back with trailers().
+POLICY_PATH = "docs/data-contribution-policy.md"
+_POLICY_VERSION = re.compile(r"^version:[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
 _KEYS = {key.lower(): key for key in TRAILER_KEYS}
 _TRAILER_LINE = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]*)[ \t]*:[ \t]*(.*?)[ \t]*")
 
@@ -79,6 +85,16 @@ def trailers(message: str) -> dict[str, list[str]]:
         if key.lower() in _KEYS and value.strip():
             result.setdefault(_KEYS[key.lower()], []).append(value.strip())
     return result
+
+
+def policy_version(text: str) -> str:
+    """The version a policy's text names (the first line `version: <date>`), "" when it names none."""
+    found = _POLICY_VERSION.search(text or "")
+    return found.group(1) if found else ""
+
+
+def rights_text_trailer(version: str) -> str:
+    return f"Rights-Text: {version}"
 
 
 def trailer_buildings(found: dict[str, list[str]]) -> list[str]:

@@ -25,13 +25,13 @@ from scripts.provenance_manifest import sha256_hex  # noqa: E402
 def git(root, *args):
     return repo_git.git(root, *args, strip=True)
 
-DIRECTORIES = ('scripts', 'schemas', 'dialects', 'ci', 'docs', 'tools')
+DIRECTORIES = ('scripts', 'schemas', 'dialects', 'ci', 'docs', 'tools', 'kit')   # kit/: tools/runtime.py reads its shared/
 FILES = ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'requirements.txt', 'requirements-ci.txt', '.python-version')
 SKIP = {'__pycache__', 'dist', 'build', 'node_modules', 'venv'}
 REQUIRED = {'scripts/commit_building_scope.py',
             'scripts/fetch_materials.py', 'schemas/master.xsd',
             'schemas/provenance/bulk-manifest.schema.json', 'ci/pr_analysis_main.sh',
-            'docs/lod0-semantic-correction.md', *FILES,
+            'docs/lod0-semantic-correction.md', 'kit/shared/gh_client.py', *FILES,
             # every dialect pack's bulk reproduction tools (the CI runs them by path)
             *(f'dialects/{pack.name}/{tool}.py' for pack in dialects.packs() for _kind, tool, _check in pack.bulk_kinds)}
 PREFIX = 'citygml-tools'

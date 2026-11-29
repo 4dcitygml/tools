@@ -60,7 +60,7 @@
   .counts .c { flex: 1; text-align: center; background: #f6f8fa; border-radius: 8px; padding: 8px 4px; }
   .counts .c b { font-size: 20px; display: block; }
   .counts .c span { font-size: 11px; color: var(--muted); }
-  /* PR / issue lists */
+  /* proposal / issue lists */
   .list { max-height: 260px; overflow: auto; }
   .row { display: flex; align-items: center; gap: 8px; padding: 6px 2px; border-top: 1px solid #f0f2f4;
     font-size: 12px; }
@@ -74,15 +74,16 @@
   .pill { font-size: 10px; padding: 1px 6px; border-radius: 10px; white-space: nowrap; }
   .pill.open { background: #dafbe1; color: #1a7f37; }
   .pill.closed { background: #ffebe9; color: #cf222e; }
-  .pill.merged { background: #f3e8ff; color: #8250df; }
-  .pill.draft { background: #eef1f4; color: var(--muted); }
+  .pill.wait { background: #eef1f4; color: var(--muted); }
+  .pill.again { background: #ffebe9; color: #cf222e; }
+  .pill.done { background: #f3e8ff; color: #8250df; }
+  .row .why { flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+  .line { font-size: 11px; padding: 0 2px 6px 36px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
   .reply { font-size: 11px; }
   .reply.yes { color: var(--warn); font-weight: 600; }
   .reply.no { color: #c9d1d9; }
-  button.retryCi { padding: 3px 8px; color: #0550ae; border-color: #8cbbeb; background: #f0f7ff;
-    font-size: 10px; font-weight: 650; }
-  .retryHint { max-width: 150px; color: var(--muted); font-size: 10px; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; }
+  .found { font-size: 11px; padding: 0 2px 6px 36px; }
+  .found pre { white-space: pre-wrap; margin: 4px 0 0; color: var(--muted); }
   .empty { color: var(--muted); padding: 16px; text-align: center; }
   .statline { font-size: 12px; line-height: 1.7; }
   .statline .k { color: var(--muted); display: inline-block; min-width: 92px; }
@@ -105,18 +106,18 @@
   </section>
   <section id="welcome" hidden>
     <h2 data-i18n="hub.welcome_title">🎉 Ready to go — what to do first</h2>
-    <p data-i18n="hub.welcome_body">In the "Tools" section below, first press the green "Launch" button of the Attribute Editor. The editing screen for viewing and fixing buildings opens in a new tab. You can leave this dashboard tab open.</p>
+    <p data-i18n="hub.welcome_body">In the "Tools" section below, first press the green "Launch" button of the Attribute Editor. The editing screen for viewing and fixing buildings opens in a new tab. You can leave this hub tab open.</p>
     <button id="welcomeDismiss" data-i18n="hub.welcome_dismiss">Close this guide</button>
   </section>
   <div class="grid">
     <div>
       <section id="reviewEntry" hidden>
-        <h2 data-i18n="hub.admin_section">For maintainers</h2>
+        <h2 data-i18n="hub.admin_section">For the city's people</h2>
         <div class="reviewRow">
           <div class="reviewIcon">✅</div>
-          <div class="reviewMeta"><b data-i18n="hub.review_entry_title">Review change proposals per building</b>
-            <span data-i18n="hub.review_entry_desc">Approve after checking the history, before/after values, 3D view, and supporting documents.</span></div>
-          <a class="btnlink" href="/review.html"><button class="primary" data-i18n="hub.review_open">Open the review screen</button></a>
+          <div class="reviewMeta"><b data-i18n="hub.review_entry_title">Review proposals per building</b>
+            <span data-i18n="hub.review_entry_desc">Look at the checks, the before and after values, the 3D view and the history, then give your OK.</span></div>
+          <a class="btnlink" href="/city-screen.html"><button class="primary" data-i18n="hub.review_open">Open the review screen</button></a>
         </div>
       </section>
       <section id="toolsSec">
@@ -135,8 +136,8 @@
         <div id="badge"><div class="empty"><span class="spinner"></span> <span data-i18n="hub.loading">Loading…</span></div></div>
       </section>
       <section>
-        <h2><span data-i18n="hub.prs_section">My Pull Requests</span> <span class="act"><button id="refreshBtn" data-i18n="hub.refresh">Refresh</button></span></h2>
-        <div class="list" id="prs"><div class="empty">…</div></div>
+        <h2><span data-i18n="hub.prs_section">My proposals</span> <span class="act"><button id="refreshBtn" data-i18n="hub.refresh">Refresh</button></span></h2>
+        <div class="list" id="proposals"><div class="empty">…</div></div>
       </section>
       <section>
         <h2 data-i18n="hub.issues_section">My issues</h2>
@@ -162,7 +163,7 @@ const showAdminPanel = !['off', '0', 'false'].includes(adminPanelMode);
 async function loadReviewEntry(connected) {
   let can = false;
   if (connected && showAdminPanel) {
-    try { can = !!(await api('/api/reviews/permission')).canReview; } catch (e) { can = false; }
+    try { can = !!(await api('/api/screen/permission')).canReview; } catch (e) { can = false; }
   }
   $('reviewEntry').hidden = !can;
 }
@@ -209,6 +210,7 @@ function renderSyncLine(sync) {
   else if (sync.state === 'updated' || sync.state === 'ref-moved') text = '✅ ' + t('hub.sync_updated', 'City data updated to the latest version');
   else if (sync.state === 'offline') text = '⚠ ' + t('hub.sync_offline', 'Could not reach the city repository; using the local copy');
   else if (sync.state === 'dirty') text = '⚠ ' + t('hub.sync_dirty', 'Local changes present; the city data was not updated');
+  else if (['error', 'no-city', 'not-a-clone'].includes(sync.state)) text = '⚠ ' + t('hub.sync_error', 'The city data could not be updated; the local copy is used');
   else return '';
   return `<div><span class="k">${t('hub.stat_data', 'City data')}</span>${text}</div>`;
 }
@@ -220,13 +222,15 @@ async function loadUpdate() {
   const box = $('updateBanner'); if (!box) return;
   // below the city's min_hub: viewing works, sending and retries do not; the banner stays
   const blocked = u.minHubOk === false && !!u.minHub;
-  if (!u.minHubFinal || (!u.checked && !blocked)) setTimeout(loadUpdate, 2000);   // judged again after the sync
-  if (!blocked && (updateDismissed || !u.available || !u.latest)) { box.hidden = true; return; }
+  if (!u.minHubFinal || !u.checked) setTimeout(loadUpdate, 2000);   // judged again after the sync, and until the release check is done
+  const failed = !!(u.checked && u.error && !u.available);
+  if (!blocked && (updateDismissed || (!failed && (!u.available || !u.latest)))) { box.hidden = true; return; }
   const f = u.fetch || {};
   let text = u.latest && u.available
     ? t('hub.update_available', 'A newer version of the editing tools is available: {tag}', { tag: esc(u.latest) }) : '';
+  if (failed && !text) text = t('hub.update_check_failed', 'Could not check for a newer version: {reason}', { reason: esc(u.error) });
   if (blocked) text += ' ' + t('hub.update_min_blocked',
-    'This city accepts proposals from {tag} on: you can view, but sending and retries need the update.', { tag: esc(u.minHub) });
+    'This city accepts proposals from {tag} on: you can view, but sending a proposal (or sending it again) needs the update.', { tag: esc(u.minHub) });
   let actions = '';
   if (f.state === 'running') text = t('hub.update_fetching', 'Downloading and verifying {tag} …', { tag: esc(f.tag || u.latest) });
   else if (f.state === 'done') text = t('hub.update_ready', '{tag} is ready. It will be used from the next start.', { tag: esc(f.tag || u.latest) });
@@ -249,7 +253,7 @@ function renderGhWarn(g, account) {
   if (g.login) { el.innerHTML = ''; return; }
   if (account) {
     // The city has its account; GitHub just could not be asked right now (offline?).
-    el.innerHTML = `<div class="warnbox">${t('hub.gh_unreachable', 'GitHub could not be reached (offline?). The connection of @{login} is kept; the PR / issue lists appear when the connection is back.', { login: esc(account) })}${g.error ? `<br>⚠ ${esc(g.error)}` : ''}</div>`;
+    el.innerHTML = `<div class="warnbox">${t('hub.gh_unreachable', 'GitHub could not be reached (offline?). The connection of @{login} is kept; your proposals and issues are listed again when the connection is back.', { login: esc(account) })}${g.error ? `<br>⚠ ${esc(g.error)}` : ''}</div>`;
     return;
   }
   if (g.waiting) {
@@ -266,7 +270,7 @@ function renderGhWarn(g, account) {
     return;
   }
   // hub-v1.2.1: the account is chosen on its own screen (one click per choice), never here.
-  el.innerHTML = `<div class="warnbox">${t('hub.gh_warn_lists', 'GitHub is not connected. The PR / issue lists and the badge require a connection.')}
+  el.innerHTML = `<div class="warnbox">${t('hub.gh_warn_lists', 'GitHub is not connected. Your lists and the badge need a connection.')}
     ${g.error ? `<br>⚠ ${esc(g.error)}` : ''}<br>
     <a id="ghConnect" class="primary" href="/" style="display:inline-block;margin-top:6px">${t('hub.gh_choose_account', 'Choose the GitHub account for this city')}</a></div>`;
 }
@@ -315,41 +319,91 @@ async function launch(t, btn) {
   }
 }
 
-// ---- Contributions (badge / PRs / issues) ----
-function statePill(state, draft) {
-  if (draft) return '<span class="pill draft">' + t('hub.state_draft', 'Draft') + '</span>';
-  const s = String(state).toLowerCase();
-  const label = { open: t('hub.state_open', 'Open'), closed: t('hub.state_closed', 'Closed'), merged: t('hub.state_merged', 'Merged') }[s] || state;
-  return `<span class="pill ${s}">${label}</span>`;
+// ---- Contributions (badge / proposals / issues) ----
+// A proposal's state is the kit's (interface A `status`); a state the list cannot meet (removed: the
+// search finds no deleted issue) has no word here. A proposal is its issue: the row leads there. Taken in
+// (merged), the row also leads to the published copy (the city's pull request). A proposal that has to be sent again
+// (failed: the checks found something; returned; closed: its published copy was closed) shows why, and opens in its
+// editor on the copy of what was sent.
+function statePill(it, proposal) {
+  if (!proposal) {      // an issue that is no proposal: open or closed
+    const s = String(it.state).toLowerCase();
+    return `<span class="pill ${s}">${{ open: t('hub.state_open', 'Open'), closed: t('hub.state_closed', 'Closed') }[s] || it.state}</span>`;
+  }
+  // three pills, by what the kit says comes next (`next`: wait, again, done); the line says which case it is
+  const label = { wait: t('hub.pill_wait', 'In progress'), again: t('hub.pill_again', 'Send again'), done: t('hub.pill_done', 'Taken in') }[it.next] || it.next;
+  return `<span class="pill ${esc(it.next)}">${label}</span>`;
+}
+// The line beside the pill: which case it is, in words (the kit's `reason` where it has one: the city's, or the checks'); a proposal to be
+// sent again that this computer cannot open says that it is not kept here
+// the fixed reasons of a return, by the codes the kit names them with (`reason_codes`): said in the person's language; without codes the kit's own words
+function reasonOf(it) {
+  const said = {
+    'personal-data': t('hub.reason_personal_data', 'an image or a text may show a person or personal information'),
+    'rights': t('hub.reason_rights', 'the rights to an image are not clear'),
+    'target': t('hub.reason_target', 'the change does not fit the building it names'),
+    'quality': t('hub.reason_quality', 'an image cannot be used as it is'),
+    'not-with-the-tool': t('hub.reason_not_with_the_tool', 'it was sent in another way than with the editing tools: please send it with the Attribute Editor or the Texture Editor'),
+    'not-acceptable': t('hub.reason_not_acceptable', 'the proposal does not keep the rules (one building, data files only, sent from your own account)'),
+  };
+  const codes = Array.isArray(it.reason_codes) ? it.reason_codes : [];
+  return codes.length && codes.every(c => said[c]) ? esc(codes.map(c => said[c]).join(t('hub.reason_sep', '; '))) : esc(it.reason || '');
+}
+function lineOf(it) {
+  const reason = reasonOf(it);
+  const line = {
+    sending: t('hub.line_sending', 'Being sent: its data is not all in yet.'),
+    checking: t('hub.line_checking', 'Sent; the checks have not given a result yet.'),
+    screening: t('hub.line_screening', 'The checks found nothing to put right; the city\'s people look at it next.'),
+    public: t('hub.line_public', 'The city accepted it for publication; it is taken in when it is merged.'),
+    merged: t('hub.line_merged', 'Taken into the city\'s data.'),
+    stalled: t('hub.line_stalled', 'The checks did not finish. Nothing follows by itself: send the proposal again. The cause may lie with the city; if it fails again, ask the city.'),
+    failed: t('hub.line_failed', 'The checks found something to put right (see below). Put it right and send the proposal again.'),
+    returned: t('hub.line_returned', 'The city handed it back: {reason}. Send the proposal again.', { reason }),
+    closed: t('hub.line_closed', 'It was not taken up. Send the proposal again.'),
+    nothing_sent: t('hub.line_nothing_sent', 'Nothing was sent: the checks on this computer stopped it. Open it again, put it right and send it.'),
+    may_not_have_arrived: t('hub.line_may_not_have_arrived', 'It may not have arrived. Open it again and send it; if it did arrive, you are told and nothing is sent twice.'),
+  }[it.status] || '';
+  if (it.next !== 'again' || it.open) return line;
+  const notKept = t('hub.line_not_kept', 'This proposal is not kept on this computer: make the change again in the editor.');
+  return it.number == null ? notKept : line + ' ' + notKept;     // a copy with no row that cannot be opened here: no invitation to open it
+}
+// A proposal that has to be sent again opens in its editor on the copy of what was sent, where this computer holds one; else it says so
+function againPart(it) {
+  if (it.next !== 'again') return '';
+  const o = it.open;
+  return o ? `<button class="again" data-tool="${esc(o.tool)}" data-tile="${esc(o.tile)}" data-bid="${esc(o.bid)}" data-copy="${esc(o.copy)}">${t('hub.proposal_again', 'Open again')}</button>` : '';
 }
 function rows(items, kind) {
   if (!items.length) return '<div class="empty">' + t('hub.list_empty', 'Nothing yet') + '</div>';
+  const proposal = kind === 'proposal';
   return items.map(it => {
-    const reply = it.reacted
-      ? `<span class="reply yes" title="${kind === 'pr' ? t('hub.reply_review_title', 'Has a review') : t('hub.reply_comment_title', 'Has a comment')}">${t('hub.reply_yes', '● Response')}</span>`
-      : `<span class="reply no">—</span>`;
-    const retry = kind === 'pr' && it.retry?.available
-      ? `<button type="button" class="retryCi" data-retry="${it.number}" title="${esc(it.retry.reason)}">${t('hub.retry_ci', 'Re-run automated checks')}</button>`
-      : kind === 'pr' && ['fix','pending'].includes(it.retry?.kind)
-        ? `<span class="retryHint" title="${esc(it.retry.reason)}">${esc(it.retry.label)}</span>` : '';
-    return `<div class="row"><span class="num">#${it.number}</span>` +
-      `<span class="ttl"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a></span>` +
-      `${reply}${retry}${statePill(it.state, it.draft)}<span class="muted">${ago(it.updated)}</span></div>`;
+    const reply = proposal ? '' : (it.comments > 0
+      ? `<span class="reply yes" title="${t('hub.reply_comment_title', 'Has a comment')}">${t('hub.reply_yes', '● Response')}</span>`
+      : `<span class="reply no">—</span>`);
+    // the city's fixed reason for a returned proposal, as the kit gives it; the run's result for one the checks found something in
+    const found = it.status === 'failed' && it.reason;
+    const copy = proposal && it.pull_request
+      ? `<a class="why" href="${esc(it.pull_request)}" target="_blank" rel="noopener">${t('hub.proposal_copy', 'Published copy')}</a>` : '';
+    return `<div class="row"><span class="num">${it.number == null ? '' : '#' + it.number}</span>` +
+      `<span class="ttl">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</span>` +
+      `${copy}${proposal ? againPart(it) : ''}${reply}${statePill(it, proposal)}<span class="muted">${ago(it.updated)}</span></div>` +
+      (proposal && lineOf(it) ? `<div class="line">${lineOf(it)}</div>` : '') +
+      (found ? `<details class="found"><summary>${t('hub.proposal_result', 'What the checks found')}</summary><pre>${esc(it.reason)}</pre></details>` : '');
   }).join('');
 }
-async function retryCi(number, btn) {
-  if (!confirm(t('hub.retry_confirm', 'This re-runs the automated checks only; no data is changed. Continue?'))) return;
-  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> ' + t('hub.retry_requesting', 'Requesting');
+// Start the editor on the copy of what was sent, as "Launch" starts it, with the copy in the address
+async function openAgain(button) {
+  button.disabled = true;
   try {
-    const result = await api(`/api/reviews/${number}/retry`, {});
-    btn.textContent = t('hub.retry_accepted', 'Re-check requested');
-    toast(result.message || t('hub.retry_accepted_toast', 'The re-check was accepted'));
-    setTimeout(() => loadContributions(true), 2500);
+    const r = await api('/api/launch', { tool: button.dataset.tool });
+    window.open(`${r.url}?tile=${encodeURIComponent(button.dataset.tile)}&bid=${encodeURIComponent(button.dataset.bid)}&copy=${encodeURIComponent(button.dataset.copy)}`, '_blank', 'noopener');
   } catch (e) {
-    btn.disabled = false; btn.textContent = t('hub.retry_ci', 'Re-run automated checks');
-    toast(t('hub.retry_failed_prefix', 'Could not re-run the checks: ') + e.message);
+    toast(window.t('hub.launch_error_prefix', 'Launch error: ') + e.message);
   }
+  button.disabled = false;
 }
+document.addEventListener('click', e => { if (e.target.classList.contains('again')) openAgain(e.target); });
 async function loadContributions(force) {
   try {
     const r = force
@@ -357,7 +411,7 @@ async function loadContributions(force) {
       : await api('/api/contributions');
     if (!r.ok || r.login === null) {
       const msg = `<div class="empty">${esc(r.reason || t('hub.gh_not_connected_hint', 'GitHub is not connected (choose the account for this city via the link in the account section)'))}</div>`;
-      $('badge').innerHTML = msg; $('prs').innerHTML = msg; $('issues').innerHTML = msg;
+      $('badge').innerHTML = msg; $('proposals').innerHTML = msg; $('issues').innerHTML = msg;
       return;
     }
     const b = r.badge;
@@ -375,23 +429,20 @@ async function loadContributions(force) {
       `<div class="name">${esc(b.name)}</div><div class="sub">${sub}</div></div>` +
       `<div class="bar"><i style="width:${pct}%"></i></div>` +
       `<div class="counts">` +
-      `<div class="c"><b>${r.merged}</b><span>${t('hub.count_merged', 'Merged PRs')}</span></div>` +
-      `<div class="c"><b>${r.prs.length}</b><span>${t('hub.count_prs', 'Total PRs')}</span></div>` +
+      `<div class="c"><b>${r.merged}</b><span>${t('hub.count_merged', 'Proposals taken in')}</span></div>` +
+      `<div class="c"><b>${r.proposals.filter(p => p.number != null).length}</b><span>${t('hub.count_prs', 'All proposals')}</span></div>` +
       `<div class="c"><b>${r.issues.length}</b><span>${t('hub.count_issues', 'Total issues')}</span></div></div>`;
-    $('prs').innerHTML = rows(r.prs, 'pr');
+    $('proposals').innerHTML = rows(r.proposals, 'proposal');
     $('issues').innerHTML = rows(r.issues, 'issue');
-    document.querySelectorAll('[data-retry]').forEach(btn => {
-      btn.onclick = () => retryCi(Number(btn.dataset.retry), btn);
-    });
   } catch (e) {
     const msg = `<div class="empty">${t('hub.contrib_error', 'Could not fetch this information. The tools remain fully usable.')}<br>
       ${t('hub.contrib_error_hint', 'Check your internet connection and press "Refresh" above.')}</div>`;
-    $('badge').innerHTML = msg; $('prs').innerHTML = msg; $('issues').innerHTML = msg;
+    $('badge').innerHTML = msg; $('proposals').innerHTML = msg; $('issues').innerHTML = msg;
   }
 }
 
 $('refreshBtn').onclick = () => {
-  $('prs').innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  $('proposals').innerHTML = '<div class="empty"><span class="spinner"></span></div>';
   loadContributions(true);
 };
 

@@ -26,6 +26,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -33,17 +34,19 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
 SHARED_DIR = Path(__file__).resolve().parent
 WINDOWS = sys.platform.startswith("win")
 
-# The shared modules next to this file (accounts, git_sync, shortcuts, pr_classification,
-# pr_markers, pr_reason, building_identity, the i18n and themes packages) import by name. In the source
-# tree the modules shared with CI live in scripts/; in the bundle they are copied next to the hub.
-for _dir in (SHARED_DIR.parent / "scripts", SHARED_DIR):
+# The shared modules next to this file (accounts, git_sync, shortcuts, the i18n and themes
+# packages) and the modules shared with CI (pr_markers, pr_reason,
+# building_identity, ...) import by name. The modules shared with CI live in scripts/: at the source
+# tree's root, in program/scripts/ in the bundle. The kit's packages (shared/: the GitHub client)
+# are in kit/ at the source tree's root, in program/kit/ in the bundle.
+for _dir in (SHARED_DIR.parent / "scripts", SHARED_DIR / "scripts", SHARED_DIR.parent / "kit", SHARED_DIR / "kit", SHARED_DIR):
     if _dir.is_dir() and str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 # the dialect packs: dialects/ at the source tree's root (next to the hub in the bundle)
@@ -51,10 +54,11 @@ if (SHARED_DIR.parent / "dialects").is_dir() and str(SHARED_DIR.parent) not in s
     sys.path.append(str(SHARED_DIR.parent))
 
 try:
-    import city_declaration  # noqa: E402  (scripts/ in the source tree, next to this file in the bundle)
+    import city_declaration  # noqa: E402  (scripts/, at the source tree's root or in program/)
     import release_tags  # noqa: E402
     from i18n import i18n_loader  # noqa: E402
     from themes import theme_loader  # noqa: E402
+    from shared import gh_client  # noqa: E402  (the kit: how a connection to GitHub is verified)
 except ImportError as _missing:   # a partial install: say what to do, not a traceback
     sys.exit(f"A part of the tools is missing ({_missing.name}). Install the tools again with the "
              "one-line command from the city's README.")
@@ -233,11 +237,12 @@ def git_args(*, net: bool = False, store=None) -> list:
 
 
 def git(root, *args: str, net: bool = False, store=None, timeout=None) -> subprocess.CompletedProcess:
-    """Run git in a clone (root=None: outside any clone). Captured text output; raises
-    like subprocess.run."""
+    """Run git in a clone (root=None: outside any clone). Captured text output, read as UTF-8
+    whatever the computer's own encoding is (git writes file names and messages in UTF-8);
+    raises like subprocess.run."""
     where = ["-C", str(root)] if root is not None else []
     return subprocess.run([*git_args(net=net, store=store), *where, *args],
-                          capture_output=True, text=True, errors="replace", timeout=timeout)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def git_output(root, *args: str, timeout: int = 60) -> str:
@@ -302,21 +307,108 @@ def read_config() -> dict:
     return read_json(config_path())
 
 
-def update_config(mutate) -> dict:
-    """Read-modify-write of the settings file: mutate(cfg) edits the dict in place; keys
-    it does not touch survive; the file is replaced atomically under an advisory lock."""
-    path = config_path()
-    with FileLock(path):
-        current = read_json(path)
-        mutate(current)
+def _set_aside(path: Path) -> Path:
+    """Keep a settings or copies file that cannot be used under a name with the time (beside it), and say so:
+    a file the person may have looked at is never silently replaced."""
+    kept = path.with_name(f"{path.name}.bad-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
+    n = 1
+    while kept.exists():   # two in one second
+        n += 1
+        kept = path.with_name(f"{path.name}.bad-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{n}")
+    os.replace(path, kept)
+    print(f"{path} could not be read as it should be; it is kept as {kept} and a new file is started.", file=sys.stderr)
+    return kept
+
+
+def _private(folder: Path) -> None:
+    """The folder is the person's alone (POSIX only: on Windows the default rules of the profile folder stay)."""
+    if not WINDOWS:
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-            tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            folder.chmod(0o700)
         except OSError:
             pass
-    return current
+
+
+def update_json(path, mutate, *, tell: bool = False, valid=None, private: bool = False) -> dict:
+    """Read-modify-write of a JSON file: mutate(data) edits the dict in place; keys it does not
+    touch survive; the file is replaced atomically (a temporary file of its own, then replace) under an
+    advisory lock. A file that exists but is not a JSON object (or that `valid(data)` refuses) is kept
+    aside under a name with the time and a new one is started; a file that cannot be read is left as it is.
+    A write that fails is ignored, or raised (OSError) with tell=True. `private`: the folder (and the
+    one above it, unless that is the home folder) is the person's alone; the file is 0600 in any case."""
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if private:
+            _private(path.parent)
+            if path.parent.parent != home():
+                _private(path.parent.parent)
+    except OSError:
+        if tell:
+            raise
+    with FileLock(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        except ValueError:
+            data = None
+        except OSError:   # cannot be read now: nothing is written over it
+            if tell:
+                raise
+            return {}
+        if not isinstance(data, dict) or (valid is not None and not valid(data)):
+            try:
+                _set_aside(path)
+            except OSError:
+                if tell:
+                    raise
+                return {}
+            data = {}
+        mutate(data)
+        tmp = None
+        try:
+            fd, name = tempfile.mkstemp(prefix=path.name + ".tmp", dir=path.parent)   # 0600, a name of its own
+            tmp = Path(name)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(data, ensure_ascii=False, indent=2))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except OSError:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+            if tell:
+                raise
+    return data
+
+
+def update_config(mutate) -> dict:
+    """Read-modify-write of the settings file (update_json)."""
+    return update_json(config_path(), mutate)
+
+
+# ---- the copies of what was sent (one file per city, beside the settings) ----
+
+def copies_path(city) -> Path:
+    """What the tools keep of every send to a city, so that the editor can open on it again: a file
+    of its own per city (copies[<commit>]), under the person's files like the settings."""
+    return home() / ".citygml" / "copies" / (str(city).lower().replace("/", "__") + ".json")
+
+
+def read_copies(city) -> dict:
+    """The copies of a city, commit id -> record ({} when there are none)."""
+    copies = read_json(copies_path(city)).get("copies")
+    return copies if isinstance(copies, dict) else {}
+
+
+def update_copy(city, commit: str, **fields) -> dict:
+    """Merge fields into the copy of `commit` (made when new), under the file's lock, atomically.
+    OSError when the file cannot be written: a copy that is not kept is told, never ignored.
+    Copies are never deleted."""
+    def mutate(data: dict) -> None:
+        copies = data.setdefault("copies", {})
+        copies[commit] = {**(copies.get(commit) if isinstance(copies.get(commit), dict) else {}), **fields}
+    return update_json(copies_path(city), mutate, tell=True, valid=lambda data: isinstance(data.get("copies", {}), dict),
+                       private=True)["copies"][commit]
 
 
 CONFIG_VERSION = 2
@@ -412,8 +504,7 @@ def city_meta(root) -> dict:
 
 def min_hub(root) -> "str | None":
     """The oldest hub a city accepts proposals from (4dcitygml.json `min_hub`), or None."""
-    value = city(root).raw.get("min_hub")
-    return str(value) if version_tuple(value) else None
+    return city(root).min_hub
 
 
 def below_min_hub(root) -> "str | None":
@@ -433,6 +524,17 @@ def require_min_hub(root) -> None:
                               "This city accepts proposals from {tag} on; this is {running}. Update the "
                               "editing tools from the dashboard (Get it now), then start them again.",
                               tag=required, running=running_hub_tag()))
+
+
+def not_moved(root) -> str:
+    """Why nothing can be sent to this city ("" when it can): these tools send a proposal as an
+    issue, which only a city that has moved to v3 takes in (city_declaration `takes_issues`, the
+    rule the connector reads too; B1). Viewing and editing stay possible. Both editors ask it."""
+    if city(root).takes_issues:
+        return ""
+    return tr("hub", "hub.city_not_moved",
+              "This city does not take proposals from this version of the tool yet. You can view and "
+              "edit; sending will work once the city has moved to version 3.")
 
 
 def clone_city(root) -> "str | None":
@@ -577,33 +679,6 @@ def last_clone() -> "Path | None":
 # ---- GitHub over HTTPS (no CLI) ----
 
 USER_AGENT = "4dcitygml-tools"
-MACOS_CA_FILE = "/etc/ssl/cert.pem"
-
-
-def https_context() -> ssl.SSLContext:
-    """Keep Python's verified TLS; supply macOS roots when its default store is empty.
-
-    python.org installations can have no CA file until a separate setup script is
-    run. macOS already ships a root bundle, independently of that Python install.
-    Never modify the user's files or SSL globals, retry insecurely, or override an
-    explicit SSL_CERT_FILE / SSL_CERT_DIR. A configured lazy CA directory also
-    remains authoritative. This is the OS root bundle, not the user's Keychain.
-    """
-    return _load_macos_roots(ssl.create_default_context())
-
-
-def _load_macos_roots(context: ssl.SSLContext) -> ssl.SSLContext:
-    if (sys.platform == "darwin"
-            and not os.environ.get("SSL_CERT_FILE")
-            and not os.environ.get("SSL_CERT_DIR")
-            and not context.cert_store_stats()["x509_ca"]
-            and not ssl.get_default_verify_paths().capath):
-        try:
-            context.load_verify_locations(cafile=MACOS_CA_FILE)
-        except (OSError, ssl.SSLError):
-            raise ssl.SSLCertVerificationError("The macOS root certificate bundle could not be loaded") from None
-    return context
-
 
 
 def certificate_diagnostics() -> str:
@@ -649,7 +724,7 @@ def certificate_diagnostics() -> str:
     try:
         if context is None:
             raise RuntimeError("default context unavailable")
-        facts["tool_ca_count"] = count(_load_macos_roots(context))
+        facts["tool_ca_count"] = count(gh_client.load_macos_roots(context))
         facts["tool_ca_load"] = "ok"
     except Exception:
         facts["tool_ca_load"] = "failed"
@@ -671,7 +746,7 @@ def request(url: str, *, method: str = "GET", headers=None, body=None,
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=https_context()) as r:
+        with urllib.request.urlopen(req, timeout=timeout, context=gh_client.https_context()) as r:
             return r.status, r.read(), r.headers.get_content_type()
     except urllib.error.HTTPError as e:
         return e.code, e.read() or b"", e.headers.get_content_type() if e.headers else ""
@@ -728,7 +803,7 @@ def github_user_status(token: str) -> "tuple[int, dict | None]":
 
 def download(url: str, dest, timeout: int = 60) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout, context=https_context()) as r, open(dest, "wb") as fh:
+    with urllib.request.urlopen(req, timeout=timeout, context=gh_client.https_context()) as r, open(dest, "wb") as fh:
         shutil.copyfileobj(r, fh)
 
 
@@ -876,6 +951,9 @@ def api_error(code: int, data) -> str:
     return str((data.get("message") if isinstance(data, dict) else "") or f"HTTP {code}")
 
 
+FOREIGN_REQUEST = ("common.err_foreign_request", "This request did not come from this tool's own page, so it was refused.")
+
+
 class LocalHandler(BaseHTTPRequestHandler):
     """What the hub's and the editors' request handlers share: JSON and file answers, the
     clone's logo, no access log (a token must never reach a log stream). Subclasses set
@@ -886,6 +964,37 @@ class LocalHandler(BaseHTTPRequestHandler):
     @property
     def root(self) -> "Path | None":
         return None
+
+    def parse_request(self) -> bool:
+        """The one place a request is let in: only this server's own pages ask it anything (see `_foreign`)."""
+        if not super().parse_request():
+            return False
+        if self._foreign():
+            self.close_connection = True
+            self._error(tr(self.APP_ID, *FOREIGN_REQUEST), 403)
+            return False
+        return True
+
+    def _foreign(self) -> bool:
+        """Whether the request did not come from a page of this very server. `Host` is this server's own address (a page of
+        another site that points its name at this computer is refused: DNS rebinding); a request with an `Origin` has this server's
+        own; anything but GET and HEAD has an `Origin`, or else a `Referer`, of this server, and a JSON body. No other tool's port
+        is let in: no page of one tool asks another tool's server. No CORS header is ever sent, so no other site reads an answer."""
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if (self.headers.get("Host") or "").strip().lower() not in hosts:
+            return True
+        own = {f"http://{host}" for host in hosts}
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip().lower() not in own:
+            return True
+        if self.command in ("GET", "HEAD"):
+            return False
+        if origin is None:
+            referer = urllib.parse.urlsplit(self.headers.get("Referer") or "")
+            if f"{referer.scheme}://{referer.netloc}".lower() not in own:
+                return True
+        return self.headers.get_content_type() != "application/json"
 
     def page_transform(self, data: bytes) -> bytes:
         """A hook for an app-specific rewrite of a page before theme, values and language."""

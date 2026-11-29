@@ -227,13 +227,15 @@ def run_lint(
 
 def collect_ci_files(
     repo: Path, base_sha: str, head_sha: str, gml_files: list, check_fn: CheckFn,
-    check_fn_for: Optional[Callable] = None,
+    check_fn_for: Optional[Callable] = None, tree=None,
 ) -> list:
     """CI: for each changed .gml, check only the changed buildings in head (the geometry index is built over all of head).
 
     When check_fn_for(path, base_bytes) is given, use the check function it returns per file
     (for checks that depend on the file's location, such as codelist consistency, or on what the
-    PR changed: base_bytes is the file at base, b"" when the PR adds the file).
+    PR changed: base_bytes is the file at base, b"" when the PR adds the file). `tree`: the folder that holds the commit's files
+    (their place for such checks, the code lists next to a file); the repository when the repository has them, which the
+    intake's bare clone has not.
     """
     from scripts.repo_git import blob
 
@@ -246,7 +248,7 @@ def collect_ci_files(
         changed = changed_ids(buildings_at(repo, base_sha, rel), new_map)
         if not changed:
             continue
-        fn = check_fn_for(Path(repo) / rel, blob(repo, base_sha, rel) or b"") if check_fn_for is not None else check_fn
+        fn = check_fn_for(Path(tree or repo) / rel, blob(repo, base_sha, rel) or b"") if check_fn_for is not None else check_fn
         results.append(
             run_lint(head_bytes, rel, fn, only_ids=changed,
                      geom_index=geom_index_from_map(new_map))
@@ -283,12 +285,12 @@ def render_markdown(files: list, marker: str, title: str, label: dict = None) ->
     for f in files:
         if not f["buildings"]:
             continue
-        lines.append(f"### `{f['file']}`")
+        lines.append(f"### {md_report.code(f['file'])}")
         for b in f["buildings"]:
             for e in b["errors"]:
-                lines.append(f"- ❌ **{label.get(e['code'], e['code'])}** (`{b['id']}`): {e['detail']}")
+                lines.append(f"- ❌ **{label.get(e['code'], e['code'])}** ({md_report.code(b['id'])}): {md_report.inert(e['detail'])}")
             for w in b["warnings"]:
-                lines.append(f"- ⚠️ {label.get(w['code'], w['code'])} (`{b['id']}`): {w['detail']}")
+                lines.append(f"- ⚠️ {label.get(w['code'], w['code'])} ({md_report.code(b['id'])}): {md_report.inert(w['detail'])}")
         lines.append("")
     return md_report.report(marker, title, lines)
 
@@ -299,6 +301,7 @@ def build_cli(description: str):
     p.add_argument("files", nargs="*", type=Path, help=".gml files to check (all buildings)")
     p.add_argument("--json", action="store_true", help="output as JSON (default: Markdown)")
     p.add_argument("--repo", type=Path, default=None)
+    p.add_argument("--tree", type=Path, default=None, help="the folder with the commit's files when --repo has none (a bare repository)")
     p.add_argument("--base-sha", default=None)
     p.add_argument("--head-sha", default=None)
     p.add_argument("--file-list", type=Path, default=None, help="[CI] list of changed .gml files")
@@ -321,7 +324,7 @@ def run_main(argv, check_fn: CheckFn, marker: str, title: str, label: dict = Non
             p.error("--base-sha and --head-sha are required when using --file-list.")
         gml_files = changed_list(args.file_list)
         files = collect_ci_files(args.repo or REPO_ROOT, args.base_sha, args.head_sha, gml_files,
-                                 check_fn, check_fn_for)
+                                 check_fn, check_fn_for, args.tree)
     elif args.files:
         files = [lint_file(f, check_fn_for(f) if check_fn_for is not None else check_fn)
                  for f in args.files]

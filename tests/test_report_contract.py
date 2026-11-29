@@ -98,6 +98,47 @@ class TestMachineForm(unittest.TestCase):
                          ("unavailable", "failure", None))
         self.assertLessEqual(len(contract.check_result("current", report())["text"]), contract.TEXT_LIMIT)
 
+    def test_the_per_check_texts_travel_in_the_summary_and_come_back(self):
+        # the report is the check's output alone (no comment): the run's per-check texts follow the report in
+        # the summary, and the trusted job that judges the check again carries them over
+        rep, details = report(), "## Lint\n- a row\n\n## Scope\n- another"
+        result = contract.check_result("current", rep, details)
+        self.assertEqual(result["summary"].split("\n\n", 1)[0], contract.report_summary(rep).split("\n\n", 1)[0])
+        self.assertIn(details, result["summary"])
+        self.assertTrue(result["summary"].endswith("Result: `current`"))
+        self.assertEqual(json.loads(result["text"])["report"], rep)                    # the machine form is unchanged
+        check = {"output": {"summary": result["summary"], "text": result["text"]}}
+        self.assertEqual(contract.details_of(check, rep), details)
+        again = contract.check_result("report-stale", rep, contract.details_of(check, rep))
+        self.assertIn(details, again["summary"])
+        self.assertEqual(contract.details_of({"output": {"summary": again["summary"]}}, rep), details)
+        for none in (contract.check_result("current", rep), contract.check_result("report-pending", None, details)):
+            self.assertEqual(contract.details_of({"output": {"summary": none["summary"]}}, rep), "")
+        self.assertNotIn(details, contract.check_result("report-pending", None, details)["summary"])
+
+    def test_each_per_check_text_is_cut_to_its_share_and_says_so(self):
+        cut = "\n(shortened)"
+        short, long_a, long_b = "## Short\nok", "## A\n" + "line\n" * 4000, "## B\n```\n" + "code\n" * 4000
+        room = 6000
+        joined = contract.join_details([short, long_a, "", long_b], room, cut)
+        self.assertLessEqual(len(joined), room)
+        self.assertIn(short, joined)                                                    # a short text keeps all of it
+        self.assertEqual(joined.count(cut), 2)                                          # each cut one says so
+        self.assertEqual(joined.count("```") % 2, 0)                                    # a dangling fence is closed
+        self.assertEqual(contract.join_details([short], room, cut), short)
+        self.assertEqual(contract.join_details(["", "\n"], room, cut), "")
+        self.assertTrue(all(len(part) <= room for part in contract.join_details([long_a], room, cut).split("\n\n")))
+
+    def test_details_that_cannot_fit_are_left_out_not_the_report(self):
+        rep = report()
+        room = contract.details_room(rep)
+        fits = contract.join_details(["x\n" * 100000], room, "\n(shortened)")
+        self.assertLessEqual(len(contract.check_result("current", rep, fits)["summary"]), contract.TEXT_LIMIT)
+        self.assertIn("(shortened)", contract.check_result("current", rep, fits)["summary"])
+        over = contract.check_result("current", rep, "y" * contract.TEXT_LIMIT)
+        self.assertNotIn("yyy", over["summary"])
+        self.assertEqual(json.loads(over["text"])["report"], rep)
+
     def test_the_summary_is_for_people_and_carries_no_payload(self):
         summary = contract.report_summary(report())
         self.assertIn("## CI report", summary)

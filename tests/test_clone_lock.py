@@ -71,8 +71,8 @@ class TestCloneLock(unittest.TestCase):
         sync = (REPO_ROOT / "tools/git_sync.py").read_text(encoding="utf-8")
         body = sync[sync.index("def sync_main("):]
         self.assertIn("with clone_lock(root):", body[:body.index('run("merge", "--ff-only"')])
-        self.assertIn("with git_sync.clone_lock(self.root):",
-                      (REPO_ROOT / "tools/hub/app.py").read_text(encoding="utf-8"))
+        body = sync[sync.index("def origin_to_city("):]                     # the hub's one write (v2 clones)
+        self.assertIn("with clone_lock(root):", body[:body.index('"set-url"')])
 
 
 if __name__ == "__main__":

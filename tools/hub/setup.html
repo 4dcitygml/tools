@@ -68,7 +68,6 @@
 // "account" (the clone exists, only the account is missing).
 const { UPSTREAM, DEFAULT_DEST, MODE, START } = window.CITYGML;
 const STEPS = [t('hub.setup_step_connect', 'Connect'),
-  t('hub.setup_step_fork', 'Create a copy'),
   t('hub.setup_step_clone', 'Import')];
 
 let st = null;        // state coming from the server
@@ -78,18 +77,15 @@ let returnTabTitle = false; // do not change the return-tab title even while the
 
 
 
-// Which screen we are on (0=connect / 1=copy / 2=import / 3=done)
+// Which screen we are on (0=connect / 1=import / 2=done); in account mode the dashboard follows the account
 function stepOf(s) {
-  if (!s) return 0;
-  if (MODE === 'account') return (s.login && !s.fork && s.forkChecked !== false) ? 1 : 0;   // account, then the copy if missing; the dashboard follows
-  if (s.active || (s.clone && s.clone.done)) return 3;
-  if (!s.login) return 0;
-  if (!s.fork) return 1;
-  return 2;
+  if (!s || MODE === 'account') return 0;
+  if (s.active || (s.clone && s.clone.done)) return 2;
+  return s.login ? 1 : 0;
 }
 
 function progress(i) {
-  return (i >= 3 || MODE === 'account') ? '' :
+  return (i >= 2 || MODE === 'account') ? '' :
     STEPS.map((_, k) => `<i class="${k <= i ? 'on' : ''}"></i>`).join('') +
     `<span>${i + 1} / ${STEPS.length}</span>`;
 }
@@ -112,10 +108,10 @@ function screenConnect(s) {
     return {
       html: `<h1>${t('hub.setup_device_title', 'Connect to GitHub in another tab')}</h1>
         <p class="lead">${t('hub.setup_device_lead',
-          'First check the number below. Pressing the next button opens <b>a new GitHub tab</b>.')}</p>
+          'First check the code below. Pressing the next button opens <b>a new GitHub tab</b>.')}</p>
         <div class="code" id="uc">${esc(s.userCode)}</div>
         <ol class="steps">
-          <li>${t('hub.setup_device_step1', 'Enter the number on GitHub and press <b>Continue</b>.')}</li>
+          <li>${t('hub.setup_device_step1', 'Enter the code on GitHub and press <b>Continue</b>.')}</li>
           <li>${t('hub.setup_device_step2', 'On the next screen, press <b>Authorize</b>.')}</li>
           <li>${t('hub.setup_device_step3',
             'When finished, <b>close the GitHub tab</b>. Return to the "← Return here" tab on the left.')}</li>
@@ -125,15 +121,15 @@ function screenConnect(s) {
         <div class="safe"><span class="spin"></span>${t('hub.setup_device_return',
           '<b>This screen is where you return.</b> When you finish on GitHub, it advances automatically.')}</div>
         ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
-      nav: `<button onclick="openVerification()">${t('hub.setup_btn_open_github', 'Copy the number and open GitHub')}</button>
-        <button class="ghost" onclick="copyCode()">${t('hub.setup_btn_copy_code', 'Copy the number only')}</button>`,
+      nav: `<button onclick="openVerification()">${t('hub.setup_btn_open_github', 'Copy the code and open GitHub')}</button>
+        <button class="ghost" onclick="copyCode()">${t('hub.setup_btn_copy_code', 'Copy the code only')}</button>`,
     };
   }
   // The account screen (hub-v1.2.1): every way in is one explicit click. Nothing is
   // used silently — not a connection saved earlier, not the GitHub CLI of this computer.
   // The scope of what will be authorized is stated on this screen, before any choice.
   const scope = t('hub.setup_connect_scope',
-    '<b>What you will authorize:</b> this tool asks GitHub for the <b>public_repo</b> permission — read and write access to the <b>public</b> repositories of your account. It is used only to create your own copy of the city data, upload your edits, and open change proposals (pull requests); private repositories are not covered. The connection key is stored only on this computer (in a file readable by your account alone) and you can revoke it anytime under GitHub → Settings → Applications.');
+    '<b>What you will authorize:</b> this tool asks GitHub for the <b>public_repo</b> permission — read and write access to the <b>public</b> repositories of your account. It is used only to send your proposals to the city and to follow them; private repositories are not covered. The connection key is stored only on this computer (in a file readable by your account alone) and you can revoke it anytime under GitHub → Settings → Applications.');
   const choices = [];
   const saved = new Set((s.accounts || []).map(a => a.toLowerCase()));
   // The computer's CLI sign-in is offered only when that account is not already saved
@@ -156,7 +152,7 @@ function screenConnect(s) {
     html: `<h1>${t('hub.account_title', 'Which GitHub account should this city use?')}</h1>
       ${unreachable}
       <p class="lead">${t('hub.account_lead',
-        'Each city uses one GitHub account: your own copy of the data, your uploads and your change proposals are made with it. The choice is remembered for this city on this computer; you can change it later under Settings.')}</p>
+        'Each city uses one GitHub account: your proposals are sent with it. The choice is remembered for this city on this computer; you can change it later under Settings.')}</p>
       <div class="choices">${choices.join('')}</div>
       <div class="safe">${scope}</div>
       <div class="safe">${t('hub.setup_connect_note',
@@ -201,45 +197,23 @@ function screenNoCity() {
   };
 }
 
-// ---- Screen 2: create your own copy ----
-function screenFork(s) {
-  const reusedNotice = '';   // hub-v1.2.1: the account is always an explicit choice (no silent reuse)
+// ---- Screen 2: import the data (straight from the city's repository) ----
+function screenClone(s) {
+  const c = s.clone || {};
   const authNotice = `<div class="safe">${t('hub.setup_auth_notice',
     '<b>The GitHub connection is complete.</b><br> An email with the subject "[GitHub] A third-party OAuth application has been added to your account" is a normal notification of this connection. It is unrelated to any Mac prompt; no reply or action inside the email is needed.')}</div>`;
-  // Guided support when invite-only and the source data is not reachable yet (#96).
-  // The server auto-accepts pending invitations, so the only thing the user does is "tell the administrator their username".
+  // The city's repository cannot be reached with this account (#96: invite-only, not published yet, offline)
   if (s.access === false) {
     return {
       html: `<h1>${t('hub.setup_noaccess_title', 'The source data cannot be reached')}</h1>
         <p class="lead">${t('hub.setup_noaccess_lead',
-          'The GitHub connection is done, but the data repository <b>{url}</b> could not be reached. It may not be published yet, or the network may be down. Contact the data maintainer, or try again later.',
+          'The GitHub connection is done, but the data repository <b>{url}</b> could not be reached. It may not be published yet, or the network may be down. Contact the city\'s people, or try again later.',
           {url: esc(UPSTREAM)})}</p>
-        ${reusedNotice}
         ${authNotice}
         ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
       nav: `<button onclick="poll()">${t('hub.setup_btn_recheck', 'Check again')}</button>`,
     };
   }
-  return {
-    html: `<h1>${t('hub.setup_fork_title', 'Create your own copy')}</h1>
-      <p class="lead">${t('hub.setup_fork_lead',
-        'The source data stays as is; <b>your own working copy</b> is created on GitHub. You will use it later when proposing "I fixed this".<br> Just press the button (usually a few seconds, up to about a minute).')}</p>
-      ${reusedNotice}
-      ${authNotice}
-      <div class="safe">${t('hub.setup_fork_connected', 'Connected to GitHub as <b>{login}</b>.', {login: esc(s.login)})}</div>
-      ${s.forkError ? `<div class="err">${t('hub.setup_fork_error',
-        '<b>Could not create the copy.</b><br>{error}<br> Check your internet connection and try again with the button below.',
-        {error: esc(s.forkError)})}</div>` : ''}
-      `,
-    nav: busy
-      ? `<button disabled><span class="spin"></span>${t('hub.setup_btn_forking', 'Creating (up to 1 minute)…')}</button>`
-      : `<button onclick="doFork()">${s.forkError ? t('hub.setup_btn_fork_retry', 'Create the copy again') : t('hub.setup_step_fork', 'Create a copy')}</button>`,
-  };
-}
-
-// ---- Screen 3: import the data ----
-function screenClone(s) {
-  const c = s.clone || {};
   if (c.gitAvailable === false) {
     return {
       html: `<h1>${t('hub.setup_git_missing_title', 'A component needed for the import was not found')}</h1>
@@ -269,12 +243,12 @@ function screenClone(s) {
   return {
     html: `<h1>${retry ? t('hub.setup_clone_retry_title', 'Try importing the data again')
         : t('hub.setup_clone_title', 'Import the data to this computer')}</h1>
-      <p class="lead">${t('hub.setup_clone_lead_head',
-        'Your working copy on GitHub was confirmed (<b>{fork}</b>).', {fork: esc(s.fork)})}<br>
+      <p class="lead">${t('hub.setup_connected', 'Connected to GitHub as <b>{login}</b>.', {login: esc(s.login)})}<br>
         ${retry
           ? t('hub.setup_clone_lead_retry', 'The previous attempt stopped partway. Next time, the tool automatically uses an empty save location.')
           : t('hub.setup_clone_lead_first', 'Finally, the data is imported to this computer. The save location is decided automatically, so there is no need to change it.')}<br>
         ${t('hub.setup_clone_takes', 'It takes <b>minutes to tens of minutes</b>.')}</p>
+      ${retry ? '' : authNotice}
       ${retry ? `<div class="err">${t('hub.setup_clone_error',
         '<b>The previous import could not be completed.</b><br>{error}<br> The partial data is kept, not deleted, and the import safely restarts in an empty location.',
         {error: esc(c.error)})}</div>` : ''}
@@ -287,11 +261,11 @@ function screenClone(s) {
   };
 }
 
-// ---- Screen 4: done ----
+// ---- Screen 3: done ----
 function screenDone() {
   return {
     html: `<h1>${t('hub.setup_done_title', 'Ready to go')}</h1>
-      <p class="lead">${t('hub.setup_done_lead', 'Well done. Your working copy and the building data import are complete.')}</p>
+      <p class="lead">${t('hub.setup_done_lead', 'Well done. The building data import is complete.')}</p>
       <div class="safe">${t('hub.setup_done_next',
         '<b>On the next screen, first press "Launch" on the Attribute Editor.</b><br> The editing screen opens in a new tab. The Texture Editor is for fixing facade photos of buildings.')}</div>
       <div class="safe" id="shortcutBox">${t('hub.setup_done_reuse',
@@ -306,17 +280,16 @@ function screenDone() {
 function render() {
   const i = stepOf(st);
   const c = (st && st.clone) || {};
-  if (i === 2 && c.error && st.dest && st.dest !== c.dest) dest = st.dest;
+  if (i === 1 && c.error && st.dest && st.dest !== c.dest) dest = st.dest;
   document.title = (i === 0 && st && st.waiting) ||
       (returnTabTitle && document.visibilityState === 'hidden')
     ? t('hub.setup_return_tab_title', '← Return here — Building Data Editing Tools')
     : t('hub.setup_doc_title', 'Initial setup — Building Data Editing Tools');
-  // Account mode: to the dashboard once the account has its copy — or when GitHub could not
-  // be asked (offline): the dashboard works offline, the copy is checked again at send time.
-  if (MODE === 'account' && st && st.login && (st.fork || st.forkChecked === false)) { location.replace('/'); return; }
+  // Account mode: to the dashboard once the account is chosen
+  if (MODE === 'account' && st && st.login) { location.replace('/'); return; }
   const legacyPending = st && st.legacy && !st.legacyReviewed && !st.login && !st.waiting;
   const v = (MODE === 'setup' && !UPSTREAM) ? screenNoCity()
-    : (legacyPending ? screenLegacy : [screenConnect, screenFork, screenClone, screenDone][i])(st || {});
+    : (legacyPending ? screenLegacy : [screenConnect, screenClone, screenDone][i])(st || {});
   show({html: v.html + certificateReportPanel(st), nav: v.nav}, progress(i));
 }
 
@@ -389,8 +362,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') returnTabTitle = false;
   render();
 });
-async function doFork() { await act('/api/setup/fork', {}, 'forkError'); }
-
 async function doClone() {
   const el = $('dest'); if (el && el.value.trim()) dest = el.value.trim();
   try {
@@ -408,7 +379,7 @@ async function poll() {
   try {
     const s = await api('/api/setup/status');
     const before = stepOf(st);
-    st = {...s, forkError: st && st.forkError};
+    st = s;
     if (stepOf(st) !== before) busy = false;
     render();
     if (st.active && MODE !== 'account') { clearTimeout(timer); timer = null; return; }

@@ -62,15 +62,15 @@ def _changed_total(files: list[dict]) -> int:
 
 _WARNING_RENDER = {
     "id_change": lambda w: (
-        f"🆔 **Suspected unnecessary ID change** (`{w['file']}`): `{w['old_id']}` → `{w['new_id']}` "
+        f"🆔 **Suspected unnecessary ID change** ({md_report.code(w['file'])}): {md_report.code(w['old_id'])} → {md_report.code(w['new_id'])} "
         f"— attributes and geometry are identical. Please confirm the ID change is needed."
     ),
     "lifecycle_added": lambda w: (
-        f"♻️ **Reason required for added building** (`{w['file']}`): `{w['id']}` "
+        f"♻️ **Reason required for added building** ({md_report.code(w['file'])}): {md_report.code(w['id'])} "
         f"— please state the reason for the addition in the PR body."
     ),
     "lifecycle_deleted": lambda w: (
-        f"♻️ **Reason required for deleted building** (`{w['file']}`): `{w['id']}` "
+        f"♻️ **Reason required for deleted building** ({md_report.code(w['file'])}): {md_report.code(w['id'])} "
         f"— please state the reason for the deletion in the PR body."
     ),
 }
@@ -120,7 +120,7 @@ def render_markdown(files: list[dict], threshold: int = LARGE_CHANGE_THRESHOLD) 
         lines.append("|---|---|---|---|")
         for f in files:
             c = f["counts"]
-            lines.append(f"| `{f['file']}` | {c['added']} | {c['deleted']} | {c['modified']} |")
+            lines.append(f"| {md_report.code(f['file'])} | {c['added']} | {c['deleted']} | {c['modified']} |")
         lines.append("")
 
     return md_report.fit("\n".join(lines).rstrip() + "\n")

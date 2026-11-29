@@ -27,13 +27,20 @@ _tool_roots = (HERE / "runtime", HERE.parents[1])
 TOOLS_ROOT = next((path for path in _tool_roots if (path / "scripts").is_dir()), _tool_roots[-1])
 import sys
 
-for _import_root in (HERE, TOOLS_ROOT):
+# the kit's packages (interfaces/, proposer/, shared/) are top-level names, read from kit/
+for _import_root in (HERE, TOOLS_ROOT, TOOLS_ROOT / "kit"):
     if str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
 
+from scripts import building_identity, city_declaration  # noqa: E402
+from scripts import judge_change  # noqa: E402  (how the city's checks judge a change, #106)
 from scripts.diff_citygml import diff_sources  # noqa: E402
 from scripts.reconstruct_minimal import Result, building_spans, reconstruct  # noqa: E402
 from dialects.plateau.generic_to_uro import detect_uro_namespace, restore_generic_uro  # noqa: E402  (the i-UR restore is the pack's)
+from interfaces import handover_app, handover_issue  # noqa: E402  (the kit: interface A)
+from issue_stage.issue_publishable import noreply  # noqa: E402  (the kit: the address the intake asks of a sender)
+from proposer import propose  # noqa: E402
+from shared.gh_client import GitHub  # noqa: E402
 
 CORE_NS = b"http://www.opengis.net/citygml/2.0"
 SAFE_SCHEMA = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -432,9 +439,6 @@ def render_pr_body(plan: SyncPlan, proposal: ProposalInput) -> str:
         "## Target buildings / scope",
         f"- `{proposal.building_id}`",
         "",
-        "## Summary of changes <!--sec:reason-->",
-        proposal.reason.strip(),
-        "",
         "## 3DCityDB versioning",
         f"- Operation: `{change.get('status', 'modified')}`",
         f"- Updated at: {modified_at or 'not recorded'}",
@@ -471,7 +475,7 @@ def render_pr_body(plan: SyncPlan, proposal: ProposalInput) -> str:
 def check_pr_readiness(
     config: SyncConfig, plan: SyncPlan, building_id: str
 ) -> PRReadiness:
-    """Fetch the official branch and detect building-level conflicts before PR work."""
+    """Fetch the official branch and detect building-level conflicts before a proposal is sent."""
     if building_id not in plan.modified:
         raise SyncError("Select one modified existing building from the sync results.")
     status = inspect_environment(config)
@@ -545,7 +549,7 @@ def check_pr_readiness(
     if conflict:
         message = (
             f"Conflict detected: {building_id} also changed in the official repository. "
-            "Update the database and review the combined change before preparing a PR."
+            "Update the database and review the combined change before preparing a proposal."
         )
     elif requires_update:
         message = (
@@ -569,21 +573,81 @@ def check_pr_readiness(
     )
 
 
-def create_proposal(config: SyncConfig, plan: SyncPlan, proposal: ProposalInput) -> str:
-    """Create and publish a one-building PR from an isolated temporary worktree."""
+def gh_token(config: SyncConfig) -> str:
+    """The token of the GitHub CLI login the connector requires, read when a proposal is sent;
+    it is handed to the kit and never stored or shown."""
+    done = run(["gh", "auth", "token"], cwd=config.repository, check=False, timeout=15)
+    token = done.stdout.strip() if done.returncode == 0 else ""
+    if not token:
+        raise SyncError("GitHub CLI is not authenticated. Run gh auth login and try again.")
+    return token
+
+
+def gh_account(config: SyncConfig) -> tuple[str, Any]:
+    """Login and id of the GitHub CLI account that sends (`gh api user`, the login whose token
+    gh_token reads)."""
+    done = run(["gh", "api", "user"], cwd=config.repository, check=False, timeout=15)
+    try:
+        user = json.loads(done.stdout) if done.returncode == 0 else {}
+    except ValueError:
+        user = {}
+    if not isinstance(user, dict) or not user.get("login") or type(user.get("id")) is not int:
+        raise SyncError("Cannot read the GitHub CLI account. Run gh auth login and try again.")
+    return str(user["login"]), user["id"]
+
+
+def check_author(config: SyncConfig) -> None:
+    """Stop before anything is written when the identity git will give the proposal in this
+    repository (author and committer, read with `git var`, never written) is not the noreply
+    address of the account that sends: the city's intake turns such a proposal away (the kit's
+    sender rule, whose `noreply` forms the address)."""
+    login, user_id = gh_account(config)
+    expected = noreply(login, user_id)
+    found = set()
+    for ident in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        done = run(["git", "var", ident], cwd=config.repository, check=False, timeout=15)
+        address = re.search(r"<([^<>]*)>", done.stdout) if done.returncode == 0 else None
+        found.add(address.group(1) if address and address.group(1) else "")
+    if found == {expected}:
+        return
+    has = " and ".join(sorted(a for a in found if a))
+    fix = f"set this repository's git address to {expected} (git config user.email {expected})"
+    if has:
+        raise SyncError(f"This repository's git address is {has}, but GitHub CLI is signed in as {login}, "
+                        f"whose proposals must carry {expected}. Nothing was sent. To put it right, {fix}, "
+                        f"or sign in to GitHub CLI as the account of {has}; then try again.")
+    raise SyncError(f"This repository has no git address, and GitHub CLI is signed in as {login}, whose "
+                    f"proposals must carry {expected}. Nothing was sent. To put it right, {fix}; then try again.")
+
+
+def kit_send(request: dict[str, Any], token: str, say) -> None:
+    """The kit's send (interface A), the one place the connector reaches GitHub: tests hand in
+    the kit's in-memory GitHub and a wait that does not sleep."""
+    propose.run(request, GitHub(token), say)
+
+
+def create_proposal(config: SyncConfig, plan: SyncPlan, proposal: ProposalInput) -> dict[str, Any]:
+    """Commit one building's change on a branch cut from the Sync base, in an isolated temporary
+    worktree, and hand the commit to the kit, which sends it to the city (the declaration's
+    `repo`) as an issue that carries it as a git bundle, once the city's checks have judged it (a
+    failing row stops the send; a row's note comes with the reply). The worktree goes in any case; a
+    proposal received, or one that may have arrived (`unknown`), keeps its branch; when nothing
+    was sent, the branch goes too. The reply holds the receipt and the issue's address."""
     if proposal.building_id not in plan.modified:
         raise SyncError("Select one modified existing building from the sync results.")
     change = next((item for item in plan.changes if item["id"] == proposal.building_id), {})
     if change.get("geometry_changed"):
         raise SyncError("Geometry changes require manual review and cannot be published by this version.")
+    declaration = city_declaration.read(config.repository)
+    city = declaration.repo
+    if not handover_app.REPOSITORY.fullmatch(city):
+        raise SyncError("This repository does not name its city (4dcitygml.json, repo), so a proposal cannot be sent.")
+    if not declaration.takes_issues:   # B1: before anything is fetched or written
+        raise SyncError("This city does not take proposals from this version of the tool yet. You can view "
+                        "and edit; sending will work once the city has moved to version 3.")
     readiness = check_pr_readiness(config, plan, proposal.building_id)
     if not readiness.ready:
         raise SyncError(readiness.message)
-    status = inspect_environment(config)
-    if not status.remote:
-        raise SyncError("The official repository is not configured as the origin remote.")
-    if not status.github_authenticated:
-        raise SyncError("GitHub CLI is not authenticated. Run gh auth login and try again.")
     if not proposal.reason.strip() or not proposal.source.strip() or not proposal.public_author.strip():
         raise SyncError("Public author, reason for update, and source are required.")
     current_sha = run(["git", "rev-parse", "HEAD"], cwd=config.repository).stdout.strip()
@@ -591,6 +655,8 @@ def create_proposal(config: SyncConfig, plan: SyncPlan, proposal: ProposalInput)
         raise SyncError("HEAD changed after Sync. Run Sync again.")
     if run(["git", "status", "--porcelain"], cwd=config.repository).stdout.strip():
         raise SyncError("The working tree changed after Sync. Run Sync again.")
+    token = gh_token(config)
+    check_author(config)
 
     proposal_output = output_for_building(plan, proposal.building_id)
 
@@ -598,48 +664,61 @@ def create_proposal(config: SyncConfig, plan: SyncPlan, proposal: ProposalInput)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     branch = f"citydb/{short_id}-{stamp}"
     relative_citygml = config.citygml.relative_to(config.repository)
-    title = f"3DCityDB: update {proposal.building_id}"
+    # the title is wording: the kind of change is read from the change, not from a title
+    title = f"Update attributes from 3DCityDB: {proposal.building_id}"
     body = render_pr_body(plan, proposal)
 
     with tempfile.TemporaryDirectory(prefix="4dcitygml-pr-") as tmp:
         worktree = Path(tmp) / "worktree"
-        worktree_added = False
+        run(["git", "worktree", "add", "-b", branch, str(worktree), plan.base_sha], cwd=config.repository)
+        rows, judged = [], False
         try:
-            run(
-                ["git", "worktree", "add", "-b", branch, str(worktree), plan.base_sha],
-                cwd=config.repository,
-            )
-            worktree_added = True
-            target = worktree / relative_citygml
-            target.write_bytes(proposal_output)
+            (worktree / relative_citygml).write_bytes(proposal_output)
             run(["git", "add", "--", str(relative_citygml)], cwd=worktree)
-            message = f"3DCityDB: update {proposal.building_id}\n\nBuilding: {proposal.building_id}"
+            policy = worktree / building_identity.POLICY_PATH   # the city's text names the version of the agreement (its one owner)
+            rights = building_identity.policy_version(policy.read_text(encoding="utf-8") if policy.is_file() else "")
+            if not rights:
+                raise SyncError(f"The city's data contribution policy ({building_identity.POLICY_PATH}) has no line \"version: <date>\": nothing was sent.")
+            message = f"{title}\n\nBuilding: {proposal.building_id}\n{building_identity.rights_text_trailer(rights)}"
             run(["git", "commit", "-m", message], cwd=worktree)
-            run(["git", "push", "-u", "origin", branch], cwd=worktree)
-            created = run(
-                [
-                    "gh",
-                    "pr",
-                    "create",
-                    "--base",
-                    config.base_branch,
-                    "--head",
-                    branch,
-                    "--title",
-                    title,
-                    "--body",
-                    body,
-                ],
-                cwd=worktree,
-            )
-            return created.stdout.strip()
+            # the city's checks judge the commit before anything is sent, as they will on the pull
+            # request (#106): a row that would fail there stops the send
+            try:
+                rows = judge_change.judge(worktree, plan.base_sha, "HEAD", title,
+                                          handover_issue.laid_out(handover_issue.words(title, body, proposal.reason)))
+            except Exception as exc:  # noqa: BLE001 - not judged, not sent
+                raise SyncError(judge_change.NOT_RUN.format(error=f"{type(exc).__name__}: {exc}")) from exc
+            judged = not judge_change.blocking(rows)
         finally:
-            if worktree_added:
-                run(
-                    ["git", "worktree", "remove", "--force", str(worktree)],
-                    cwd=config.repository,
-                    check=False,
-                )
+            run(["git", "worktree", "remove", "--force", str(worktree)], cwd=config.repository, check=False)
+            if not judged:   # nothing is sent: the branch goes
+                run(["git", "branch", "-D", branch], cwd=config.repository, check=False)
+    if judge_change.blocking(rows):
+        raise SyncError(judge_change.explain(judge_change.NOT_SENT, judge_change.blocking(rows)))
+
+    # the bundle starts after the Sync base the branch was cut from, so it holds this one commit
+    replies: list[dict[str, Any]] = []
+    kit_send({"op": "send", "id": branch, "repository": city, "proposal": {
+        "clone": str(config.repository), "branch": branch, "base": plan.base_sha,
+        "tile": relative_citygml.as_posix(), "building": proposal.building_id,
+        "title": title, "text": body, "reason": proposal.reason.strip()}}, token, replies.append)
+    last = replies[-1]
+    receipt = last.get("receipt")
+    result: dict[str, Any] = {"receipt": receipt, "url": f"https://github.com/{city}/issues/{receipt}"} if receipt else {}
+    if judge_change.noted(rows):
+        result["checks"] = judge_change.explain(judge_change.NOTES, judge_change.noted(rows))
+    if last["kind"] == "sent":
+        return result
+    if last["code"] == handover_app.UNKNOWN:   # it may have arrived: the page offers no second send
+        return {**result, "unknown": True}
+    run(["git", "branch", "-D", branch], cwd=config.repository, check=False)   # nothing was sent
+    if "size" in last:
+        raise SyncError(f"This proposal is too large to send ({-(-last['size'] // 1000)} KB; "
+                        f"at most {last['limit'] // 1000} KB can be sent).")
+    if last["code"] == handover_app.GITHUB:
+        raise SyncError("The proposal could not be sent to GitHub. Nothing was sent. "
+                        f"Check your internet connection and try again.\n{last['message']}")
+    raise SyncError(last["message"])
 
 
 def plan_to_json(plan: SyncPlan) -> str:
@@ -651,7 +730,7 @@ def output_for_building(plan: SyncPlan, building_id: str) -> bytes:
     base_spans = building_spans(plan.base)
     output_spans = building_spans(plan.output)
     if building_id not in base_spans or building_id not in output_spans:
-        raise SyncError("The selected building cannot be isolated as a one-building pull request.")
+        raise SyncError("The selected building cannot be isolated as a one-building proposal.")
     base_start, base_end = base_spans[building_id]
     output_start, output_end = output_spans[building_id]
     return plan.base[:base_start] + plan.output[output_start:output_end] + plan.base[base_end:]

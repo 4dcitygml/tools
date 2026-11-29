@@ -7,6 +7,10 @@
                                      empty (a clean check posts nothing); never longer than COMMENT_LIMIT
     capped(items, cap)            -> (the first cap items, how many more)
     changed_list(path, suffix)    -> the paths of a changed-files list (one per line) with that suffix
+    code(text) / inert(text)      -> a stranger's text (a file name, an attribute value, a message) made harmless
+                                     in the Markdown of a comment: one line, at most LINE characters, in a code span
+                                     (`code`) or with every punctuation character backslash-escaped (`inert`: no
+                                     mention, reference, link, image, tag, heading or list can come of it)
 
 The driver renders a step's verdict and captured output (the last --tail bytes) as a report
 through the command line, the marker named as in scripts/pr_markers.py (U3: no marker literal and
@@ -17,14 +21,40 @@ no Markdown in the shell):
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
-# Bytes of a comment body: GitHub refuses one over 65,536 characters, and the city's poster cuts at
-# the same limit (its own post_comments.COMMENT_LIMIT, an intended duplicate: tests/test_city_workflows).
+# Characters of one report text: the ci-report check holds 65,535 for the report and every text of the run
+# (the city's poster shortens each to its share), so one text is kept well under that here.
 COMMENT_LIMIT = 60000
 CUT_NOTE = ("\n<sub>⚠️ Shortened to fit the GitHub comment size limit; the full report is in the "
             "analysis run's artifact.</sub>\n")
+
+
+LINE = 300   # characters of one stranger text in a report (the same number as kit/interfaces/handover_run.py)
+
+
+def one_line(text) -> str:
+    """text as one short line: control characters and every Unicode whitespace collapsed to one space, a
+    backtick replaced by an apostrophe, at most LINE characters. The same as kit/interfaces/handover_run.py
+    `_plain` (the kit is a unit of its own and is not imported here: tests/test_md_report.py holds the two equal)."""
+    line = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(text)).split()).replace("`", "'")
+    return line if len(line) <= LINE else line[:LINE - 3] + "..."
+
+
+def code(text) -> str:
+    """A stranger's text as a code span of a line or a table cell: nothing inside it is Markdown, HTML, a mention or a
+    reference, and nothing can close it (no backtick is left); a `|` is escaped for a table."""
+    return "`" + (one_line(text).replace("|", "\\|") or " ") + "`"
+
+
+def inert(text) -> str:
+    """A stranger's text as running text: one line, every ASCII punctuation character escaped with a backslash (which
+    Markdown allows for each of them), so it is shown as it is and makes no mention, `#n` reference, link, image,
+    tag, heading, list or table. This function is copied, not imported, by the city's poster
+    (city-template .github/scripts/publish_review_report.py): tests/test_operator_explanation.py holds them equal."""
+    return re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", one_line(text))
 
 
 def report(marker: str, title: str, body: "list[str]") -> str:
@@ -69,9 +99,10 @@ def main(argv: "list[str] | None" = None) -> int:
         import pr_markers
     text = args.log.read_text(encoding="utf-8", errors="replace") if args.log.is_file() else ""
     shown = text.encode("utf-8")[-args.tail:].decode("utf-8", errors="ignore") if args.tail else text
+    fence = "`" * max(3, max(map(len, re.findall(r"`+", shown)), default=0) + 1)   # a log line cannot close the block
     verdict = f"✅ {args.ok}" if args.rc == 0 else f"❌ {args.fail}"
     sys.stdout.write(report(getattr(pr_markers, args.marker), args.title,
-                            [verdict, "", "```text", shown.rstrip("\n"), "```"]))
+                            [verdict, "", f"{fence}text", shown.rstrip("\n"), fence]))
     return 0
 
 

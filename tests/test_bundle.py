@@ -18,6 +18,14 @@ from tests.support import REPO_ROOT
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-hub.yml"
 
 
+def unpacked(tmp) -> Path:
+    """What the manifest ships, laid out under tmp as the zip holds it; returns program/."""
+    for src, arc, _ in build_bundle.manifest(REPO_ROOT, "macos"):
+        Path(tmp, arc).parent.mkdir(parents=True, exist_ok=True)
+        Path(tmp, arc).write_bytes(src.read_bytes())
+    return Path(tmp, build_bundle.LIB)
+
+
 def load(name):
     spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
@@ -100,14 +108,16 @@ class TestManifest(unittest.TestCase):
         archive_names = {arc for _, arc, _ in build_bundle.manifest(REPO_ROOT, "macos")}
         for page in (REPO_ROOT / "tools" / "hub").glob("*.html"):
             self.assertIn(f"{build_bundle.LIB}/{page.name}", archive_names)
-        for rel in ("hub.py", "review.py", "session.py", "preset.json", "operator_explanation.py", "runtime.py", "common.js", "accounts.py",
-                    "git_sync.py", "shortcuts.py", "pr_classification.py", "pr_markers.py", "pr_reason.py",
-                    "building_identity.py", "citygml_dialect.py", "citygml_faces.py", "codelists.py", "safe_xml.py",
-                    "citygml_xml.py", "city_declaration.py",
-                    "dialects/__init__.py", "dialects/plateau/pack.py", "citygml.sh", "citygml.ps1",
+        for rel in ("hub.py", "city_screen.py", "session.py", "preset.json", "operator_explanation.py", "runtime.py", "common.js", "accounts.py",
+                    "git_sync.py", "shortcuts.py", "scripts/__init__.py", "scripts/pr_markers.py",
+                    "scripts/pr_reason.py", "scripts/building_identity.py", "scripts/citygml_dialect.py", "scripts/citygml_faces.py",
+                    "scripts/codelists.py", "scripts/safe_xml.py", "scripts/citygml_xml.py", "scripts/city_declaration.py",
+                    "scripts/judge_change.py", "dialects/__init__.py", "dialects/plateau/pack.py", "citygml.sh", "citygml.ps1",
                     "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "attr_editor/app.py", "attr_editor/index.html",
                     "attr_editor/viewer.html", "tex_editor/app.py", "tex_editor/index.html",
-                    "i18n/i18n_loader.py", "themes/theme_loader.py"):
+                    "i18n/i18n_loader.py", "themes/theme_loader.py", "kit/shared/__init__.py", "kit/shared/gh_client.py",
+                    "kit/proposer/propose.py", "kit/interfaces/handover_app.py", "scripts/intake.py", "kit/issue_stage/city_intake.py",
+                    "kit/issue_stage/issue_screen.py", "kit/interfaces/handover_screen.py"):
             self.assertIn(f"{build_bundle.LIB}/{rel}", archive_names)
         for app in ("common", "hub", "attr_editor", "tex_editor"):   # every catalog, every language
             for lang in build_bundle.supported_languages(REPO_ROOT):
@@ -127,17 +137,72 @@ class TestManifest(unittest.TestCase):
         self.assertNotIn(f"{build_bundle.LIB}/tex_editor/tone_battle.py", {arc for _, arc, _ in entries})
 
 
-class TestWorkflowUsesTheScripts(unittest.TestCase):
-    def test_the_code_list_reader_imports_from_the_bundle_layout(self):
-        # the editors read code lists with scripts/codelists.py; in the bundle the modules sit side by side
+    def test_the_kit_travels_with_what_its_send_imports(self):
+        # step 3 of #85: the editors send through the kit (proposer/propose.py); in the bundle the kit is
+        # program/kit/, put on sys.path by runtime.py. Only what the manifest ships is there.
         import subprocess, sys, tempfile
         with tempfile.TemporaryDirectory() as tmp:
             for src, arc, _ in build_bundle.manifest(REPO_ROOT, "macos"):
-                if src.suffix == ".py" and src.parent.name == "scripts":
-                    Path(tmp, Path(arc).name).write_bytes(src.read_bytes())
-            done = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {tmp!r}); import codelists"],
+                if arc.startswith(f"{build_bundle.LIB}/kit/"):
+                    target = Path(tmp, arc)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(src.read_bytes())
+            kit = Path(tmp, build_bundle.LIB, "kit")
+            done = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(kit)!r}); "
+                                   "from proposer import propose; from interfaces import handover_app; from shared.gh_client import GitHub; "
+                                   "from shared import image_head"],
                                   capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class TestWorkflowUsesTheScripts(unittest.TestCase):
+    def test_the_code_list_reader_imports_from_the_bundle_layout(self):
+        # the editors read code lists with scripts/codelists.py; in the bundle it is program/scripts/, which
+        # runtime.py puts on sys.path beside program/
+        import subprocess, sys, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            program = unpacked(tmp)
+            done = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path[:0] = [{str(program / 'scripts')!r}, "
+                                   f"{str(program)!r}]; import codelists, judge_change"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_proposal_is_judged_from_the_bundle_alone(self):
+        # #106: the editors judge a proposal's commit before they send, with the rows of the city's analysis; the
+        # bundle carries what that needs (the standard library only, no XSD files): a change of one building
+        # passes, one that leaves the file malformed fails the format row
+        import json, subprocess, sys, tempfile
+        from tests.support import accounts
+        gml = ('<?xml version="1.0" encoding="UTF-8"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" '
+               'xmlns:bldg="http://www.opengis.net/citygml/building/2.0" xmlns:gml="http://www.opengis.net/gml">'
+               '<core:cityObjectMember><bldg:Building gml:id="b1"><bldg:storeysAboveGround>{n}</bldg:storeysAboveGround>'
+               '</bldg:Building></core:cityObjectMember></core:CityModel>')
+        with tempfile.TemporaryDirectory() as tmp:
+            program = unpacked(tmp)
+            city = Path(tmp, "city")
+            (city / "data").mkdir(parents=True)
+            (city / "4dcitygml.json").write_text('{"data_dirs": ["data"]}', encoding="utf-8")
+            (city / "data" / "t.gml").write_text(gml.format(n=2), encoding="utf-8")
+            git = lambda *args: subprocess.run(["git", "-C", str(city), *args], capture_output=True, text=True, check=True).stdout.strip()
+            git("init", "-q")
+            self.assertTrue(accounts.apply_clone_identity(city, "tester", 1))   # as the editors' clones have it
+            git("add", ".")
+            git("commit", "-qm", "initial")
+            base = git("rev-parse", "HEAD")
+            verdicts = {}
+            for name, text in (("good", gml.format(n=3)), ("malformed", gml.format(n=3)[:-5])):
+                (city / "data" / "t.gml").write_text(text, encoding="utf-8")
+                git("commit", "-qam", "Update attributes (Storeys): 2 → 3\n\nBuilding: b1")
+                code = (f"import sys, json; sys.modules['lxml'] = sys.modules['xmlschema'] = None; "
+                        f"sys.path[:0] = [{str(program / 'scripts')!r}, {str(program)!r}]; import judge_change; "
+                        f"rows = judge_change.judge({str(city)!r}, {base!r}, 'HEAD', 'Update building info: Storeys', "
+                        "'## Reason and supporting evidence <!--sec:reason-->\\n\\nCounted on site.'); "
+                        "print(json.dumps({r['key']: r['status'] for r in rows}))")
+                done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=tmp)
+                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+                verdicts[name] = json.loads(done.stdout)
+                git("reset", "-q", "--hard", base)
+        self.assertEqual({k: v for k, v in verdicts["good"].items() if v not in ("pass", "na")}, {}, verdicts["good"])
+        self.assertEqual(verdicts["malformed"]["schema"], "fail")
 
     def test_no_inline_zip_logic_remains(self):
         text = WORKFLOW.read_text(encoding="utf-8")

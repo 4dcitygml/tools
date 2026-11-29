@@ -391,12 +391,6 @@ class TestMachineAndErrors(_Tmp):
         out = self.acc.scrub_git_env({"GIT_SSH_COMMAND": "ssh -i ~/.ssh/other", "GIT_SSH": "/x", "GIT_PROXY_COMMAND": "/p"})
         self.assertEqual(sorted(out), ["GIT_TERMINAL_PROMPT"])
 
-    def test_org_restriction_is_recognised(self):
-        msg = {"message": "Although you appear to have the correct authorization credentials, the x organization has enabled OAuth App access restrictions"}
-        self.assertTrue(self.acc.is_org_restriction(403, msg))
-        self.assertFalse(self.acc.is_org_restriction(403, {"message": "Forbidden"}))
-        self.assertFalse(self.acc.is_org_restriction(404, msg))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -178,6 +178,23 @@ class TestGeometryHash(_TmpMixin):
         b = self.parse_building(_building("b", poslist="0 0 0 1 0 9"))
         self.assertNotEqual(geometry_hash(a), geometry_hash(b))
 
+    def test_the_coordinate_system_and_gml_coordinates_are_part_of_the_geometry(self) -> None:
+        plain = self.parse_building(_building("b"))
+        in_other = self.parse_building(_building("b").replace("<gml:posList>", '<gml:posList srsName="EPSG:4326" srsDimension="3">'))
+        in_dimension = self.parse_building(_building("b").replace("<gml:posList>", '<gml:posList srsName="EPSG:4326" srsDimension="2">'))
+        self.assertEqual(len({geometry_hash(plain), geometry_hash(in_other), geometry_hash(in_dimension)}), 3)
+        old = _building("b").replace("<gml:posList>0 0 0 1 0 0 1 1 0 0 0 0</gml:posList>", "<gml:coordinates>0,0,0 1,0,0</gml:coordinates>")
+        a, b = self.parse_building(old), self.parse_building(old.replace("1,0,0", "1,0,7"))
+        self.assertIsNotNone(geometry_hash(a))
+        self.assertNotEqual(geometry_hash(a), geometry_hash(b))
+
+    def test_a_coordinate_system_alone_is_no_geometry(self) -> None:
+        # #115: the system belongs to a geometry's coordinates (the test above), but a building whose only mark is an
+        # Envelope's srs has no geometry: no hash, so no duplicate-geometry pairing and no ID-change suspicion from it
+        envelope = ('<gml:boundedBy><gml:Envelope srsName="EPSG:6697" srsDimension="3"><gml:lowerCorner>0 0 0</gml:lowerCorner>'
+                    '<gml:upperCorner>1 1 1</gml:upperCorner></gml:Envelope></gml:boundedBy>')
+        self.assertIsNone(geometry_hash(self.parse_building(_building("b", poslist="", extra=envelope))))
+
     def test_hash_is_face_order_independent(self) -> None:
         # Two buildings differing only in face order hash identically (set comparison)
         two_faces = ('<bldg:lod2MultiSurface><gml:MultiSurface>'

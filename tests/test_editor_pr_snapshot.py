@@ -3,10 +3,10 @@
 """What the editors send, recorded (v1.5.0 safety net for the client batch).
 
 Both editors create a proposal the same way in outline (fresh base, branch, commit with the
-Building trailer, push to the account's fork, POST /pulls). v1.5.0 merges the two pipelines
-into one; this test pins what each sends today so that the merge changes nothing a city or
-a reviewer sees, unless a difference is decided on purpose. The texture editor's image
-baking is stubbed: only the proposal it builds is compared.
+Building trailer, then the kit's send: an issue with the proposal's title and text that carries
+the commit). v1.5.0 merged the two pipelines into one; this test pins what each sends so that a
+change of it is decided on purpose, never a side effect. The texture editor's image baking is
+stubbed: only the proposal it builds is compared.
 
 Refresh the recording deliberately with UPDATE_SNAPSHOT=1.
 """
@@ -20,7 +20,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import test_editor_push_paths as pp
-from tests.support import REPO_ROOT, TOKYO, load_app, ready_to_send, runtime
+from interfaces import handover_issue as fmt
+from tests.support import REPO_ROOT, TOKYO, load_app, ready_to_send
 
 GOLDEN = REPO_ROOT / "tests" / "fixtures" / "editor_pr_snapshot.json"
 git = pp.git
@@ -40,22 +41,15 @@ class TestEditorPrSnapshot(pp._PushFixture):
         super().tearDown()
 
     def capture(self, send) -> dict:
-        calls = []
-
-        def api(path, token, method="GET", payload=None, timeout=30):
-            # the fixture's upstream is a local directory standing in for the city repository
-            calls.append({"method": method, "path": path.replace(str(self.up), "<city>"), "payload": payload})
-            return 201, {"html_url": "https://github.com/4dcitygml/sample-tokyo-station/pull/7"}
-        with patch.object(runtime, "github_api", api):
-            result = send()
-        branch = result["branch"]
+        result = send()
+        branch, issue = result["branch"], self.hub.nodes[result["receipt"]]
         return {
             "resultKeys": sorted(result),
             "branch": normalized(branch),
             "commitMessage": normalized(git(self.clone, "log", "-1", "--format=%B", branch)),
             "changedFiles": git(self.clone, "diff", "--name-only", f"{branch}~1", branch).splitlines(),
-            "requests": [{**c, "payload": json.loads(normalized(json.dumps(c["payload"], ensure_ascii=False)))
-                          if c["payload"] is not None else None} for c in calls if c["method"] != "GET"],
+            "issue": {"title": issue["title"], "text": fmt.human_part(issue["versions"][0][1]),
+                      "about": fmt.parse([issue["versions"][1][1]])["meta"]["about"]},
         }
 
     def send_attribute(self) -> dict:
@@ -69,7 +63,7 @@ class TestEditorPrSnapshot(pp._PushFixture):
         image = "53394611_bldg_6697_appearance/tex_snapshot.jpg"
 
         def apply_textures(self, code, gid, images):   # the baking itself is not under test
-            gml.write_text(gml.read_text(encoding="utf-8") + "<!-- textured -->", encoding="utf-8")
+            gml.write_text(pp.in_building(gml.read_text(encoding="utf-8"), "<!-- textured -->"), encoding="utf-8")
             target = self.bldg_dir / image
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"\xff\xd8\xff\xd9")
@@ -88,6 +82,16 @@ class TestEditorPrSnapshot(pp._PushFixture):
         if os.environ.get("UPDATE_SNAPSHOT") == "1":
             GOLDEN.write_text(json.dumps(got, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self.assertEqual(got, json.loads(GOLDEN.read_text(encoding="utf-8")))
+
+    def test_both_editors_write_the_rights_text_trailer_and_no_footer(self):
+        from scripts import building_identity as bi
+        self.assertEqual(fmt.RIGHTS_TRAILER, bi.rights_text_trailer("x").partition(":")[0])    # the kit reads the key its owner writes
+        sent = self.send_attribute()
+        git(self.clone, "checkout", "-q", "main")
+        for editor, got in (("attribute", sent), ("texture", self.send_texture())):
+            with self.subTest(editor=editor):
+                self.assertEqual(bi.trailers(got["commitMessage"])["Rights-Text"], ["2026-11-29"])   # the version the fixture city's policy names
+        self.assertNotIn("Data Contribution Policy", sent["issue"]["text"])
 
 
     def test_a_send_commits_only_its_own_files(self):

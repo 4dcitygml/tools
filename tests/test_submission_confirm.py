@@ -1,10 +1,10 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""Confirmation before commit / push / PR (hub-v1.2.1).
+"""Confirmation before the send (hub-v1.2.1).
 
 The send is one action; before it runs, both editors show the account, the name
-recorded with the change, the upload target (the person's copy) and the city the
-change is proposed to, and require an explicit "Send as shown".
+recorded with the change and the city the proposal is sent to, and require an
+explicit "Send as shown".
 """
 from __future__ import annotations
 
@@ -31,11 +31,10 @@ class TestSubmissionInfo(unittest.TestCase):
     def test_without_account_the_send_is_blocked_with_facts(self):
         info = attr.Repo(self.root).submission_info()
         self.assertIsNone(info["account"])
-        self.assertFalse(info["autoPr"])
         self.assertEqual(info["identity"], {"name": "", "email": ""})
-        self.assertEqual(info["origin"], "someone/sample-tokyo-station")
         self.assertEqual(info["upstream"], TOKYO)
-        self.assertIn("edit/", info["branchPattern"])
+        self.assertIn("choose the GitHub account", info["blocked"])
+        self.assertNotIn("origin", info)                                   # v3: where the clone came from is not asked
 
     def test_with_the_citys_account_everything_is_named(self):
         accounts.save_account("tester", "tok", 42)
@@ -43,7 +42,6 @@ class TestSubmissionInfo(unittest.TestCase):
         accounts.apply_clone_identity(self.root, "tester", 42)
         info = attr.Repo(self.root).submission_info()
         self.assertEqual(info["account"], "tester")
-        self.assertTrue(info["autoPr"])
         self.assertEqual(info["identity"], {"name": "tester", "email": "42+tester@users.noreply.github.com"})
 
     def test_the_citys_binding_decides_not_the_launch_value(self):
@@ -87,9 +85,10 @@ class TestTheRowsAreShared(unittest.TestCase):
     def test_one_list_of_facts_for_both_editors(self):
         # T0: both editors listed account, author, copy, city and proposal with their own keys
         js = (REPO_ROOT / "tools" / "attr_editor" / "editor.js").read_text(encoding="utf-8")
-        for key in ("common.confirm_account", "common.confirm_identity", "common.confirm_origin",
-                    "common.confirm_upstream", "common.confirm_proposal"):
+        for key in ("common.confirm_account", "common.confirm_identity", "common.confirm_destination"):
             self.assertIn(key, js)
+        for page in ("attr_editor", "tex_editor"):   # and both lay them out, the destination as a line of its own
+            self.assertIn("confirmRow(row", (REPO_ROOT / "tools" / page / "index.html").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -60,7 +60,7 @@ class SyncApplication:
     def propose(self, payload: dict[str, Any]) -> dict[str, Any]:
         self._require_csrf(str(payload.get("csrf", "")))
         if self.latest_plan is None:
-            raise SyncError("Run Sync before preparing a pull request.")
+            raise SyncError("Run Sync before preparing a proposal.")
         proposal = ProposalInput(
             building_id=str(payload.get("buildingId", "")),
             reason=str(payload.get("reason", "")),
@@ -68,13 +68,12 @@ class SyncApplication:
             public_author=str(payload.get("publicAuthor", "")),
             notes=str(payload.get("notes", "")),
         )
-        url = create_proposal(self.config, self.latest_plan, proposal)
-        return {"url": url}
+        return create_proposal(self.config, self.latest_plan, proposal)   # a send takes two minutes and more
 
     def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
         self._require_csrf(str(payload.get("csrf", "")))
         if self.latest_plan is None:
-            raise SyncError("Run Sync before preparing a pull request.")
+            raise SyncError("Run Sync before preparing a proposal.")
         building_id = str(payload.get("buildingId", ""))
         return check_pr_readiness(
             self.config, self.latest_plan, building_id

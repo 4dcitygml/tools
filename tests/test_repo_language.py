@@ -5,12 +5,9 @@
 
 Principle: repo-facing generated text (PR title, PR body, attribute labels in
 PR text) follows the repository's working language (4dcitygml.json "lang");
-the UI chrome follows the user's language; machine contracts (branch prefixes,
-commit subjects, sec:reason anchor, placeholder literals) stay fixed.
+the UI chrome follows the user's language; machine contracts (commit subjects, sec:reason anchor, placeholder literals) stay fixed.
 
 These tests pin the cross-component contracts that make that safe:
-- generated ja/de titles keep matching hub's review_kind() and the CI matcher
-  literals (テクスチャ* / Textur*) even without a branch prefix
 - the PR body stays CI-extractable (anchor) and placeholder-free per language
 - label.* catalog keys cover exactly the LABELS/_RISK_TITLES tags (the static
   key-hygiene test in test_i18n cannot see these dynamically built keys)
@@ -46,9 +43,6 @@ def write_rows(runner_temp: Path, statuses: dict, default: str = "pass") -> None
             gate_result.write(runner_temp, gate_result.result(row.key, exit_code, status != "na", warnings=warnings))
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("hub_app", REPO_ROOT / "tools" / "hub" / "app.py")
-hub = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(hub)
 
 _attr_spec = importlib.util.spec_from_file_location(
     "attr_app", REPO_ROOT / "tools" / "attr_editor" / "app.py")
@@ -84,63 +78,26 @@ def title_for(lang: str, many: bool = False) -> str:
                         label=attr.label_in(lang, "storeysAboveGround", ""), n=2)
 
 
-def tex_title_for(lang: str, add: bool = False) -> str:
-    key = "pr.title_tex_add" if add else "pr.title_tex_update"
-    default = ("Add textures ({n} faces): {bid}" if add
-               else "Update textures ({n} faces): {bid}")
-    return i18n.translate("tex_editor", key, default, lang=lang,
-                          n=3, bid="13101-bldg-1")
-
-
 class _EnglishEnv(EnglishEnv):
     home = True   # a temporary HOME as well: the editor reads the settings file
-
-
-class TestTitlesKeepClassifying(_EnglishEnv):
-    """Generated titles classify correctly in every language, title-only
-    (no branch prefix), mirroring a manual PR."""
-
-    def test_attr_titles_classify_as_attribute(self):
-        for lang in LANGS:
-            for many in (False, True):
-                pr = {"title": title_for(lang, many), "head": {"ref": "feature-x"}}
-                self.assertEqual(hub.review.review_kind(pr), "attribute",
-                                 f"{lang} many={many}: {pr['title']!r}")
-
-    def test_tex_titles_classify_as_texture(self):
-        for lang in LANGS:
-            for add in (False, True):
-                pr = {"title": tex_title_for(lang, add), "head": {"ref": "feature-x"}}
-                self.assertEqual(hub.review.review_kind(pr), "texture",
-                                 f"{lang} add={add}: {pr['title']!r}")
-
-    def test_tex_titles_match_ci_shell_literals(self):
-        """The ja/de tex title prefixes and the CI matcher literals stay in sync."""
-        # v3.0.0: the literals live in scripts/pr_classification.py (one table for CI and clients).
-        table = (REPO_ROOT / "scripts" / "pr_classification.py").read_text(encoding="utf-8")
-        self.assertIn("テクスチャ", table)
-        self.assertIn("Textur", table)
-        self.assertTrue(tex_title_for("ja").startswith("テクスチャ"))
-        self.assertTrue(tex_title_for("de").startswith("Textur"))
 
 
 class TestBodyStaysCiSafe(_EnglishEnv):
     """Every language's generated body passes CI reason extraction and never
     contains a placeholder literal."""
 
-    def test_the_reason_section_is_the_proposers_words(self):
-        # maintainer decision 1 (2026-10-01): the anchored section holds the proposer's reason; a
-        # generated sentence there meant A1 could never fail. Empty, it fails CI's check.
+    def test_the_reason_is_laid_in_by_the_kit_and_the_body_holds_no_section_of_it(self):
+        # the reason is a field of the proposal: the kit writes the one section the checks read (handover_issue.laid_out)
+        from interfaces import handover_issue
         from scripts import pr_reason
         for lang in LANGS:
-            body = attr.build_pr_body("13101-bldg-1", "bldg-1", CHANGES, SOURCES,
-                                      "Field survey sheet of 2026-09-01", None, lang=lang)
-            match = CI_ANCHOR.search(body)
-            self.assertIsNotNone(match, f"{lang}: anchor missing")
-            self.assertEqual(pr_reason.section(body), "Field survey sheet of 2026-09-01", lang)
-            self.assertTrue(pr_reason.acceptable(body), lang)
-            empty = attr.build_pr_body("13101-bldg-1", "bldg-1", CHANGES, SOURCES, "", None, lang=lang)
-            self.assertFalse(pr_reason.acceptable(empty), f"{lang}: an empty reason must not pass")
+            body = attr.build_pr_body("13101-bldg-1", "bldg-1", CHANGES, SOURCES, None, lang=lang)
+            self.assertIsNone(CI_ANCHOR.search(body), f"{lang}: the body writes no anchor")
+            text = handover_issue.laid_out(handover_issue.words("t", body, "Field survey sheet of 2026-09-01"))
+            self.assertEqual(pr_reason.section(text), "Field survey sheet of 2026-09-01", lang)
+            self.assertTrue(pr_reason.acceptable(text), lang)
+            with self.assertRaises(ValueError):
+                handover_issue.laid_out(handover_issue.words("t", body, ""))
             self.assertNotIn(title_for(lang), CI_PLACEHOLDERS)
 
 
@@ -206,11 +163,13 @@ class TestLabelResolution(_EnglishEnv):
 class TestPreviewMatchesBody(_EnglishEnv):
     """The send-dialog preview is the same text as the posted PR body."""
 
-    def test_summary_is_verbatim_in_body(self):
+    def test_summary_is_verbatim_in_the_reason(self):
         for lang in LANGS:
             summary = attr.pr_summary(CHANGES, SOURCES, lang)
+            reason = attr.reason_text(CHANGES, SOURCES, [], "notes", lang)
+            self.assertEqual(reason, summary + "\n\nnotes", f"{lang}: preview text drifted from the reason")
             body = attr.build_pr_body("id", "gid", CHANGES, SOURCES, lang=lang)
-            self.assertIn(summary, body, f"{lang}: preview text drifted from body")
+            self.assertNotIn(summary, body, f"{lang}: the sentences stand once, in the reason")
 
     def test_preview_endpoint_uses_repo_language(self):
         stub = attr.Repo.__new__(attr.Repo)
@@ -240,8 +199,7 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
     """The two orchestration comments (inspection summary / resubmission)
     localize to the repo language while every machine marker stays fixed."""
 
-    def _run(self, city_json: "str | None", strict: bool = False, incomplete: bool = False,
-             classification: str = "success"):
+    def _run(self, city_json: "str | None", strict: bool = False, incomplete: bool = False):
         import subprocess
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)
@@ -254,8 +212,7 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
             env = dict(os.environ, GITHUB_REPOSITORY="",
                        GITHUB_EVENT_PATH=str(event), TOOLS_DIR=str(REPO_ROOT),
                        RUNNER_TEMP=str(tmpdir), CITYGML_RUN=str(tmpdir))
-            rows = {**_NOT_APPLICABLE, "reason": "fail",
-                    "classification": {"success": "pass", "failure": "fail", "warning": "warn"}[classification]}
+            rows = {**_NOT_APPLICABLE, "reason": "fail"}
             if incomplete:
                 rows.update(reason="pass", schema=None)   # the format check did not finish
             if strict:
@@ -282,19 +239,8 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
         proc, inspection, resubmission = self._run('{"lang":"ja"}', strict=True, incomplete=True)
         self.assertEqual(proc.returncode, 1)
         self.assertNotIn('<!-- status:', resubmission)   # T15: the report's state is the machine form
-        self.assertEqual(len(self.structured['checks']), 14)   # v3.0.0: + classification; v4.0.0: - freshness, + code-list
+        self.assertEqual(len(self.structured['checks']), 13)   # v4.0.0: - freshness, + code-list; v3.0.0: the kind is read from the change, no row declares it
         self.assertEqual(next(r['status'] for r in self.structured['checks'] if r['key']=='schema'), 'pending')
-
-    def test_unclassified_pr_gets_the_guidance_table_in_repo_language(self):
-        # A5: strict rule, helpful reply — the ❌ row plus the how-to-fix table.
-        proc, inspection, resubmission = self._run('{"lang": "ja"}', strict=True, classification="failure")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("<!--cp:classification-->", inspection)
-        self.assertEqual(next(r['status'] for r in self.structured['checks'] if r['key'] == 'classification'), 'fail')
-        self.assertIn("この提案の分類のしかた", resubmission)
-        self.assertIn("`edit/`", resubmission)
-        self.assertIn("`Update attributes`", resubmission)
-        self.assertNotIn("予告", resubmission)
 
     def test_repo_scope_rejection_folds_into_file_scope_with_guidance(self):
         # A11: code in a city PR fails `file-scope`; the reply names the files and where they belong.
@@ -310,7 +256,7 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
             env = dict(os.environ, GITHUB_REPOSITORY="", GITHUB_EVENT_PATH=str(event), TOOLS_DIR=str(REPO_ROOT),
                        RUNNER_TEMP=str(tmpdir), CITYGML_RUN=str(tmpdir), STRICT_GATE="1")
             # no CityGML file: the driver records the per-file rows na
-            write_rows(tmpdir, {"reason": "pass", "classification": "pass", "commit-scope": "pass",
+            write_rows(tmpdir, {"reason": "pass", "commit-scope": "pass",
                                 "file-scope": "fail", "texture": "pass"}, default="na")
             proc = subprocess.run(["bash", str(REPO_ROOT / "ci" / "inspection_summary.sh")], cwd=tmpdir, env=env,
                                   capture_output=True, text=True)
@@ -321,15 +267,6 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
         self.assertIn("この都市リポジトリが受け付けないファイル", resubmission)
         self.assertIn("`install/start-mac.command`", resubmission)
         self.assertIn("4dcitygml/tools", resubmission)
-
-    def test_warn_only_transition_passes_with_advisory(self):
-        # CITYGML_CLASSIFICATION_WARN_ONLY: the row warns and does not block (S17: warnings show in
-        # the row, maintainer decision 2026-09-30); the guidance is posted as an advisory.
-        env_reason_ok = '{"lang": "de"}'
-        proc, inspection, resubmission = self._run(env_reason_ok, strict=True, classification="warning")
-        self.assertEqual(next(r['status'] for r in self.structured['checks'] if r['key'] == 'classification'), 'warn')
-        self.assertIn("### Hinweis", resubmission)
-        self.assertIn("`geom/`", resubmission)
 
     def run_rows(self, statuses: dict, lang='{"lang": "en"}', env_extra=None):
         """The summary over explicit gate rows (every other row passes; status None: no result file)."""
@@ -357,15 +294,17 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
         import re
         from scripts import gate_result
         driver = (REPO_ROOT / "ci" / "pr_analysis_main.sh").read_text(encoding="utf-8")
-        recorded = set(re.findall(r"\bgate(?:_na)? ([a-z-]+)", driver)) | {"topology"}   # ci/topology_gate.sh when it runs
+        owner = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")   # which rows apply (#106)
+        recorded = (set(re.findall(r"\bgate(?:_na)? ([a-z-]+)", driver)) | set(re.findall(r'self\.gate\("([a-z-]+)"', owner))
+                    | {"topology"})   # ci/topology_gate.sh when it runs
         self.assertEqual(sorted(row.key for row in gate_result.ROWS if row.key not in recorded), [])
         for script in (REPO_ROOT / "ci").glob("*.sh"):
             self.assertNotIn("citygml_outcomes", script.read_text(encoding="utf-8"), script.name)
         self.assertNotIn("_OUTCOME", (REPO_ROOT / "scripts" / "inspection_summary.py").read_text(encoding="utf-8"))
         # D-a4: a scope-extract PR whose Scope-Municipality is not unique logged an error, no row
         # failed, and the per-building gates ran; it stays a scope-extract PR and its row fails
-        self.assertIn('SCOPE_ENABLED="$(flag scopeExtract)"', driver)
-        row = driver[driver.index("# --- Scope extraction reproducibility"):driver.index("gate scope-reproducibility")]
+        self.assertIn('scope = self.flag("scopeExtract")', owner)
+        row = owner[owner.index("def scope_reproducibility"):owner.index("def texture")]
         self.assertIn("cannot be determined uniquely", row)
 
     def test_the_driver_keeps_no_state_between_runs(self):
@@ -418,12 +357,12 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
         self.assertEqual(rows["plausibility"]["status"], "warn")
         self.assertTrue(inspection.splitlines()[1].startswith("## ❌ "))
         self.assertNotEqual(proc.returncode, 0)    # STRICT_GATE refuses the merge
-        driver = (REPO_ROOT / "ci" / "pr_analysis_main.sh").read_text(encoding="utf-8")
-        block = driver[driver.index("scripts/plausibility_lint.py"):driver.index("Analysis main driver complete")]
-        self.assertIn('gate code-list "$rc"\n', block)
-        self.assertIn('[ "$rc" = "1" ] && rc=0', block)
-        self.assertIn('gate plausibility "$rc" --counts-json', block)
-        self.assertIn("gate_na code-list", block)
+        owner = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")   # how the analysis judges (#106)
+        start = owner.index('"plausibility_lint.py"')
+        block = owner[start:owner.index('"GML_COUNT"', start)]
+        self.assertIn('self.gate("code-list", rc)\n', block)
+        self.assertIn('self.gate("plausibility", 0 if rc == 1 else rc, "--counts-json"', block)
+        self.assertIn('self.gate("code-list", None)', block)
 
     def test_the_heading_carries_the_worst_sign_and_the_language_is_the_catalogs(self):
         # D-a8: the heading always showed the pass sign, and inspection.json carried `lang` raw
@@ -441,28 +380,28 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
         rows = {r["key"]: r for r in structured["checks"]}
         self.assertEqual((rows["schema"]["status"], rows["schema"]["ran"]), ("error", False))
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("⚙️ 仕組みのエラー", inspection)
-        self.assertIn("データの問題ではありません", resubmission)
+        self.assertIn("⚙️ システムエラー", inspection)
+        self.assertIn("データの問題ではなく", resubmission)
         self.assertNotIn("<!-- status:", resubmission)
 
     def test_ja_repo_gets_japanese_comments_with_fixed_markers(self):
         proc, inspection, resubmission = self._run('{"lang": "ja"}')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         # localized display text
-        self.assertIn("自動検査の結果", inspection)
-        self.assertIn("説明と根拠資料", inspection)
-        self.assertIn("❌ 要確認", inspection)
-        self.assertIn("自動検査からの確認事項", resubmission)
+        self.assertIn("自動チェックの結果", inspection)
+        self.assertIn("理由と根拠資料", inspection)
+        self.assertIn("❌ 要修正", inspection)
+        self.assertIn("自動チェックからの確認事項", resubmission)
         # machine contract unchanged
         self.assertIn("<!-- citygml-automatic-inspection -->", inspection)
-        self.assertIn("<!--cp:reason-->", inspection)
+        self.assertNotIn("<!--cp:", inspection)   # the rows are named by their words; no anchor is written
         self.assertTrue(resubmission.startswith("<!-- citygml-auto-resubmission -->\n## 💬 "))
 
     def test_missing_config_keeps_english(self):
         proc, inspection, _ = self._run(None)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("Automated inspection results", inspection)
-        self.assertIn("❌ Needs attention", inspection)
+        self.assertIn("Automated check results", inspection)
+        self.assertIn("❌ Needs a fix", inspection)
 
     def test_strict_gate_still_fails_on_localized_comments(self):
         proc, inspection, _ = self._run('{"lang": "ja"}', strict=True)

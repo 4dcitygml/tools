@@ -96,10 +96,9 @@ class TestIdentity(unittest.TestCase):
         self.assertEqual(sorted(edition), ["DEBYvAAAAAAA0001", "DEBYvAAAAAAA0002"])
 
     def test_free_text_names_the_building(self):
-        from tests.support import load_app
-        review = load_app("hub_skeleton_app", "tools/hub/app.py").review
-        self.assertEqual(review.extract_building_id(alkis_skeleton.PACK.building_id_text, "Dachhoehe von DEBYvAAAAAAA0002"),
-                         "DEBYvAAAAAAA0002")
+        import re
+        found = re.search(alkis_skeleton.PACK.building_id_text, "Dachhoehe von DEBYvAAAAAAA0002")
+        self.assertEqual(found and found.group(1), "DEBYvAAAAAAA0002")
 
 
 class TestComparison(unittest.TestCase):

@@ -15,6 +15,7 @@ html, body { height: 100%; overflow: hidden; }
 #right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #changeBar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--border); background: var(--card); }
 #changeCount b { color: #b8860b; }
+#copyNote { padding: 6px 14px; border-top: 1px solid var(--border); background: #fff8e1; font-size: 12px; white-space: pre-wrap; }
 #loading { position: absolute; inset: 0; z-index: 2000; display: none; align-items: center; justify-content: center; background: rgba(255,255,255,.6); font-weight: 600; }
 #modalBack { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 3000; }
 #modal { background: #fff; border-radius: 10px; width: min(680px, 92vw); max-height: 88vh; overflow: auto; padding: 18px 22px; }

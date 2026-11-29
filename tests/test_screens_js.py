@@ -89,7 +89,7 @@ console.log(JSON.stringify({none, href: els.header.children[0].href, text: els.h
 
 
 STATUS = {"ok": True, "clientId": True, "login": None, "chosen": False, "accounts": ["alice"], "machine": None,
-          "legacy": None, "clone": {}, "fork": None, "forkChecked": True, "access": None, "mode": "setup"}
+          "legacy": None, "clone": {}, "access": None, "mode": "setup"}
 
 
 class TestTheSetupScreen(unittest.TestCase):

@@ -4,7 +4,7 @@
 
 A city clone uses exactly one account: the one recorded for that city in the
 shared settings (`cities[<owner/repo>].login`). Everything that needs GitHub —
-the REST calls, the fork, the push, the commit identity written into the clone —
+the REST calls, the send of a proposal, the commit identity written into the clone —
 comes from that account. Nothing is read from, or written to, the computer's own
 Git configuration, its credential helpers or the GitHub CLI unless the person
 explicitly picks "use this computer's GitHub" on the account screen.
@@ -36,8 +36,7 @@ from pathlib import Path
 
 import runtime
 
-_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-ORG_RESTRICTION_MARK = "OAuth App access restrictions"
+_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*(?:_[A-Za-z0-9]{3,8})?(?:\[bot\])?")      # the kit's rule (handover_pull_request.is_login); a test holds the two equal
 
 
 # ---- account files ----
@@ -45,7 +44,7 @@ ORG_RESTRICTION_MARK = "OAuth App access restrictions"
 def safe_login(login) -> str:
     """A GitHub login usable as a file name; ValueError otherwise (never trust input)."""
     value = str(login or "").strip()
-    if not _LOGIN_RE.match(value):
+    if not _LOGIN_RE.fullmatch(value) or len(value.removesuffix("[bot]")) > 39:
         raise ValueError(f"not a GitHub login: {login!r}")
     return value
 
@@ -454,10 +453,3 @@ def scrub_git_env(env=None) -> dict:
             target.pop(key, None)
     target["GIT_TERMINAL_PROMPT"] = "0"
     return target
-
-
-# ---- error translation ----
-
-def is_org_restriction(code: int, data: dict) -> bool:
-    """A 403 caused by an organization that has not approved this OAuth app."""
-    return code == 403 and ORG_RESTRICTION_MARK in str((data or {}).get("message") or "")

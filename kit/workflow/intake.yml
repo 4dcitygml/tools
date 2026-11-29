@@ -1,0 +1,94 @@
+# Copyright (c) 2026 4dcitygml
+# SPDX-License-Identifier: Apache-2.0
+#
+# The city's intake workflow (v3.0.0), as a city repository holds it: .github/workflows/intake.yml.
+#
+# Two things, on what anyone can write on the city's pages:
+#   - a pull request's conversation is locked to the city's people when it is opened, whoever
+#     opened it (GitHub's lock: people who may write still comment and review);
+#   - an issue's or a pull request's text, or a comment on either, that still shows image data
+#     is taken out of sight.
+# The scripts come from the tools at the commit the city's declaration pins (`tools`, Exchange
+# Contract A11), as the analysis takes them; no kit code is copied into the city.
+#
+# Security model: `pull_request_target`, `issues` and `issue_comment` run in the base's context
+# with a write token, also for a pull request from a fork. Nothing of a pull request's head is
+# checked out, read or run: the checkouts are the default branch's declaration (for the pin) and
+# the tools at that pin, neither keeps the token, and the event is read as data only.
+#
+# No CITYGML_CI switch: the switch saves Actions minutes in a rehearsal copy, while this job
+# takes seconds and keeps image data from being published; a copy that switched it off would
+# show what the city's pages must not. No workflow_dispatch: without an event there is nothing to do.
+name: Intake (lock and out of sight)
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_target:
+    types: [opened, edited]
+
+permissions: {}
+
+env:
+  # As in pr-analysis.yml: CITYGML_TOOLS_REPO names your own audited mirror of the tools,
+  # CITYGML_TOOLS_TOKEN (secret, read-only Contents) is needed only when it is private.
+  CITYGML_TOOLS_REPO: ${{ vars.CITYGML_TOOLS_REPO || '4dcitygml/tools' }}
+
+jobs:
+  intake:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read         # the declaration, for the tools pin
+      issues: write          # rewrite an issue's text or a comment on it
+      pull-requests: write   # lock a pull request; rewrite its text or a comment in its conversation
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The default branch's declaration only; never the event's pull request head.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            /4dcitygml.json
+            /4dcitygml.json.example
+          sparse-checkout-cone-mode: false
+
+      - name: Read the tools pin (tools in 4dcitygml.json)
+        run: |
+          set -euo pipefail
+          # The template repository has no declaration of its own; its example carries the pin.
+          for file in 4dcitygml.json 4dcitygml.json.example; do
+            if [ -f "$file" ]; then
+              ref="$(jq -r '.tools // empty' "$file")"
+              break
+            fi
+          done
+          if ! [[ "${ref:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The default branch's 4dcitygml.json pins no tools commit (tools: 40 hex)."
+            exit 1
+          fi
+          echo "CITYGML_TOOLS_REF=$ref" >> "$GITHUB_ENV"
+
+      - name: Fetch the tools (SHA-pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.CITYGML_TOOLS_REPO }}
+          ref: ${{ env.CITYGML_TOOLS_REF }}
+          path: .citygml-ci
+          token: ${{ secrets.CITYGML_TOOLS_TOKEN || github.token }}
+          persist-credentials: false
+          sparse-checkout: kit
+
+      # The lock first: it closes the conversation before anything else is looked at.
+      - name: Lock the pull request's conversation
+        if: github.event_name == 'pull_request_target' && github.event.action == 'opened'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .citygml-ci/kit/workflow/pull_request_lock.py
+
+      - name: Take image data out of sight
+        if: ${{ !cancelled() }}   # also when the lock failed: a pull request's text is still guarded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .citygml-ci/kit/workflow/issue_out_of_sight.py

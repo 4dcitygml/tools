@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 from pathlib import Path
 
@@ -96,36 +97,47 @@ def appearance_changed_buildings(base: bytes, head: bytes) -> list[str]:
     return sorted(changed)
 
 
-def dangling_image_uris(gml_path: Path) -> list[str]:
-    """imageURIs in the .gml that do not point to an existing file (R3, relative resolution)."""
+def dangling_image_uris(gml_path: Path, within: Path | None = None) -> list[str]:
+    """imageURIs in the .gml that do not point to an existing file of the city (R3). The reference is relative to
+    the .gml's parent directory (e.g. <mesh>_appearance/xxx.jpg) and counts only when, with `..` taken out as
+    text, it ends inside `within` (default: the current directory, the city's checkout). The text is the
+    proposer's: an absolute path, a drive letter or URL scheme (a colon), a backslash, or a way out of `within`
+    is no image of the city and is never looked up, so the answer tells nothing about the computer it runs on."""
+    root = Path(os.path.abspath(within or "."))
     raw = gml_path.read_bytes()
     missing: list[str] = []
     for uri in sorted(referenced_image_uris(raw)):
-        # imageURI is relative to the .gml's parent directory (e.g. <mesh>_appearance/xxx.jpg).
-        target = (gml_path.parent / uri).resolve()
-        if not target.is_file():
+        target = Path(os.path.normpath(os.path.join(os.path.abspath(gml_path.parent), uri)))
+        if (uri.startswith("/") or ":" in uri or "\\" in uri or not target.is_relative_to(root)
+                or not target.is_file()):
             missing.append(uri)
     return missing
 
 
-# Magic-byte signatures per extension. Extension says what the file claims to
-# be; the leading bytes say what it actually is. A mismatch means the "image"
-# is some other content smuggled in under an image name (never legitimate).
+# The one owner of "an image a proposal may bring": the extensions and how each begins (#115). Extension says what
+# the file claims to be; the leading bytes say what it actually is. A mismatch means the "image" is some other
+# content smuggled in under an image name (never legitimate). The set is the one the contract's `image-kind` row
+# names and the real cities hold (jpg and png only: no .tif in any sample city); the kit's gate and the hub read it
+# (kit/shared/image_head.py BEGINS, tools/hub/city_screen.py via is_image: tests/test_texture_check.py holds them equal).
 _IMAGE_MAGIC: dict[str, tuple[bytes, ...]] = {
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
     ".png": (b"\x89PNG\r\n\x1a\n",),
-    ".tif": (b"II*\x00", b"MM\x00*"),
-    ".tiff": (b"II*\x00", b"MM\x00*"),
 }
 IMAGE_SUFFIXES = tuple(_IMAGE_MAGIC)   # the texture images: the one list (gc_textures, the driver's texture row)
+
+
+def is_image(path) -> bool:
+    """Whether a path names a texture image: its extension is one of IMAGE_SUFFIXES, in any case
+    (`A.PNG` is an image as `a.png` is). The one test: every row and the reading of a change use it."""
+    return str(path).lower().endswith(IMAGE_SUFFIXES)
 
 
 def texture_images(bldg_dir: Path) -> list[Path]:
     """The texture images of a buildings folder: the image files of its *_appearance folders (the
     one walk, W2: gc_textures and strip_lod2 each had theirs)."""
     return sorted(f for app in bldg_dir.glob("*_appearance") if app.is_dir()
-                  for f in app.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES)
+                  for f in app.iterdir() if f.is_file() and is_image(f))
 
 
 def image_magic_mismatches(paths: list[Path]) -> list[str]:
@@ -150,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dangling", nargs="+", type=Path, metavar="GML",
                    help="R3: Check if imageURI in these .gml files exist (exit 1 if missing)")
+    p.add_argument("--within", type=Path, default=None, metavar="DIR",
+                   help="with --dangling: the folder an image must lie in (default: the current directory)")
     p.add_argument("--changed-buildings", nargs=2, type=Path, metavar=("BASE", "HEAD"),
                    help="(a): Output gml:ids of buildings with appearance changes, one per line")
     p.add_argument("--verify-images", nargs="+", type=Path, metavar="IMG",
@@ -174,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.dangling:
         rc = 0
         for gml in args.dangling:
-            miss = dangling_image_uris(gml)
+            miss = dangling_image_uris(gml, args.within)
             if miss:
                 rc = 1
                 for uri in miss:

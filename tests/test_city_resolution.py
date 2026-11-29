@@ -145,7 +145,7 @@ class TestDemoCityJsons(unittest.TestCase):
         # (the public ones in production, the development copies in a lab)
         base = REPO_ROOT.parent
         refs = json.loads((REPO_ROOT / "ci" / "city-refs.json").read_text(encoding="utf-8"))["repositories"]
-        for folder in ("sample-tokyo-station", "sample-munich-station", "sample-newyork-station"):
+        for folder in sorted(name for name in refs if name.startswith("sample-")):      # the practice cities the refs name
             d = base / folder
             if not (d / "4dcitygml.json").is_file() or folder not in refs:
                 city_checkouts.missing(f"environment does not have {folder}/4dcitygml.json, or ci/city-refs.json does not name it")
