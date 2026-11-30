@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
+import threading
 import unittest
 from pathlib import Path
 
@@ -19,13 +19,17 @@ from tests.support import REPO_ROOT
 
 import git_sync   # noqa: E402  (tests.support puts tools/ on sys.path)
 
+# holds the clone's lock until told to let go, and leaves a mark just before it does (still holding it): whoever takes the lock
+# after it finds the mark, whoever took it while it was held does not. No clock decides the result.
 HOLDER = textwrap.dedent("""
-    import sys, time
+    import sys
+    from pathlib import Path
     sys.path.insert(0, {tools!r})
     import git_sync
     with git_sync.clone_lock({clone!r}):
         print("held", flush=True)
-        time.sleep({seconds})
+        sys.stdin.readline()
+        Path({mark!r}).write_text("about to let go")
     print("released", flush=True)
 """)
 
@@ -41,16 +45,25 @@ class TestCloneLock(unittest.TestCase):
 
     def test_another_process_waits_for_the_lock(self):
         # the other editor, or the hub's sync, as a second process holding the clone's lock
+        mark = Path(self.temp.name) / "holder-lets-go"
         holder = subprocess.Popen(
-            [sys.executable, "-c", HOLDER.format(tools=str(REPO_ROOT / "tools"), clone=str(self.clone), seconds=1.5)],
-            stdout=subprocess.PIPE, text=True)
+            [sys.executable, "-c", HOLDER.format(tools=str(REPO_ROOT / "tools"), clone=str(self.clone), mark=str(mark))],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        # the other process is told to let go a moment after this one asks for the lock; the moment only gives a lock that
+        # does not wait the chance to be taken first (a slow computer can hide that defect, never fail a working lock)
+        let_go = threading.Timer(0.5, lambda: (holder.stdin.write("go\n"), holder.stdin.flush()))
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
-            started = time.monotonic()
+            let_go.start()
             with git_sync.clone_lock(self.clone):
-                waited = time.monotonic() - started
-            self.assertGreater(waited, 0.8, "the lock did not wait for the other process")
+                taken_after_release = mark.exists()
+            self.assertTrue(taken_after_release, "the lock was taken while the other process still held it")
+            self.assertEqual(holder.stdout.readline().strip(), "released")
         finally:
+            let_go.cancel()
+            if let_go.is_alive():
+                let_go.join(10)
+            holder.stdin.close()
             holder.wait(10)
         self.assertTrue((self.clone / ".git" / "citygml.lock").exists())
 

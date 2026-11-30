@@ -344,8 +344,8 @@ class AuthManager:
                     self.certificate_report = runtime.certificate_diagnostics()
                     self.error = tr(
                         "hub.err_auth_certificate",
-                        "GitHub's HTTPS certificate could not be verified. The connection was stopped "
-                        "before sign-in. Please report this message and the tool version to the distributor.")
+                        "GitHub's HTTPS certificate could not be verified, so sign-in was stopped. A network "
+                        "(such as a company proxy) may be altering the connection. Try another network.")
                     raise RuntimeError(self.error) from None
                 raise RuntimeError(tr(
                     "hub.err_auth_offline",
@@ -377,8 +377,8 @@ class AuthManager:
                         self.certificate_report = runtime.certificate_diagnostics()
                         self.error = tr(
                             "hub.err_auth_certificate",
-                            "GitHub's HTTPS certificate could not be verified. The connection was stopped "
-                            "before sign-in. Please report this message and the tool version to the distributor.")
+                            "GitHub's HTTPS certificate could not be verified, so sign-in was stopped. A network "
+                            "(such as a company proxy) may be altering the connection. Try another network.")
                     return
                 continue  # keep waiting through temporary network errors
             if r.get("access_token"):
@@ -418,7 +418,7 @@ class AuthManager:
                     "access_denied": tr("hub.err_auth_denied",
                                         "The authorization was canceled. Please try again."),
                 }.get(err, r.get("error_description") or tr(
-                    "hub.err_auth_failed", 'Could not connect. Press the button again; if it fails again, tell the distributor.'))
+                    "hub.err_auth_failed", 'Could not connect. Wait a moment and press the button again.'))
             return
         with self.lock:
             self.waiting = False
@@ -535,7 +535,7 @@ class Session:
                 return
             st.done = False
             st.error = tr("hub.err_clone_no_bldg",
-                          "The city's data was fetched, but it holds no building data: its 4dcitygml.json declares "
+                          "The city data was imported, but it holds no building data: its 4dcitygml.json declares "
                           "no data_dirs folder with CityGML files. Nothing can be done about that on this computer; ask the city. "
                           "Try again only once the city has put data there")
 
@@ -632,12 +632,12 @@ def next_available_dest(base: Path) -> Path:
 
 
 _CLONE_TEXTS = {
-    "running": ("hub.err_clone_running", "A clone is already running"),
+    "running": ("hub.err_clone_running", "An import is already running"),
     "no_git": ("hub.err_git_missing_setup", "git was not found. Prepare git by following the setup guide"),
     "bad_url": ("hub.err_bad_repo_url", "The repository URL format is invalid"),
     "not_empty": ("hub.err_dest_not_empty", "The destination is not empty: {dest}"),
-    "start": ("hub.clone_start", "Clone started: {url}"),
-    "done": ("hub.clone_done", "Clone finished"),
+    "start": ("hub.clone_start", "Import started: {url}"),
+    "done": ("hub.clone_done", "Import finished"),
     "failed": ("hub.err_clone_failed", "git clone failed (exit {code})"),
 }
 

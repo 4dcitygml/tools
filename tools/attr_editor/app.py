@@ -1378,7 +1378,7 @@ class Repo:
             self._tile_cache.clear()
             raise ValueError(tr(
                 "editor.err_upstream_advanced",
-                "This building's file has been updated in the city repository."
+                "This building's file has been updated in the city's repository."
                 " Please reload the page and redo the edit on the latest data.",
             ))
         return base
@@ -1487,7 +1487,7 @@ class Repo:
         try:
             building = self.tile(str(copy["tile"]))["buildings"][str(copy["building"])]
         except (KeyError, FileNotFoundError) as exc:
-            raise NoCopy(tr("editor.err_copy_building", "The building of that proposal is no longer in the data on this computer.")) from exc
+            raise NoCopy(tr("editor.err_copy_building", "The building of that proposal is no longer in your copy of the city data.")) from exc
         today = {f"{lf['tag']}#{lf['index']}": lf for item in building["items"] for lf in item["leaves"]
                  if lf.get("index") is not None and not lf.get("readonly")}
         notes = (building.get("src") or {}).get("specific") or {}
@@ -1581,7 +1581,7 @@ class Repo:
                       "city (Settings → GitHub account), then open this screen again.")
         account = accounts.load_account(login) or {}
         if identity["email"].lower() != accounts.noreply_email(login, account.get("id")).lower():
-            return tr("editor.confirm_blocked_email", "The e-mail address set for this city's copy of the data is not the GitHub "
+            return tr("editor.confirm_blocked_email", "The email address set for your copy of the city data is not the GitHub "
                       "noreply address of the account, so it would be published with your proposal. Open the hub, choose the GitHub "
                       "account for this city again (Settings → GitHub account), then open this screen again.")
         try:
@@ -1599,13 +1599,13 @@ class Repo:
             key, _, rest = line.partition(" ")
             if key in ("gpgsig", "gpgsig-sha256"):
                 return tr("editor.err_commit_signature", "The proposal's commit would carry a signature, which is not published. "
-                          "Turn off commit signing for this city's copy of the data and send again.")
+                          "Turn off commit signing for your copy of the city data and send again.")
             if key in ("author", "committer"):
                 found = re.search(r"<([^>]*)>", rest)
                 if not found or found.group(1).lower() != expected:
-                    return tr("editor.err_commit_email", "The proposal's commit would carry an e-mail address that is not the account's "
+                    return tr("editor.err_commit_email", "The proposal's commit would carry an email address that is not the account's "
                               "GitHub noreply address. Nothing was sent. Open the hub, choose the GitHub account for this city again, "
-                              "and make sure no e-mail address is set in the environment of this program.")
+                              "and make sure no email address is set in the environment of this program.")
         return None
 
     def preview_pr(self, body: dict) -> dict:
@@ -1688,7 +1688,7 @@ class Repo:
         runtime.require_min_hub(self.root)
         city = runtime.github_nwo(runtime.city_of(self.root))
         if not city:   # V1, D-3c1: a clone that names no city sends nowhere
-            raise RuntimeError(tr("editor.no_city", "This copy of the data does not name its city (4dcitygml.json repo), so it cannot send a proposal. Open the city's copy from the hub."))
+            raise RuntimeError(tr("editor.no_city", "This copy of the city data does not name its city (4dcitygml.json repo), so it cannot send a proposal. Open your copy of the city data from the hub."))
         not_moved = runtime.not_moved(self.root)   # before anything is fetched or written (B1)
         if not_moved:
             raise RuntimeError(not_moved)
@@ -1719,7 +1719,7 @@ class Repo:
             if others:
                 raise RuntimeError(tr(
                     "editor.err_data_dirty",
-                    "Files in your copy of the city's data have changes you have not sent: undo or send them first:\n{list}",
+                    "Files in your copy of the city data have changes you have not sent: undo or send them first:\n{list}",
                     list="\n".join(others[:10]),
                 ))
             # The tile itself holds nothing of the person's: a send never destroys what it did not write (F1)
@@ -1831,24 +1831,36 @@ class Repo:
                         pass
             if last.get("closed"):
                 result["earlierNote"] = tr("editor.earlier_closed", "Your earlier proposal (No. {n}) was closed: this one takes its place.", n=last["closed"])
-            elif last.get("not_closed") and past.get("receipt"):   # the kit does not say which issue it meant; without the copy's number there is nothing true to print
+            elif last.get("not_closed") and (last.get("earlier_receipt") or past.get("receipt")):   # without a number there is nothing true to print
                 result["earlierNote"] = tr("editor.earlier_not_closed", "Your earlier proposal (No. {n}) was left open: {why}",
-                                           n=past.get("receipt"), why=last["not_closed"])
+                                           n=last.get("earlier_receipt") or past.get("receipt"), why=last["not_closed"])
             return result
         own = next((r["receipt"] for r in replies if r["kind"] != "error" and r.get("receipt")), None)   # an issue of THIS send
         # the kit's failed look answers outcome-unknown with the earlier send's number (`earlier_receipt`): nothing was sent now
         looked = last["code"] == handover_app.UNKNOWN and not own and last.get("receipt") is not None and last.get("receipt") == past.get("receipt")
         if last["code"] == handover_app.UNKNOWN and not looked:   # it may have arrived: what is known, and what a second send does about it
+            if not own and last.get("receipt"):   # the issue exists, told by the error only: the copy keeps it as a progress reply's
+                own = last["receipt"]
+                try:
+                    runtime.update_copy(city, commit, receipt=own)
+                except OSError:
+                    pass
             raise SendError(tr("editor.err_send_unknown_number_replace", "The connection was lost while sending. Your proposal may have arrived "
                                "(No. {n}). Your edits remain on this screen. Wait a few minutes and look under \"My proposals\" in the hub before "
                                "you send it again: sending again makes a new proposal, and No. {n} may stay open.",
                                n=own) if own else
                             tr("editor.err_send_unknown_look", "The connection was lost while sending. Your proposal may have arrived. Your edits remain "
-                               "on this screen. If you send again, this computer first looks whether it arrived and sends nothing a second time if it did."), commit)
+                               "on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: sending "
+                               "again makes a new proposal."), commit)
         try:
             runtime.update_copy(city, commit, not_sent=True)   # nothing was sent: a later send that names this copy follows the one before it
         except OSError:
             pass
+        if looked:   # nothing was sent now, and whether the earlier send arrived is not known
+            raise SendError(tr("editor.err_send_look_failed", "Nothing was sent this time: this computer could not find out whether your earlier proposal "
+                               "(No. {n}) arrived. Your edits remain on this screen. Look under \"My proposals\" in the hub, or send again anyway: "
+                               "sending again makes a new proposal.",
+                               n=past["receipt"]), commit)
         if "size" in last:
             if edit.can_shrink:
                 raise SendError(tr("editor.err_too_large", "This proposal is too large to send ({size} KB; at most "

@@ -20,7 +20,7 @@ from interfaces import handover_pull_request as pr  # noqa: E402
 from interfaces import handover_reply, handover_run  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
 from workflow import issue_run  # noqa: E402
-from shared.gh_client import MAIL_WAIT  # noqa: E402
+from shared.gh_client import MAIL_WAIT, GitHubError  # noqa: E402
 from intake_world import BODY, REASON_HEADING, REPO, Intake  # noqa: E402
 from test_handover import ABOUT, a_later_version, blob, built, commit_id, refused  # noqa: E402
 
@@ -996,6 +996,19 @@ def test_a_fault_in_the_merge_text_after_the_pull_request_exists_ends_as_waits_n
     assert done["pull"] and done["merge"] == "waits" and "each by a login" in done["why"] and not w.hub.nodes[done["pull"]].get("auto")
 
 
+def test_a_failed_re_read_after_the_pull_request_exists_ends_as_waits_never_as_a_traceback(monkeypatch):
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    original = intake._merge_by_itself
+
+    def failing_read(*args, **kwargs):
+        monkeypatch.setattr(intake, "load", lambda *a, **k: (_ for _ in ()).throw(GitHubError(502, "bad gateway")))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(intake, "_merge_by_itself", failing_read)
+    done = w.take(w.reviewer, number)                      # the copy exists, GitHub fails on the re-read: it waits
+    assert done["pull"] and done["merge"] == "waits" and "bad gateway" in done["why"] and not w.hub.nodes[done["pull"]].get("auto")
+
+
 def test_clean_before_the_one_check_has_passed_asks_for_auto_merge_and_does_not_raise():
     w = Intake()                                                     # a repository that requires no check: CLEAN at once, the check not run
     number = w.post(w.ann, blob(4000))
@@ -1235,3 +1248,37 @@ def test_the_branch_of_a_copy_is_deleted_after_a_return_or_a_close_and_what_is_g
     w.hub.out_of_order = "/git/refs/heads/"
     note = intake.return_proposal(w.reviewer, REPO, fifth, ["quality"])
     assert note and "could not be deleted" in note and "\n" not in note and intake.load(w.admin, REPO, fifth)["returned"]
+
+
+def test_a_copy_left_open_on_a_closed_issue_is_found_and_let_go_with_nothing_written_on_the_issue():
+    w = Intake()
+    number, other, open_one = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2"), w.post(w.ann, blob(4000, "c"), gid="G3")
+    first, second, _third = (w.take(w.reviewer, n)["pull"] for n in (number, other, open_one))
+    w.hub.branches.add("docs/entrance")                                          # the city's own pull request, closing a closed issue: not a copy
+    w.admin.rest("POST", f"/repos/{REPO}/pulls", {"title": "Docs", "head": "docs/entrance", "base": "main", "body": pr.closes_line(number)})
+    for closed, who in ((number, w.ann), (other, w.bob)):
+        who.rest("PATCH", f"/repos/{REPO}/issues/{closed}", {"state": "closed"})
+    pulls = lambda: w.reviewer.rest("GET", f"/repos/{REPO}/pulls?state=open&per_page=50")      # noqa: E731
+    assert intake.forsaken(w.reviewer, REPO, pulls()) == [{"number": number, "pull": first}, {"number": other, "pull": second}]
+    branch = pr.branch(number, intake.load(w.admin, REPO, number)["head"])
+    assert branch in w.hub.branches and "auto" in w.hub.nodes[first]
+    sent, inner = [], w.reviewer.call
+
+    def call(at, token, how="GET", payload=None):
+        sent.append((how, at, (payload or {}).get("query", "") if at == "/graphql" else ""))
+        if how == "PATCH" and at.endswith(f"/pulls/{second}"):
+            return 502, {"message": "Bad Gateway"}, {}                           # the copy cannot be closed: it is being taken in
+        return inner(at, token, how, payload)
+    w.reviewer.call = call
+    issue = dict(w.hub.nodes[number])
+    assert intake.let_go(w.reviewer, REPO, number, first) is None
+    assert (w.hub.nodes[first]["state"], w.hub.nodes[first]["merged"], "auto" in w.hub.nodes[first]) == ("closed", False, False)
+    assert branch not in w.hub.branches
+    assert {k: w.hub.nodes[number][k] for k in ("state", "state_reason", "body", "title")} == {k: issue[k] for k in ("state", "state_reason", "body", "title")}
+    assert not [one for one in sent if f"/issues/{number}" in one[1] and one[0] != "GET"]       # nothing written on the issue: no comment, no change
+    assert [one[2].split("(")[0] for one in sent if one[0] == "POST" and one[1] == "/graphql" and "mutation" in one[2]] == ["mutation"]      # the auto-merge taken off, nothing else
+    refused(lambda: intake.let_go(w.reviewer, REPO, other, second), "already being taken in")
+    assert w.hub.nodes[second]["state"] == "open" and pr.branch(other, intake.load(w.admin, REPO, other)["head"]) in w.hub.branches
+    assert intake.forsaken(w.reviewer, REPO, pulls()) == [{"number": other, "pull": second}]
+    refused(lambda: intake.let_go(w.reviewer, REPO, open_one, _third), "the issue is open: nothing is done")
+    refused(lambda: intake.let_go(w.reviewer, REPO, open_one, second), "not an open copy made for issue")

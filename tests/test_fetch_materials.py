@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -127,8 +128,16 @@ class WhatAManifestMayNameAsAUri(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
             def read(self, n=-1): return b"x" * (n if n >= 0 else 10)
-        with mock.patch.object(fetch_materials, "_open", return_value=Reply()):
+        # the host check still runs, against a resolver that answers this one name with a public address
+        lookup = fetch_materials.socket.getaddrinfo
+        def resolve(host, *args, **kwargs):
+            if host == "example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+            return lookup(host, *args, **kwargs)
+        with mock.patch.object(fetch_materials.socket, "getaddrinfo", side_effect=resolve) as resolver, \
+                mock.patch.object(fetch_materials, "_open", return_value=Reply()):
             self.assertIn("size", self.refused("https://example.com/a.bin"))
+        self.assertIn("example.com", [c.args[0] for c in resolver.call_args_list])
 
 
 if __name__ == "__main__":

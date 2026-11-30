@@ -481,7 +481,10 @@ def _merge_by_itself(gh: GitHub, repo: str, number: int, pull: dict, head: str, 
     is merged at once, as `merge` does. {"merge": "auto" | "merged" | "waits", "why"}: "waits" when GitHub would not, for whatever
     reason (the repository does not allow auto-merge, the token may not): the copy stays published, and shows as stuck (`stuck`);
     GitHub's words are shown to the person and not read."""
-    again = load(gh, repo, number)
+    try:
+        again = load(gh, repo, number)
+    except GitHubError as exc:      # the copy exists: a failed re-read is "waits" too
+        return {"merge": "waits", "why": str(exc)}
     if again["returned"] or (again["closed"] and (again["pull"] or {}).get("state") != MERGED):
         _take_back(gh, repo, number, head)
         raise ValueError(_RETURNED_WHILE.format(number=number, what="handed back" if again["returned"] else "closed"))
@@ -600,6 +603,40 @@ def _drop_branch(gh: GitHub, repo: str, number: int, head: str) -> "str | None":
             return None
         return f"note: the branch {name} could not be deleted ({exc}): delete it on GitHub"
     return None
+
+
+def forsaken(gh: GitHub, repo: str, pulls: list) -> list:
+    """The published copies left open on a closed issue: of `pulls`, the open pull requests as GitHub's REST list gives them, those made
+    for an issue (`handover_pull_request.issue_of`, and tied to it) whose issue is closed. [{"number": the issue, "pull"}], the oldest issue
+    first. An issue that is gone (deleted) is not asked about here."""
+    found = []
+    for pull in pulls:
+        number = handover_pull_request.issue_of((pull.get("head") or {}).get("ref") or "", ((pull.get("head") or {}).get("repo") or {}).get("full_name") != repo)
+        if number is None or pull.get("state", "open") != "open" or not handover_pull_request.tied(number, pull.get("body")):
+            continue
+        try:
+            closed = gh.rest("GET", f"/repos/{repo}/issues/{number}")["state"] == "closed"
+        except GitHubError as exc:
+            if exc.status not in (404, 410):
+                raise
+            continue
+        if closed:
+            found.append({"number": number, "pull": pull["number"]})
+    return sorted(found, key=lambda one: one["number"])
+
+
+def let_go(gh: GitHub, repo: str, number: int, pull: int) -> "str | None":
+    """Close a published copy left open on a closed issue (`forsaken`) and delete its branch, as a return does (`_take_back`, `_drop_branch`);
+    nothing is written on the issue. Refused when the pull request is no open copy made for the issue or the issue is open; ValueError
+    from `_take_back` when the copy is being taken in already. Returns `_drop_branch`'s line."""
+    there = gh.rest("GET", f"/repos/{repo}/pulls/{pull}")
+    ref, fork = there["head"]["ref"], (there["head"].get("repo") or {}).get("full_name") != repo
+    if (handover_pull_request.issue_of(ref, fork) != number or there.get("state") != "open"
+            or gh.rest("GET", f"/repos/{repo}/issues/{number}")["state"] != "closed"):
+        raise ValueError(f"pull request #{pull} is not an open copy made for issue #{number}, or the issue is open: nothing is done")
+    head = ref[len(handover_pull_request.branch(number, "")):]     # the commit as the branch names it, which is all `branch` takes of it
+    _take_back(gh, repo, number, head)
+    return _drop_branch(gh, repo, number, head)
 
 
 def _joined(*notes: "str | None") -> "str | None":

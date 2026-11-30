@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 4dcitygml -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# 4D-CityGML PR Exchange Contract v5.0.0
+# 4D-CityGML PR Exchange Contract v5.1.0
 
 This document is the **machine contract** between the city data repositories
 and *any* client that sends them proposals — the official editors, your own
@@ -28,7 +28,7 @@ lists the resources provided to client developers.
 - The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as
   described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 - The contract is versioned with [Semantic Versioning](https://semver.org/)
-  (this is v5.0.0; v2.0.0 was the formalization of the previously internal
+  (this is v5.1.0; v2.0.0 was the formalization of the previously internal
   "exchange format v2"). A breaking change bumps the major version and is
   announced in the release notes of `4dcitygml/tools`; while cities are in
   production use it also gets a transition in which a city moves when it
@@ -577,9 +577,13 @@ becomes the pull request's title. The text for people in its body is the
 proposal's text and becomes the pull request's text; A1 applies to it, and it
 MUST NOT hold either mark below. The pull request holds both as plain words
 that GitHub makes nothing of: the title as one line (in a code span when it
-holds an `@`, a `#`, an `&`, a link, a bracket or a tag), the text in code blocks (the
+holds an `@`, a `#`, an `&`, a link, a bracket or a tag; at most 256 characters,
+the span included), the text in code blocks (the
 kit's own heading of the reason section stands between them), and the space
 after a closing keyword in the text is written as an entity (the table below).
+A text that would pass what a pull request holds once it is made so is cut, and
+`(Part of the text above is cut to fit what a pull request holds; the whole of
+it is in issue #{number}.)` follows it.
 The text of the issue and each text of the proposer's own comments are read in
 their current form, and count only when the last one who edited the text is the
 proposer, or nobody (GitHub names no editor of a text that was never edited), or
@@ -652,9 +656,13 @@ holds as follows:
 | `text` | No mark and no image data: an ordinary issue. Left alone, not listed |
 <!-- end -->
 
-An issue that is too costly to read (its edit histories need more than 40
-further requests, or more than 25 accounts wrote a line that reads as an OK or a
-return on it) is not read by the city's tools; a person looks at it on GitHub.
+An issue that is too costly to read (the edit histories of its text and of its
+author's comments need more than 40 further requests, or more than 25 accounts
+wrote a line that reads as an OK or a return on it) is not read by the city's
+tools; a person looks at it on GitHub. The proposal's own texts are read first;
+a comment of anyone else is read with the requests that are left and cannot
+make the issue too costly, and one that is not read to its end is named among
+the comments an admin removes, since it may hold image data.
 
 **The run on the issue.** A run of the city's workflow starts when the issue's
 author edits the issue's text or one of the author's own comments; nothing else
@@ -797,6 +805,9 @@ author wrote them:
   is closed first), is told by the line `Screening: closed` and its issue is
   closed as not planned. After a return and each of these closings the branch the
   copy was pushed to is deleted, when there is one.
+- A published copy that is still open on an issue that was closed is closed by
+  the city (auto-merge off, then closed) and its branch is deleted; nothing is
+  written on the issue. When the copy is being taken in already, it stays.
 - An admin of the city may delete the issue, for good. With a reason, the
   notice above is written first and the issue is deleted after the wait, so
   that its mail goes out. An admin never edits a proposal.
@@ -805,16 +816,17 @@ author wrote them:
   commit: at once when GitHub reports it clean and its one check has passed,
   else by GitHub's auto-merge once the check has passed. When GitHub does not
   take auto-merge (the repository does not allow it), the copy stays published
-  and shows as stuck, and the city's people merge it or close it. The pull
+  and shows as stuck, and the city's people merge it or close it, or publish
+  again from it, which asks GitHub again. The pull
   request:
 
 <!-- from handover_pull_request: fair-copy -->
 | Part | Value |
 |---|---|
 | Branch in the city repository, holding the proposer's commit unchanged | `intake/12-0123456789` (the issue, then the commit's first ten characters) |
-| Title | The issue's title, unchanged |
+| Title | The issue's title as one line (line breaks as spaces, a backtick as `'`), in a code span when it holds an `@`, a `#`, an `&`, a `<` or `>`, a bracket or a link; at most 256 characters, the span included, a longer one cut and ended with `...` |
 | Body, line 1 | `Closes #12` |
-| Body, after an empty line | The proposer's text; the space after a closing keyword is written as an entity, e.g. `` Closes&nbsp;#7 `` |
+| Body, after an empty line | The proposer's text in code blocks (the reason section's heading between them); the space after a closing keyword is written as an entity, e.g. `` Closes&nbsp;#7 ``; a text too long for a pull request is cut and followed by the note on the cut |
 | The one check | The head is the commit the issue's run judged and passed |
 | Merge commit, first line | `Merge pull request #34 from <owner>/intake/12-0123456789` (GitHub's own, for pull request 34) |
 | Merge commit, a trailer for each whose OK counted | `Reviewed-by: reviewer` |
@@ -846,7 +858,7 @@ Send a prepared proposal (written by the app).
 | `id` | text | yes | Chosen by the application; every reply carries it |
 | `repository` | text | yes | The city repository, as owner/name |
 | `proposal` | proposal | yes | The prepared proposal |
-| `earlier` | text | no | The commit id of the earlier send this one follows (the application keeps a copy of what it sent). The kit then looks whether the commit being sent has already arrived (an issue of this account in this repository that carries it as its head), and sends nothing if it has; a corrected commit is another commit and is sent |
+| `earlier` | text | no | The commit id of the earlier send this one follows (the application keeps a copy of what it sent). It is a send of the same building. The kit then looks whether the commit being sent has already arrived (an issue of this account in this repository that carries it as its head and holds all its data), and sends nothing if it has; a corrected commit is another commit and is sent |
 | `earlier_receipt` | number | no | The earlier send's receipt, when it is known (with `earlier`): that issue is read by its number for the look, and once this send is made the kit closes it (as not planned, no comment) if it is the account's own proposal of `earlier`, open, and still waits to be sent again. Without it the kit closes the issue its look found for `earlier`, under the same conditions |
 | `earlier_time` | text | no | When the earlier send was made (a time with its offset, like 2026-11-29T10:00:00Z or 2026-11-29T19:00:00+09:00): the kit looks among the issues made since the day before, in UTC; without it, among all of the account's. A look that cannot find out ends in the error outcome-unknown and nothing is sent: the person looks at the issues, or sends it again without `earlier` |
 <!-- end -->
@@ -910,6 +922,7 @@ A send is complete (written by the kit).
 | `id` | text | yes | The request's id |
 | `receipt` | number | yes | The receipt: ask for the state with it |
 | `commit` | text | yes | The id of the commit that was sent |
+| `earlier_receipt` | number | no | With not_closed: the earlier issue that was left open (`earlier_receipt`, or the one the look found for `earlier`) |
 | `arrived` | number | no | The commit being sent had arrived already: this is its receipt (`commit` is that commit), and nothing was sent now |
 | `closed` | number | no | The earlier issue (`earlier_receipt`, or the one the look found for `earlier`) the kit closed because this send replaces it |
 | `not_closed` | text | no | Why the earlier issue was not closed (it is missing, not the account's, not that send's, closed already, or not waiting to be sent again), in plain English; the send itself stands |
@@ -957,8 +970,10 @@ A request failed (written by the kit).
 **Sending again after a send.** A send that names an earlier one (`earlier`) first
 looks whether the commit being sent has already arrived, and sends nothing when it
 has: the reply is `sent` with `arrived`, the number of the issue that holds it as
-its head, and nothing was written now. A corrected commit is another commit and
-is sent. A send that names no earlier one does not look. With `earlier_receipt`
+its head, and nothing was written now. An issue that still waits for a part of
+its data (a send that was cut short) has not arrived: the commit is sent as a
+new issue, and that issue is dealt with as the earlier send, below. A corrected
+commit is another commit and is sent. A send that names no earlier one does not look. With `earlier_receipt`
 the look reads that one issue by its number; without it the look searches the
 account's issues in the repository, made since the day before `earlier_time` (a
 UTC date; all of them without `earlier_time`). It reads each issue's text as it
@@ -1150,6 +1165,23 @@ name free, no building trailers, the reason section still filled in (A1
 applies to every text).
 
 ## Contract changelog
+
+- **v5.1.0** (2026-12, with hub v3.1.0) — additive; every v5.0.0 client
+  stays valid. One line each:
+  - A12 (addition): the send's reply carries `earlier_receipt`, the number of
+    the earlier issue, beside `not_closed` when that issue was left open.
+  - A12: the fair copy's title and text are stated as the tools write them:
+    the title as one line, in a code span when needed, at most 256 characters;
+    a text too long for a pull request is cut and followed by a note.
+  - A12: the edit histories that make an issue too costly to read are those of
+    the proposal's own texts and its author's comments; a comment not read to
+    its end is named among those an admin removes.
+  - A12: a published copy left without auto-merge can be published again,
+    which asks GitHub again.
+  - A12: `earlier` is a send of the same building; "arrived" means an issue
+    that holds all its data, and a send that was cut short has not arrived.
+  - A12: a published copy still open on an issue that was closed is closed by
+    the city and its branch deleted; nothing is written on the issue.
 
 - **v5.0.0** (2026-11, with tools v3.0.0) — **breaking** for clients that
   send proposals. Every breaking change, one line each:

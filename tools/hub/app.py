@@ -142,7 +142,7 @@ BADGES = [
     (30, "🏛️", ("hub.badge_maintainer", "Maintainer class")),
     (10, "🌳", ("hub.badge_veteran", "Veteran")),
     (3, "🌿", ("hub.badge_regular", "Regular contributor")),
-    (1, "🌱", ("hub.badge_first", "First commit achieved")),
+    (1, "🌱", ("hub.badge_first", "First proposal taken in")),
     (0, "✨", ("hub.badge_newcomer", "Getting started (try sending a proposal)")),
 ]
 
@@ -320,8 +320,8 @@ class Hub(city_screen.Screen):
         token, login = self._session.github_login()
         empty = {"proposals": [], "issues": [], "merged": 0, "badge": badge_for(0)}
         if not nwo:   # a clone that names no city has no proposals anywhere (V1)
-            return {"ok": False, "reason": tr("hub.err_no_city", "This copy of the data does not name its city (4dcitygml.json repo). "
-                               "Open the city's copy, or make a new one from the setup screen."), "login": login or None, **empty}
+            return {"ok": False, "reason": tr("hub.err_no_city", "This copy of the city data does not name its city (4dcitygml.json repo). "
+                               "Open your copy of that city's data, or make a new one from the setup screen."), "login": login or None, **empty}
         if not token or not login:
             reason = tr("hub.err_gh_not_connected",
                         'GitHub is not connected (you can connect from "Connect to GitHub" '
@@ -531,6 +531,8 @@ class Handler(runtime.LocalHandler):
                     self._error(str(e))   # the screen says what failed (common.shortcut_failed)
             elif path == "/api/refresh":
                 self._json({"ok": True, **s.hub.contributions(force=True)})
+            elif m := re.fullmatch(r"/api/screen/(\d+)/maintain", path):
+                self._json(s.hub.screen_maintain(int(m.group(1)), body))
             elif re.fullmatch(r"/api/screen/\d+/(ok|merge|return|close|dismiss)", path):
                 _, _, _, number, action = path.split("/")
                 self._json(s.hub.screen_action(int(number), action, body))

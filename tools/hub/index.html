@@ -116,7 +116,7 @@
         <div class="reviewRow">
           <div class="reviewIcon">✅</div>
           <div class="reviewMeta"><b data-i18n="hub.review_entry_title">Review proposals per building</b>
-            <span data-i18n="hub.review_entry_desc">Look at the checks, the before and after values, the 3D view and the history, then give your OK.</span></div>
+            <span data-i18n="hub.review_entry_desc">Look at the automated checks, the before and after values, the 3D view and the history, then give your OK.</span></div>
           <a class="btnlink" href="/city-screen.html"><button class="primary" data-i18n="hub.review_open">Open the review screen</button></a>
         </div>
       </section>
@@ -208,9 +208,9 @@ function renderSyncLine(sync) {
   if (sync.state === 'pending') text = '… ' + t('hub.sync_checking', 'Checking for the latest city data …');
   else if (sync.state === 'up-to-date') text = '✅ ' + t('hub.sync_up_to_date', 'City data is up to date');
   else if (sync.state === 'updated' || sync.state === 'ref-moved') text = '✅ ' + t('hub.sync_updated', 'City data updated to the latest version');
-  else if (sync.state === 'offline') text = '⚠ ' + t('hub.sync_offline', 'Could not reach the city repository; using the local copy');
-  else if (sync.state === 'dirty') text = '⚠ ' + t('hub.sync_dirty', 'Local changes present; the city data was not updated');
-  else if (['error', 'no-city', 'not-a-clone'].includes(sync.state)) text = '⚠ ' + t('hub.sync_error', 'The city data could not be updated; the local copy is used');
+  else if (sync.state === 'offline') text = '⚠ ' + t('hub.sync_offline', 'Could not reach the city\'s repository; using your copy of the city data');
+  else if (sync.state === 'dirty') text = '⚠ ' + t('hub.sync_dirty', 'Your copy of the city data has changes not sent yet, so it was not updated');
+  else if (['error', 'no-city', 'not-a-clone'].includes(sync.state)) text = '⚠ ' + t('hub.sync_error', 'Your copy of the city data could not be updated; it is used as it is');
   else return '';
   return `<div><span class="k">${t('hub.stat_data', 'City data')}</span>${text}</div>`;
 }
@@ -353,16 +353,16 @@ function lineOf(it) {
   const reason = reasonOf(it);
   const line = {
     sending: t('hub.line_sending', 'Being sent: its data is not all in yet.'),
-    checking: t('hub.line_checking', 'Sent; the checks have not given a result yet.'),
-    screening: t('hub.line_screening', 'The checks found nothing to put right; the city\'s people look at it next.'),
+    checking: t('hub.line_checking', 'Sent; the automated checks have not given a result yet.'),
+    screening: t('hub.line_screening', 'The automated checks found nothing to put right; the city\'s people look at it next.'),
     public: t('hub.line_public', 'The city accepted it for publication; it is taken in when it is merged.'),
-    merged: t('hub.line_merged', 'Taken into the city\'s data.'),
-    stalled: t('hub.line_stalled', 'The checks did not finish. Nothing follows by itself: send the proposal again. The cause may lie with the city; if it fails again, ask the city.'),
-    failed: t('hub.line_failed', 'The checks found something to put right (see below). Put it right and send the proposal again.'),
+    merged: t('hub.line_merged', 'Taken into the city data.'),
+    stalled: t('hub.line_stalled', 'The automated checks did not finish. Nothing follows by itself: send the proposal again. The cause may lie with the city; if it fails again, ask the city.'),
+    failed: t('hub.line_failed', 'The automated checks found something to put right (see below). Put it right and send the proposal again.'),
     returned: t('hub.line_returned', 'The city handed it back: {reason}. Send the proposal again.', { reason }),
     closed: t('hub.line_closed', 'It was not taken up. Send the proposal again.'),
-    nothing_sent: t('hub.line_nothing_sent', 'Nothing was sent: the checks on this computer stopped it. Open it again, put it right and send it.'),
-    may_not_have_arrived: t('hub.line_may_not_have_arrived', 'It may not have arrived. Open it again and send it; if it did arrive, you are told and nothing is sent twice.'),
+    nothing_sent: t('hub.line_nothing_sent', 'Nothing was sent: the check before sending stopped it. Open it again, put it right and send it.'),
+    may_not_have_arrived: t('hub.line_may_not_have_arrived', 'It may not have arrived. Wait a few minutes and look at this list again; if it is still shown like this, open it again and send it: sending again makes a new proposal.'),
   }[it.status] || '';
   if (it.next !== 'again' || it.open) return line;
   const notKept = t('hub.line_not_kept', 'This proposal is not kept on this computer: make the change again in the editor.');
@@ -389,7 +389,7 @@ function rows(items, kind) {
       `<span class="ttl">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</span>` +
       `${copy}${proposal ? againPart(it) : ''}${reply}${statePill(it, proposal)}<span class="muted">${ago(it.updated)}</span></div>` +
       (proposal && lineOf(it) ? `<div class="line">${lineOf(it)}</div>` : '') +
-      (found ? `<details class="found"><summary>${t('hub.proposal_result', 'What the checks found')}</summary><pre>${esc(it.reason)}</pre></details>` : '');
+      (found ? `<details class="found"><summary>${t('hub.proposal_result', 'What the automated checks found')}</summary><pre>${esc(it.reason)}</pre></details>` : '');
   }).join('');
 }
 // Start the editor on the copy of what was sent, as "Launch" starts it, with the copy in the address

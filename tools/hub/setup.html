@@ -96,7 +96,7 @@ function screenConnect(s) {
     return {
       html: `<h1>${t('hub.setup_noclient_title', 'Connect to GitHub')}</h1>
         <p class="lead">${t('hub.setup_noclient_lead',
-          "This tool's GitHub connection settings are not configured yet. Please contact the distributor.")}</p>
+          "This tool has no GitHub connection settings. Install the tools again with the one line in the city's README.")}</p>
         <details open><summary>${t('hub.setup_noclient_diy_summary', 'If you configure it yourself')}</summary><div class="in">
           ${t('hub.setup_noclient_diy_body',
             'Place <code>preset.json</code> in the program folder, next to <code>hub.py</code>, and write <code>{"oauthClientId": "…"}</code>. On a machine already signed in with the GitHub CLI (<code>gh</code>), you can continue as is.')}
@@ -129,7 +129,7 @@ function screenConnect(s) {
   // used silently — not a connection saved earlier, not the GitHub CLI of this computer.
   // The scope of what will be authorized is stated on this screen, before any choice.
   const scope = t('hub.setup_connect_scope',
-    '<b>What you will authorize:</b> this tool asks GitHub for the <b>public_repo</b> permission — read and write access to the <b>public</b> repositories of your account. It is used only to send your proposals to the city and to follow them; private repositories are not covered. The connection key is stored only on this computer (in a file readable by your account alone) and you can revoke it anytime under GitHub → Settings → Applications.');
+    '<b>What you will authorize:</b> this tool asks GitHub for the <b>public_repo</b> permission — read and write access to the <b>public</b> repositories of your account. It is used only to send your proposals to the city\'s repository as issues and to follow them; private repositories are not covered. The connection key is stored only on this computer (in a file readable by your account alone) and you can revoke it anytime under GitHub → Settings → Applications.');
   const choices = [];
   const saved = new Set((s.accounts || []).map(a => a.toLowerCase()));
   // The computer's CLI sign-in is offered only when that account is not already saved
@@ -152,11 +152,11 @@ function screenConnect(s) {
     html: `<h1>${t('hub.account_title', 'Which GitHub account should this city use?')}</h1>
       ${unreachable}
       <p class="lead">${t('hub.account_lead',
-        'Each city uses one GitHub account: your proposals are sent with it. The choice is remembered for this city on this computer; you can change it later under Settings.')}</p>
+        'Your proposals are sent with the GitHub account you choose here. The choice is remembered for this city on this computer; you can change it later under Settings.')}</p>
       <div class="choices">${choices.join('')}</div>
       <div class="safe">${scope}</div>
       <div class="safe">${t('hub.setup_connect_note',
-        'No GitHub account yet? {link} (an e-mail address and a password), then come back to this tab and press "Connect another GitHub account".',
+        'No GitHub account yet? {link} (an email address and a password), then come back to this tab and press "Connect another GitHub account".',
         {link: `<a href="https://github.com/signup" target="_blank" rel="noopener">${t('hub.setup_signup', 'Create one for free on GitHub')}</a>`})}</div>
       ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
     nav: `<span class="hint">${t('hub.account_hint', 'Press one of the choices above.')}</span>`,
@@ -176,9 +176,9 @@ function screenLegacy(s) {
   if (l.plainStore) wrote.push(t('hub.legacy_plain_store', 'a plain-text credential file'));
   if (wrote.length) rows.push([t('hub.legacy_row_wrote', 'Written into Git by an earlier version'), wrote.join(', ')]);
   return {
-    html: `<h1>${t('hub.legacy_title', 'Hand-over from the earlier version')}</h1>
+    html: `<h1>${t('hub.legacy_title', 'Handover from the earlier version')}</h1>
       <p class="lead">${t('hub.legacy_lead',
-        'From this version on, each city chooses its own GitHub account, and the name used in your edits is written inside the city data folder. The Git settings of this computer are not changed. The next screen asks which account this city should use.')}</p>
+        'From this version on, each city chooses its own GitHub account, and the name used in your edits is written inside the data folder of this city. The Git settings of this computer are not changed. The next screen asks which account this city should use.')}</p>
       <table class="kv">${rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join('')}</table>
       ${wrote.length ? `<label class="safe"><input type="checkbox" id="legacyRemove" checked> ${t('hub.legacy_remove',
         'Remove what the earlier version wrote into Git (only that; your own Git identity and sign-ins stay).')}</label>` : ''}
@@ -205,9 +205,9 @@ function screenClone(s) {
   // The city's repository cannot be reached with this account (#96: invite-only, not published yet, offline)
   if (s.access === false) {
     return {
-      html: `<h1>${t('hub.setup_noaccess_title', 'The source data cannot be reached')}</h1>
+      html: `<h1>${t('hub.setup_noaccess_title', 'The city data cannot be reached')}</h1>
         <p class="lead">${t('hub.setup_noaccess_lead',
-          'The GitHub connection is done, but the data repository <b>{url}</b> could not be reached. It may not be published yet, or the network may be down. Contact the city\'s people, or try again later.',
+          'The GitHub connection is done, but the city\'s repository <b>{url}</b> could not be reached. It may not be published yet, or the network may be down. Contact the city\'s people, or try again later.',
           {url: esc(UPSTREAM)})}</p>
         ${authNotice}
         ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
@@ -220,7 +220,7 @@ function screenClone(s) {
         <p class="lead">${t('hub.setup_git_missing_lead',
           'Git is missing. On macOS, run <code>xcode-select --install</code> in Terminal and follow the dialog. Then start the tools again: {command}', {command: `<code>${esc(START)}</code>`})}</p>
         <div class="err">${t('hub.setup_git_missing_win',
-          'If this screen appears on the Windows edition, the distributed files are incomplete; please contact the distributor.')}</div>`,
+          'If this screen appears on the Windows edition, the downloaded files are incomplete. Run the one line in the city\'s README again to install the tools again.')}</div>`,
       nav: `<span class="hint">${t('hub.setup_git_missing_hint', 'After preparing, setup resumes where you left off')}</span>`,
     };
   }

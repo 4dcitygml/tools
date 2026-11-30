@@ -1,5 +1,5 @@
 {
-  "tex.title": "CityGML Texture Editor",
+  "tex.title": "Texture Editor",
   "tex.hint_pick_mesh": "Select a tile",
   "tex.loading": "Loading…",
   "tex.pane3d_empty": "Select a building to see it in 3D (click a LOD2 face to select that face)",
@@ -44,7 +44,7 @@
   "tex.btn_pr": "Send proposal",
   "tex.modal_title_update": "Send proposal (texture update)",
   "tex.modal_title_new": "Send proposal (new textures)",
-  "tex.reason_label": "Reason / supporting details (e.g. shooting date; included in the proposal)",
+  "tex.reason_label": "Reason and evidence (e.g. shooting date; included in the proposal)",
   "tex.reason_placeholder": "e.g. Updated with facade photos taken on site in 2026-07 (appearance after renovation)",
   "tex.btn_cancel": "Cancel",
   "tex.load_error": "Load error: ",
@@ -69,9 +69,9 @@
   "tex.h1_tone_label": "｜{label}",
   "tex.header_tile_info": "Tile {code} ({n} buildings)",
   "tex.tone_display": "Display tone",
-  "tex.tone_submit": "Submitted tone",
+  "tex.tone_submit": "Tone to send",
   "tex.tone_aria_display": "Display tone for {label} {version}",
-  "tex.tone_aria_submit": "Submitted tone for {label} {version}",
+  "tex.tone_aria_submit": "Tone to send for {label} {version}",
   "tex.wall_name": "Wall {id}",
   "tex.roof_name": "Roof etc. {n}",
   "tex.wall_card_label": "Wall {id} ({n} faces, {w}×{h} m)",
@@ -124,7 +124,7 @@
   "tex.confirm_faces": "Faces changed",
   "tex.btn_send_confirmed": "Send as shown",
   "tex.err_copy_unreadable": "The images of that proposal can no longer be read on this computer, so it cannot be opened here: make the change again.",
-  "tex.err_copy_building": "The building of that proposal is no longer in the data on this computer.",
+  "tex.err_copy_building": "The building of that proposal is no longer in your copy of the city data.",
   "tex.copy_left": "Not taken over: face {pid} (it is no longer in the atlas it was changed in).",
-  "pr.rights_agreed": "The submitter agreed to the city's data contribution policy ([Data Contribution Policy]({url}) {version})."
+  "pr.rights_agreed": "The proposer agreed to the city's data contribution policy ([Data Contribution Policy]({url}) {version})."
 }

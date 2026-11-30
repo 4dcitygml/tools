@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title data-i18n="editor.title">CityGML Attribute Editor</title>
+<title data-i18n="editor.title">Attribute Editor</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -134,7 +134,7 @@
 <div id="app">
   <div id="header">
     <img id="cityLogo" src="/city-logo" alt="" style="display:none" onload="this.style.display=''">
-    <h1 data-i18n="editor.title">CityGML Attribute Editor</h1>
+    <h1 data-i18n="editor.title">Attribute Editor</h1>
     <span id="headerInfo" data-i18n="editor.hint_pick_mesh">Select a blue square on the map in the top left</span>
     <span id="gitStatus"></span>
   </div>
@@ -185,7 +185,7 @@
 <div id="modalBack">
   <div id="modal">
     <h2 data-i18n="editor.modal_title">Send your proposal to the city</h2>
-    <div class="sub" data-i18n="editor.modal_sub">The source data is not modified directly; a readable summary for the city's people is generated from the selected sources and the before/after values.</div>
+    <div class="sub" data-i18n="editor.modal_sub">The city data is not changed directly; a readable summary for the city's people is generated from the selected sources and the before/after values.</div>
     <div class="sub" id="modalTarget"></div>
     <div id="prPreview"></div>
     <table id="modalTable"><thead><tr><th data-i18n="editor.th_item">Item</th><th data-i18n="editor.th_old">Before</th><th data-i18n="editor.th_new">After</th><th data-i18n="editor.th_source">Source</th></tr></thead><tbody></tbody></table>
@@ -198,7 +198,7 @@
       <button id="btnPretest" data-i18n="editor.btn_pretest">Check before sending</button>
       <button id="btnReview" class="primary" disabled data-i18n="editor.btn_review">Review before sending</button>
       <button id="btnSubmit" class="primary" disabled style="display:none" data-i18n="editor.btn_send_confirmed">Send as shown</button>
-      <button id="btnDoneClose" class="primary" style="display:none;" data-i18n="editor.btn_done_close">Close and return to the attribute editor</button>
+      <button id="btnDoneClose" class="primary" style="display:none;" data-i18n="editor.btn_done_close">Close and return to the Attribute Editor</button>
     </div>
     <div id="modalResult"></div>
   </div>
@@ -820,7 +820,7 @@ $('btnPr').onclick = () => {
   // the reason is written from the sources the proposer chose, and what the proposer writes is optional notes; a city whose data
   // records no source per attribute has nothing to write it from, so the reason is asked (the server decides the same: _pretest)
   const reasonAsked = !selected.src;
-  $('prReasonLabel').textContent = reasonAsked ? t('editor.reason_label', 'Reason and supporting evidence (required)')
+  $('prReasonLabel').textContent = reasonAsked ? t('editor.reason_label', 'Reason and evidence (required)')
                                                : t('editor.notes_label', 'Notes for the city\'s people (optional)');
   $('prReason').placeholder = reasonAsked ? t('editor.reason_placeholder', 'e.g. survey date, URLs of documents you checked, anything the city\'s people should know')
                                           : t('editor.notes_placeholder', 'e.g. survey date, a link to a document, anything the city\'s people should know. The reason itself is written from the sources you chose.');

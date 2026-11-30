@@ -85,8 +85,15 @@ class _City(unittest.TestCase):
         event.write_text(json.dumps({"pull_request": {"number": 1, "title": title, "body": body, "labels": [],
                                                       "head": {"ref": "intake/1-x", "sha": head}, "base": {"sha": self.base}}}),
                          encoding="utf-8")
+        # the scripts start `python` (else `python3`) from PATH: here that is the interpreter running the tests, with its
+        # packages, not whichever python this computer has first on PATH (whose packages may live under HOME)
+        interpreter = Path(self.temp.name) / "interpreter"
+        interpreter.mkdir(exist_ok=True)
+        (interpreter / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        (interpreter / "python").chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "CITYGML_"))}
-        env.update(TOOLS_DIR=str(REPO_ROOT), GITHUB_EVENT_PATH=str(event), RUNNER_TEMP=str(rt), GITHUB_OUTPUT=str(rt / "output"))
+        env.update(TOOLS_DIR=str(REPO_ROOT), GITHUB_EVENT_PATH=str(event), RUNNER_TEMP=str(rt), GITHUB_OUTPUT=str(rt / "output"),
+                   PATH=str(interpreter) + os.pathsep + os.environ.get("PATH", ""))
         done = subprocess.run(["bash", str(REPO_ROOT / "ci" / "pr_analysis_main.sh")], cwd=self.city, env=env,
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])

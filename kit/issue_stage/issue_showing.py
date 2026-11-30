@@ -78,7 +78,7 @@ def followed(listed: list) -> dict:
             for newer in [next((g["number"] for g in group[:place] if g["author"] == got["author"]), None)] if newer}
 
 
-COMMENTS = "comment(s) with image data that is not the proposal's"      # anyone else's, or the proposer's besides the data
+COMMENTS = "comment(s) with image data that is not the proposal's, or with a history too long to read"      # anyone else's, or the proposer's besides the data
 RUN = "the run on the issue (the gate): {stands}"
 NO_RESULT = "no result yet for this commit"
 OWN_LOOK = "this computer's own look at the commit (not the gate):"

@@ -57,9 +57,9 @@ class TestContractDocMatchesCode(unittest.TestCase):
     contract must be updated in the same change."""
 
     def test_version_and_rfc2119(self):
-        self.assertIn("Exchange Contract v5.0.0", DOC)   # current version (title)
-        self.assertIn("(this is v5.0.0;", DOC)
-        for published in ("v4.0.0", "v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
+        self.assertIn("Exchange Contract v5.1.0", DOC)   # current version (title)
+        self.assertIn("(this is v5.1.0;", DOC)
+        for published in ("v5.0.0", "v4.0.0", "v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
             self.assertIn(f"**{published}**", DOC)
 
     def test_city_repository_scope_a11(self):

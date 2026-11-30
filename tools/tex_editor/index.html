@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title data-i18n="tex.title">CityGML Texture Editor</title>
+<title data-i18n="tex.title">Texture Editor</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -82,7 +82,7 @@
 <div id="app">
   <div id="header">
     <img id="cityLogo" src="/city-logo" alt="" style="display:none" onload="this.style.display=''">
-    <h1 data-i18n="tex.title">CityGML Texture Editor</h1>
+    <h1 data-i18n="tex.title">Texture Editor</h1>
     <span id="headerInfo" data-i18n="tex.hint_pick_mesh">Select a tile</span>
   </div>
   <div id="left">
@@ -208,7 +208,7 @@
     <h2 data-i18n="tex.modal_title_update">Send proposal (texture update)</h2>
     <div class="sub" id="modalTarget"></div>
     <div id="modalFaces"></div>
-    <label style="font-weight:600; font-size:12px;" data-i18n="tex.reason_label">Reason / supporting details (e.g. shooting date; included in the proposal)</label>
+    <label style="font-weight:600; font-size:12px;" data-i18n="tex.reason_label">Reason and evidence (e.g. shooting date; included in the proposal)</label>
     <textarea id="prReason" data-i18n-placeholder="tex.reason_placeholder" placeholder="e.g. Updated with facade photos taken on site in 2026-07 (appearance after renovation)"></textarea>
     <label style="display:block; margin-top:10px; font-size:12px; line-height:1.6;">
       <input type="checkbox" id="ccAgree" style="vertical-align:-2px">
@@ -574,7 +574,7 @@ function appendFlatComparison(label, pids, beforeFactory, afterFactory) {
     toneControl.className = 'flatToneControl';
     const toneText = document.createElement('span');
     toneText.textContent = version === 'before'
-      ? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Submitted tone');
+      ? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Tone to send');
     const toneInput = document.createElement('input');
     toneInput.type = 'range';
     toneInput.min = '-50';
@@ -584,7 +584,7 @@ function appendFlatComparison(label, pids, beforeFactory, afterFactory) {
     toneInput.setAttribute('aria-label', version === 'before'
       ? t('tex.tone_aria_display', 'Display tone for {label} {version}',
           { label, version: caption.textContent })
-      : t('tex.tone_aria_submit', 'Submitted tone for {label} {version}',
+      : t('tex.tone_aria_submit', 'Tone to send for {label} {version}',
           { label, version: caption.textContent }));
     const toneOutput = document.createElement('output');
     const showToneValue = value => {

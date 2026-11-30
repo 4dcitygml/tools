@@ -6,7 +6,8 @@ nothing a browser receives may change).
 
 A real hub HTTP server over a fixture clone, GitHub stubbed: the setup screen without a clone,
 then the dashboard, the city's screen and settings screens with an account and a clone, and every GET the
-screens make. Machine-specific parts (the temporary HOME, git and Python, the port, local clock times) are normalised.
+screens make. No city is read on the network: the screen's own clone of the city (its intake clone) is made
+here from the fixture, so what the city declares is what the fixture declares. Machine-specific parts (the temporary HOME, git and Python, the port, local clock times) are normalised.
 Regenerate after an intended change: CITYGML_SNAPSHOT_WRITE=1.
 """
 from __future__ import annotations
@@ -111,7 +112,8 @@ class TestScreenSnapshot(unittest.TestCase):
         (root / "city/udx/bldg/53394611_bldg_6697_op.gml").write_text(GML, encoding="utf-8")
         (root / "4dcitygml.json").write_text(json.dumps({
             "repo": NWO, "dialect": "plateau", "data_dirs": ["city"], "lang": "en",
-            "name": {"en": "Tokyo Station (practice)"}}), encoding="utf-8")
+            "name": {"en": "Tokyo Station (practice)"},
+            "proposal_reviewers": 3}), encoding="utf-8")   # neither the intake's own number (2) nor any real city's: the row's "needed" is the fixture's
         git = ["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
         subprocess.run([*git, "remote", "add", "origin", f"https://github.com/{NWO}.git"], check=True)
@@ -119,6 +121,11 @@ class TestScreenSnapshot(unittest.TestCase):
         subprocess.run([*git, "commit", "-q", "-m", "initial"], check=True,
                        env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
                             "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"})
+        # the city as the screen fetches it: its intake clone exists already, a bare clone of the fixture (Screen._intake_clone
+        # then clones nothing, and the fetch of the city's main reads the fixture)
+        intake = self.home / ".citygml" / "intake" / NWO.replace("/", "__")
+        intake.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--bare", "--no-tags", str(root), str(intake)], check=True)
         return root
 
     def screens(self) -> dict:
@@ -132,7 +139,6 @@ class TestScreenSnapshot(unittest.TestCase):
             seen[p] = self.get(p)
         return seen
 
-    @unittest.skip("the city's screen in this test clones the public practice city, so the record follows that city's settings; skipped until the test reads a fixture")
     def test_the_screens_are_as_recorded(self):
         seen = json.loads(json.dumps(self.screens(), ensure_ascii=False))
         if os.environ.get("CITYGML_SNAPSHOT_WRITE"):

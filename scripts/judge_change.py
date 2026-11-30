@@ -769,9 +769,9 @@ def noted(rows: list) -> list:
 
 
 # What a person who sends is told (defaults in English; the editors look these up in their catalog).
-NOT_SENT = "Your proposal was not sent: a check found something to put right. Put it right and send again."
-NOTES = "Sent. The checks noted the following; it does not hold your proposal up:"
-NOT_RUN = "Your proposal was not sent: the checks could not be run on this computer.\n{error}"
+NOT_SENT = "Your proposal was not sent: the check before sending found something to put right. Put it right and send again."
+NOTES = "Sent. The check before sending noted the following; it does not hold your proposal up:"
+NOT_RUN = "Your proposal was not sent: the check before sending could not be run on this computer.\n{error}"
 
 
 def findings(row: dict) -> list:

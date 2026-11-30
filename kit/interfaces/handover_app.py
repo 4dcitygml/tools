@@ -73,8 +73,9 @@ MESSAGES = {
         ("id", TEXT, True, "Chosen by the application; every reply carries it", None),
         ("repository", TEXT, True, "The city repository, as owner/name", REPOSITORY),
         ("proposal", "proposal", True, "The prepared proposal", None),
-        ("earlier", TEXT, False, "The commit id of the earlier send this one follows (the application keeps a copy of what it sent). The kit then looks whether the commit "
-                                 "being sent has already arrived (an issue of this account in this repository that carries it as its head), and sends nothing if it has; "
+        ("earlier", TEXT, False, "The commit id of the earlier send this one follows (the application keeps a copy of what it sent). It is a send of the same building. "
+                                 "The kit then looks whether the commit being sent has already arrived (an issue of this account in this repository that carries it as its "
+                                 "head and holds all its data), and sends nothing if it has; "
                                  "a corrected commit is another commit and is sent", COMMIT),
         ("earlier_receipt", NUMBER, False, "The earlier send's receipt, when it is known (with `earlier`): that issue is read by its number for the look, and once this send is made "
                                            "the kit closes it (as not planned, no comment) if it is the account's own proposal of `earlier`, open, and still waits to be sent again. "
@@ -109,6 +110,7 @@ MESSAGES = {
         ("id", TEXT, True, "The request's id", None),
         ("receipt", NUMBER, True, "The receipt: ask for the state with it", None),
         ("commit", TEXT, True, "The id of the commit that was sent", None),
+        ("earlier_receipt", NUMBER, False, "With not_closed: the earlier issue that was left open (`earlier_receipt`, or the one the look found for `earlier`)", None),
         ("arrived", NUMBER, False, "The commit being sent had arrived already: this is its receipt (`commit` is that commit), and nothing was sent now", None),
         ("closed", NUMBER, False, "The earlier issue (`earlier_receipt`, or the one the look found for `earlier`) the kit closed because this send replaces it", None),
         ("not_closed", TEXT, False, "Why the earlier issue was not closed (it is missing, not the account's, not that send's, closed already, or not waiting to be sent again), in plain English; the send itself stands", None)]),

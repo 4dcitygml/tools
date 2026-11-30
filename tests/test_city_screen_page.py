@@ -48,7 +48,7 @@ global.api = async (path, body) => { calls.push(path); if (body) sent.push([path
 const hold = (...paths) => paths.forEach(path => { let release; held[path] = new Promise(r => { release = r; }); held[path].release = release; });
 const tick = () => new Promise(r => setTimeout(r, 0));
 const letGo = path => { const gate = held[path]; delete held[path]; gate.release(); };
-eval(SCRIPT + '\n;globalThis.__t = {load, select, act, renderActions, syncAnswers, renderViews, noGl: () => { gl = false; }, get current() { return current; }, get queue() { return queue; }, set queue(v) { queue = v; }};');
+eval(SCRIPT + '\n;globalThis.__t = {load, select, act, maintain, renderActions, syncAnswers, renderViews, noGl: () => { gl = false; }, get current() { return current; }, get queue() { return queue; }, set queue(v) { queue = v; }};');
 const panel = d => { const h = __t.renderActions(d); return {html: h, ok: h.includes('id="ok"'), ret: h.includes('id="return"'), radios: (h.match(/class="ans"/g) || []).length, text: h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}; };
 """
 
@@ -82,7 +82,7 @@ class TestCityScreenPage(unittest.TestCase):
   console.log(JSON.stringify({done: panel({...detail, oks: ['me', 'x']}), other: panel({...detail, oks: ['x', 'y']}), waiting: panel({...detail, oks: ['me']})}));
 })();""")
         self.assertEqual((out["done"]["ok"], out["done"]["radios"]), (True, 8))
-        self.assertIn("but the proposal was not published", out["done"]["text"])
+        self.assertIn("Publishing stopped before it finished", out["done"]["text"])
         self.assertNotIn("OKs still missing", out["done"]["text"])
         self.assertNotIn("was not published", out["other"]["text"] + out["waiting"]["text"])
         self.assertFalse(out["waiting"]["ok"])
@@ -430,6 +430,27 @@ class TestCityScreenPage(unittest.TestCase):
             self.assertEqual("done @a, @b" in html, key != "ok:published", key)                      # what was done stays (the last OK: the sentence of the catalog says it all)
             self.assertIn("Select a proposal on the left", html, key)
         self.assertEqual(nxt["ok:"].count("<br>"), 1)                                                 # an outcome not told adds no sentence
+
+    def test_the_maintenance_button_shows_only_with_cases_and_walks_them_one_at_a_time_until_cancel(self):
+        out = run("""(async () => {
+  const r = {};
+  await __t.load(); r.none = els.maintain.hidden;
+  let cases = [{number: 3, pull: 30}, {number: 4, pull: 40}, {number: 6, pull: 60}];
+  const inner = api; global.api = async (path, body) => path === '/api/screen' ? {...await inner(path), maintenance: cases}
+    : path.endsWith('/maintain') ? (sent.push([path, body]), path === '/api/screen/3/maintain' ? Promise.reject(new Error('being taken in')) : {ok: true, note: null}) : inner(path, body);
+  await __t.load(); r.shown = [els.maintain.hidden, els.maintain.textContent];
+  const asked = [], alerted = []; let answers = [true, true, false];
+  global.confirm = m => { asked.push(m); return answers.shift(); }; global.alert = m => alerted.push(m);
+  await __t.maintain();
+  r.asked = asked; r.alerted = alerted; r.sent = sent;
+  console.log(JSON.stringify(r));
+})();""")
+        self.assertTrue(out["none"])                                                                    # no case: no button
+        self.assertEqual(out["shown"], [False, "Maintenance (3)"])
+        self.assertEqual(out["asked"][0], "Issue #3 was closed, but its published copy (pull request #30) is still open. Close the published copy and delete the copy's branch in the city's repository?")
+        self.assertEqual(len(out["asked"]), 3)                                                          # one confirmation a case, in order
+        self.assertEqual(out["sent"], [["/api/screen/3/maintain", {"pull": 30}], ["/api/screen/4/maintain", {"pull": 40}]])      # Cancel on the third stops the walk
+        self.assertEqual(out["alerted"], ["Not done: being taken in"])                                  # a copy being taken in is said, and the walk goes on
 
 
 if __name__ == "__main__":

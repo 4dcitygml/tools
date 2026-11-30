@@ -228,7 +228,7 @@ class TestPrBranchBase(_SyncFixture):
             GML.replace(">2<", ">5<"))
         with self.assertRaises(ValueError) as ctx:
             self.repo.create_pr(self.payload)
-        self.assertIn("updated in the city repository", str(ctx.exception))
+        self.assertIn("updated in the city's repository", str(ctx.exception))
         # main was synced so that a page reload serves the latest bytes
         self.assertEqual(git(self.clone, "rev-parse", "main"), new)
         self.assertEqual(self.repo._tile_cache, {})
