@@ -208,7 +208,8 @@ def _answered(gh, repo: str, clone: str, number: int, action: str, answers: dict
 
 def act(gh, repo: str, clone: str, number: int, action: str, *, reviewed: str = "", reasons: list = (), answers: "dict | None" = None,
         needed: "int | None" = None, checks=None, reviewers=None, kept: "dict | None" = None) -> dict:
-    """Do one of laid.ACTIONS for an issue: {"text": what is said of it, "note": a line for its writer or None}. `checks`
+    """Do one of laid.ACTIONS for an issue: {"text": what is said of it, "note": a line for its writer or None}, and for an `ok` that published also
+    {"merge": as issue_intake.publish says it}. `checks`
     and `reviewers` are the entry's (issue_receiving.CHECKS, REVIEWERS); `needed` only for `ok`. `answers` is the screen's
     {point: "yes" | "no"} (`_answered`): a dict, empty when nothing is answered; None on the command line, which names the
     reasons itself. `kept` is what `content` keeps: an action that changes the proposal's state (the last OK, a merge, a return,
@@ -225,7 +226,7 @@ def act(gh, repo: str, clone: str, number: int, action: str, *, reviewed: str = 
             return {"text": f"your OK is written; {len(done['looked'])} of {done['needed']} have looked: {_names(done['looked'])}{changed}", "note": None}
         drop(kept, number)
         later = {"auto": MERGES_BY_ITSELF, "merged": MERGED_AT_ONCE}.get(done["merge"]) or WAITS.format(why=shown(done.get("why", ""), line=True))
-        return {"text": f"pull request #{done['pull']} {done['url'] or ''}: {later}", "note": None}
+        return {"text": f"pull request #{done['pull']} {done['url'] or ''}: {later}", "note": None, "merge": done["merge"]}
     if action == "dismiss":
         if number not in followed(issue_intake.intake_list(gh, repo, closed=False)[0]):
             raise ValueError(NOT_FOLLOWED.format(number=number))

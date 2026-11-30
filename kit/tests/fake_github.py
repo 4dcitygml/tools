@@ -43,11 +43,13 @@ pull requests in a repository (`repo:`, `author:`, `type:`), the latest updated 
 at a time; `userContentEdits(last:1)` is the oldest version of a text. A pull request answered
 by its number carries no checks here (no workflow runs in this GitHub).
 
-The merge of a pull request (`PUT .../pulls/{n}/merge`), assumed from GitHub's documentation and to try
-on GitHub: it needs write permission; `sha` must be the head, else 409; a pull request that is not open,
+The merge of a pull request (GraphQL `mergePullRequest`), assumed from GitHub's documentation and to try
+on GitHub: it needs write permission; `expectedHeadOid` must be the head; a pull request that is not open,
 or one that a rule of the repository holds back (`merge_refused`: GitHub's own words, as a required
-approval), is answered 405; the title and the message handed in become the merge commit's (`merge` of
-the pull request, as it was asked). A pull request answered at its own path names its head: the
+approval), is answered with an error; the title, the message and `authorEmail` handed in become the merge
+commit's (`merge` of the pull request, as it was asked). `email_refused` is what is said, here and to
+auto-merge, when the address is not accepted. A request without an address is answered with an error here
+(GitHub would choose one itself). A pull request answered at its own path names its head: the
 branch, the commit (`heads`, or `head_of` asks a real repository) and the repository it comes from.
 
 Auto-merge (GraphQL `enablePullRequestAutoMerge`, and `disablePullRequestAutoMerge` which takes it off; GitHub's page on auto-merge:
@@ -101,6 +103,7 @@ class FakeGitHub:
         self.heads: dict = {}        # branch -> the commit it holds, as whoever pushed it says
         self.head_of = lambda name: self.heads.get(name, "")         # or ask a real repository
         self.merge_refused = ""      # GitHub's words when a rule of the repository holds a merge back
+        self.email_refused = ""      # GitHub's words when it does not accept the address given for a merge commit
         self.permission_open = False       # True: any account may ask the permission endpoint (GitHub's page names no requirement; it was measured to refuse a token that does not push)
         self.auto_merge_allowed = True      # the repository's setting "Allow auto-merge"
         self.auto_merge_text = "Auto merge is not allowed for this repository"      # what GitHub says when it is not allowed (the kit reads none of it)
@@ -173,7 +176,6 @@ class FakeGitHub:
             ("GET", r"/pulls", self._pull_list),
             ("GET", r"/pulls/(\d+)", self._pull_get),
             ("PATCH", r"/pulls/(\d+)", self._pull_patch),
-            ("PUT", r"/pulls/(\d+)/merge", self._pull_merge),
             ("DELETE", r"/git/refs/heads/(.+)", self._ref_delete),
         ]
 
@@ -369,20 +371,6 @@ class FakeGitHub:
         return 200, {**self._view(node), "merged": node["merged"], "base": {"ref": "main", "repo": here},
                      "head": {"ref": node["head"], "sha": self.head_of(node["head"]), "repo": here}}
 
-    def _pull_merge(self, user, payload, _query, number):
-        node = self.nodes.get(int(number))
-        if node is None or not node["pull"]:
-            return 404, {"message": "Not Found"}
-        if user["role"] not in MAY_WRITE:
-            return 403, {"message": "Resource not accessible by personal access token"}
-        if node["state"] != "open" or node.get("conflicting") or self.merge_refused:
-            return 405, {"message": self.merge_refused or "Pull Request is not mergeable"}
-        if payload.get("sha") and payload["sha"] != self.head_of(node["head"]):
-            return 409, {"message": "Head branch was modified. Review and try the merge again."}
-        node["merge"] = {**payload, "by": user["login"]}
-        self.close_pull(node["number"], merged=True)
-        return 200, {"sha": "c" * 40, "merged": True, "message": "Pull Request successfully merged"}
-
     def _ref_delete(self, user, _payload, _query, name):
         """GitHub's `DELETE /git/refs/{ref}`: 204; 422 for a reference that does not exist or the default branch (its page: "Validation failed,
         an attempt was made to delete the default branch, or the endpoint has been spammed"). Needs write permission."""
@@ -420,7 +408,7 @@ class FakeGitHub:
         node["check"] = conclusion
         if conclusion == "success" and node.get("auto") and node["state"] == "open" and not node.get("conflicting"):
             node["merge"] = {"merge_method": "merge", "sha": node["auto"]["head"], "commit_title": node["auto"]["title"],
-                             "commit_message": node["auto"]["body"], "by": node["auto"]["by"]}
+                             "commit_message": node["auto"]["body"], "author_email": node["auto"]["email"], "by": node["auto"]["by"]}
             self.close_pull(number, merged=True)
 
     def close_pull(self, number: int, merged: bool) -> None:
@@ -478,11 +466,26 @@ class FakeGitHub:
                 or (None if user["role"] in MAY_WRITE else ("FORBIDDEN", "Resource not accessible by personal access token")) \
                 or (None if node["state"] == "open" else ("UNPROCESSABLE", "Pull request is not open")) \
                 or (None if self.auto_merge_allowed else ("UNPROCESSABLE", self.auto_merge_text)) \
-                or (None if variables["head"] == self.head_of(node["head"]) else ("UNPROCESSABLE", "Head branch was modified"))
+                or (None if variables["head"] == self.head_of(node["head"]) else ("UNPROCESSABLE", "Head branch was modified")) \
+                or self._address_error(query, variables)
             if error:
                 return {"errors": [{"type": error[0], "message": error[1]}]}
-            node["auto"] = {"head": variables["head"], "title": variables["title"], "body": variables["body"], "by": user["login"]}
+            node["auto"] = {"head": variables["head"], "title": variables["title"], "body": variables["body"], "email": variables["email"], "by": user["login"]}
             return {"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}}
+        if "mergePullRequest(" in query:
+            node = next((n for n in self.nodes.values() if n["node_id"] == variables["id"] and n["pull"]), None)
+            error = (None if node else ("NOT_FOUND", f"Could not resolve to a node with the global id of '{variables['id']}'")) \
+                or (None if user["role"] in MAY_WRITE else ("FORBIDDEN", "Resource not accessible by personal access token")) \
+                or (None if node["state"] == "open" and not node.get("conflicting") and not self.merge_refused
+                    else ("UNPROCESSABLE", self.merge_refused or "Pull Request is not mergeable")) \
+                or (None if variables["head"] == self.head_of(node["head"]) else ("UNPROCESSABLE", "Head branch was modified. Review and try the merge again.")) \
+                or self._address_error(query, variables)
+            if error:
+                return {"errors": [{"type": error[0], "message": error[1]}]}
+            node["merge"] = {"merge_method": "merge", "sha": variables["head"], "commit_title": variables["title"],
+                             "commit_message": variables["body"], "author_email": variables["email"], "by": user["login"]}
+            self.close_pull(node["number"], merged=True)
+            return {"data": {"mergePullRequest": {"pullRequest": {"mergeCommit": {"oid": "c" * 40}}}}}
         if "disablePullRequestAutoMerge" in query:
             node = next((n for n in self.nodes.values() if n["node_id"] == variables["id"] and n["pull"]), None)
             if node is None:
@@ -516,6 +519,11 @@ class FakeGitHub:
         if ("userContentEdits" not in query and "closedByPullRequestsReferences" not in query and "comments(" not in query) or node is None or node["pull"]:
             return {"data": {"repository": {"issue": None}}}
         return {"data": {"repository": {"issue": self._issue_node(node, variables)}}}
+
+    def _address_error(self, query: str, variables: dict) -> "tuple | None":
+        if "authorEmail:$email" not in query or not variables.get("email"):
+            return "UNPROCESSABLE", "a merge was asked without an address for its commit"
+        return ("UNPROCESSABLE", self.email_refused) if self.email_refused else None
 
     def _found(self, node: dict, history: bool = False) -> dict:
         """An issue or a pull request as the search answers it (`history`: with every version of the body, else the oldest)."""

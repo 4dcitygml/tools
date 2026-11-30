@@ -265,7 +265,7 @@
   "editor.field_reason": "Die Begründung",
   "editor.earlier_closed": "Ihr früherer Vorschlag (Nr. {n}) wurde geschlossen: Dieser tritt an seine Stelle.",
   "editor.earlier_not_closed": "Ihr früherer Vorschlag (Nr. {n}) blieb offen: {why}",
-  "editor.err_send_unknown_number_replace": "Die Verbindung wurde beim Senden unterbrochen. Ihr Vorschlag ist möglicherweise angekommen (Nr. {n}). Ihre Änderungen bleiben auf diesem Bildschirm erhalten. Wenn Sie erneut senden, wird jener Vorschlag geschlossen und der neue tritt an seine Stelle.",
+  "editor.err_send_unknown_number_replace": "Die Verbindung wurde beim Senden unterbrochen. Ihr Vorschlag ist möglicherweise angekommen (Nr. {n}). Ihre Änderungen bleiben auf diesem Bildschirm erhalten. Warten Sie einige Minuten und sehen Sie im Hub unter „Meine Vorschläge“ nach, bevor Sie erneut senden: Erneutes Senden erstellt einen neuen Vorschlag, und Nr. {n} bleibt möglicherweise offen.",
   "editor.err_send_unknown_look": "Die Verbindung wurde beim Senden unterbrochen. Ihr Vorschlag ist möglicherweise angekommen. Ihre Änderungen bleiben auf diesem Bildschirm erhalten. Wenn Sie erneut senden, prüft dieser Computer zuerst, ob er angekommen ist, und sendet nichts ein zweites Mal, wenn ja.",
   "editor.err_nothing_changed": "Die Bearbeitung ändert nichts an den Daten: Es gibt nichts zu senden.",
   "editor.err_policy_changed": "Die Richtlinie der Stadt zur Datenbereitstellung hat jetzt die Version {now}, Ihnen wurde aber Version {shown} gezeigt. Bitte öffnen Sie diese Seite erneut, lesen Sie die Richtlinie und senden Sie erneut.",

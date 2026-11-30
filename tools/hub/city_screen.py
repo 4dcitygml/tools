@@ -178,20 +178,16 @@ class Screen:
                                         answers={str(name): str(value) for name, value in (body.get("answers") or {}).items()}, checks=intake.checks, reviewers=intake.reviewers)
         except Exception as exc:   # noqa: BLE001  the kit's refusals and GitHub's answers end in a sentence the screen shows
             raise ValueError(issue_screen.told(exc)) from None
-        return {"ok": True, **done, "outcome": self._outcome(gh, nwo, number, action)}
+        return {"ok": True, **done, "outcome": self._outcome(action, done)}
 
     @staticmethod
-    def _outcome(gh, nwo: str, number: int, action: str) -> str:
-        """What became of the proposal, for the page's own words (it does not read the kit's English): the action's name, and for `ok` either
-        "published" (a pull request exists now: the last OK) or "more" (OKs are still missing). "" where GitHub does not say."""
+    def _outcome(action: str, done: dict) -> str:
+        """What became of the proposal, for the page's own words (it does not read the kit's English): the action's name, and for `ok`
+        "more" (OKs are still missing), or of a publication "published" (GitHub merges it by itself), "merged" (merged at once) or
+        "waits" (GitHub would not merge it by itself)."""
         if action != "ok":
             return action
-        try:
-            return "published" if issue_screen.head(gh, nwo, number)["pull"] else "more"
-        except issue_screen.Gone as gone:      # a published proposal that GitHub merges by itself is on no list any more
-            return "published" if gone.fate in ("merging", "taken-in") else ""
-        except (ValueError, GitHubError):
-            return ""
+        return {None: "more", "auto": "published", "merged": "merged", "waits": "waits"}[done.get("merge")]
 
     # ---- the 3D views of a building, before and after the proposal: made from what the kit received, never from the person's copy ----
     def screen_views(self, number: int) -> dict:

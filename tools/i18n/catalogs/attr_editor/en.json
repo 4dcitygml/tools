@@ -265,7 +265,7 @@
   "editor.field_reason": "The reason",
   "editor.earlier_closed": "Your earlier proposal (No. {n}) was closed: this one takes its place.",
   "editor.earlier_not_closed": "Your earlier proposal (No. {n}) was left open: {why}",
-  "editor.err_send_unknown_number_replace": "The connection was lost while sending. Your proposal may have arrived (No. {n}). Your edits remain on this screen. If you send again, that proposal is closed and the new one takes its place.",
+  "editor.err_send_unknown_number_replace": "The connection was lost while sending. Your proposal may have arrived (No. {n}). Your edits remain on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: sending again makes a new proposal, and No. {n} may stay open.",
   "editor.err_send_unknown_look": "The connection was lost while sending. Your proposal may have arrived. Your edits remain on this screen. If you send again, this computer first looks whether it arrived and sends nothing a second time if it did.",
   "editor.err_nothing_changed": "The edit changes nothing in the data: there is no change to send.",
   "editor.err_policy_changed": "The city's data contribution policy is now at version {now}, but the version shown to you was {shown}. Please open this screen again, read the policy and send again.",
