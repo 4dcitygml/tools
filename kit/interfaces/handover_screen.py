@@ -49,7 +49,7 @@ CONTENT = {
     "message": "The commit's message",
     "rights": "The version of the rights text the proposer agreed to: the `Rights-Text:` trailer of the commit's message, empty when it names none",
     "files": "[{status, path, size}]: every file the commit adds, changes or removes",
-    "changes": "[{path, was, now}]: the new text of every data file the commit changes, with a little around it",
+    "changes": "[{path, was, now}]: of every data file the commit adds or changes, the lines removed and the lines added, one place set off from the next by a line `\u2026`",
     "images": "[{path, width, height, quality, media, before, after}]: every image the commit adds or changes, as base64; `before` is empty for a new one",
     "alerts": "What the machine asks the person to judge",
     "problems": "What is wrong with the commit as it stands (the kit's own judging); with one the proposal gets no OK",

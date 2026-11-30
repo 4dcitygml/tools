@@ -131,6 +131,25 @@ def blob(repo: str, name: str) -> bytes:
     return _object(repo, "blob", name)
 
 
+def changed_lines(repo: str, old: str, new: str) -> "tuple[str, str]":
+    """(was, now): the lines git's diff removes and adds between two files' contents, by object name, one place set off from
+    the next by a line "\u2026"; no unchanged line. The content is a stranger's: no external diff, no conversion, and read as
+    text whatever it holds. The CR of a CRLF end is left out, unless the two sides would then read alike."""
+    done = _run(repo, ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--unified=0", "--inter-hunk-context=0", old, new))
+    if done.returncode != 0:
+        raise ValueError(f"git diff: {done.stderr.decode('utf-8', 'replace').strip()}")
+    places: list = []
+    for line in done.stdout.split(b"\n"):
+        if line.startswith(b"@@"):
+            places.append(([], []))
+        elif places and line[:1] in (b"-", b"+"):               # before the first place stand git's headers
+            places[-1][line[:1] == b"+"].append(line[1:] + b"\n")
+    sides = [b"\xe2\x80\xa6\n".join(filter(None, (b"".join(place[at]) for place in places))) for at in (0, 1)]
+    plain = [side.replace(b"\r\n", b"\n") for side in sides]
+    was, now = (side.decode("utf-8", "replace") for side in (plain if plain[0] != plain[1] else sides))
+    return was, now
+
+
 def commit(repo: str, name: str) -> bytes:
     """A commit object as git holds it, every byte of it: its headers, an empty line, its
     message. ValueError for what is no commit."""

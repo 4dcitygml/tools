@@ -1243,6 +1243,7 @@ async function showCopy(copy) {
 $('btnSubmit').onclick = async () => {
   $('btnSubmit').disabled = true;
   $('modalResult').innerHTML = sendingHtml();
+  whileSending(true);
   try {
     const images = [];
     let smaller = false;
@@ -1263,7 +1264,9 @@ $('btnSubmit').onclick = async () => {
       reason: $('prReason').value,
       consentCC0: $('ccAgree').checked,
       images,
-    });
+    }).catch(unanswered);
+    whileSending(false);
+    submitBlocked = true;   // received: ticking the consent box again cannot send it a second time
     $('modalResult').innerHTML = sentHtml(res) + (smaller
       ? '<br>' + t('tex.image_fitted', 'The image was adjusted to a size that can be sent.') : '');
     for (const a of atlases.values()) a.work = null;
@@ -1279,10 +1282,12 @@ $('btnSubmit').onclick = async () => {
       if (b) selectBuilding(b, true);
     } catch (_) { /* the display stays as it is */ }
   } catch (e) {
+    whileSending(false);
     earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
     $('modalResult').innerHTML = '<span style="color:var(--danger)">' +
       t('tex.pr_error', '❌ {msg}', { msg: esc(e.message) }) + '</span>';
-    $('btnSubmit').disabled = false;
+    if (e.noAnswer) submitBlocked = true;   // the consent box cannot turn Send on again; a newly opened dialog can
+    $('btnSubmit').disabled = submitBlocked;
   }
 };
 

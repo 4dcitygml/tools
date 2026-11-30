@@ -107,7 +107,9 @@ function empty(text, next) {      // nothing to decide on any more: the pane say
 }
 // What happens after an action, in the catalog's words: the hub's answer tells the outcome (`outcome`), the kit's English sentence is not read.
 const nextAfter = (action, outcome, d) => ({ok: {more: () => t('screen.next_ok_more','Your OK is recorded. More OKs from other people of the city are still needed: {missing} missing. Nothing more to do for you.', {missing: Math.max(d.needed - d.oks.length - 1, 1)}),
-  published: () => t('screen.next_ok_last','Published: GitHub merges it by itself once its check has passed. Nothing more to do.')},
+  published: () => t('screen.next_ok_last','Published: GitHub merges it by itself once its check has passed. Nothing more to do.'),
+  merged: () => t('screen.next_merge','Merged into the city\'s data. Nothing more to do.'),
+  waits: () => t('screen.next_ok_waits','Published, but GitHub would not merge it by itself. It is under "Published, but stuck": the proposal there says what to do.')},
   merge: {merge: () => t('screen.next_merge','Merged into the city\'s data. Nothing more to do.')},
   'return': {'return': () => t('screen.next_return','The proposer reads the reasons on the issue and can send the proposal again.')},
   dismiss: {dismiss: () => t('screen.next_dismiss','Closed. The proposal sent again stays on the list.')},
@@ -170,7 +172,7 @@ function showHistory(p) { fill('history', p.history.length ? p.history.map(h => 
 
 function renderChanges(d) {
   const table = d.changes.length ? `<table><thead><tr><th>${t('screen.th_file','File')}</th><th>${t('screen.before','Before')}</th><th>${t('screen.after','After')}</th></tr></thead><tbody>${d.changes.map(c =>
-    `<tr><td>${esc(c.path)}</td><td class="before">${esc(c.was) || t('screen.none_value','(none)')}</td><td class="after">${esc(c.now)}</td></tr>`).join('')}</tbody></table>` : '';
+    `<tr><td>${esc(c.path)}</td><td class="before">${esc(c.was) || t('screen.none_value','(none)')}</td><td class="after">${esc(c.now) || t('screen.none_value','(none)')}</td></tr>`).join('')}</tbody></table>` : '';
   const images = d.images.map(i => `<div class="pair"><figure><figcaption>${t('screen.before','Before')}</figcaption>${i.before ? `<img src="data:${esc(i.media)};base64,${i.before}" alt="">` : `<div class="empty">${t('screen.no_before','(no image before)')}</div>`}</figure>
     <figure><figcaption>${t('screen.after','After')} · ${esc(i.path)} · ${i.width} × ${i.height}${i.quality ? ' · JPEG ' + i.quality : ''}</figcaption><img src="data:${esc(i.media)};base64,${i.after}" alt=""></figure></div>`).join('');
   return table + images || `<div class="warn">${t('screen.no_changes','No change could be shown. Look at the files below.')}</div>`;
@@ -207,11 +209,14 @@ const stuckText = {'check-failed': t('screen.stuck_check_failed','The check on t
   'conflict': t('screen.stuck_conflict','It cannot be merged: the city\'s data has moved on.'),
   'auto-merge-off': t('screen.stuck_auto_merge_off','GitHub does not merge it by itself: auto-merge is not switched on for it. Press "Merge it".')};
 // A panel with a decision is shown only where a decision is possible: S1 the run has not passed, S2 the person's own proposal,
-// S3 the person's OK is given already (each one line, nothing else);
-// S5 else, one question with two answers for each point.
+// S3 the person's OK is given already and others are awaited (each one line, nothing else);
+// S5 else (also: every OK asked for is there and nothing was published; pressing again finishes it), one question with two answers for each point.
+const allGiven = d => d.needed > 0 && d.oks.length >= d.needed;
+// A published copy without auto-merge whose check has not finished (not failed, no conflict): it only waits.
+const checkWaits = d => d.stuck === 'auto-merge-off' && !d.mergeable;
 function stateOf(d) {
   if (d.pull !== null || d.returned || d.over) return 'other';
-  return d.run !== 'success' ? 's1' : d.self ? 's2' : d.oks.includes(queue.login) ? 's3' : 's5';
+  return d.run !== 'success' ? 's1' : d.self ? 's2' : d.oks.includes(queue.login) && !allGiven(d) ? 's3' : 's5';
 }
 const answers = () => Object.fromEntries([...document.querySelectorAll('.ans:checked')].map(x => [x.name.slice(2), x.value]));
 // The card says what is and what happens next: a notice (quiet) where there is nothing to do or the content is on its way, a warning
@@ -232,13 +237,14 @@ function renderActions(d) {
     <p class="muted" id="willReturn"></p>` : '';
   const hold = () => d.contentError ? warning(t('screen.content_error','The proposal\'s content could not be fetched, so there is nothing to decide on yet: {why}',{why: d.contentError}), `<p><button id="retry-decide">${t('screen.retry', 'Try again')}</button></p>`)
     : notice(t('screen.content_wait','The proposal\'s content is still being fetched: the questions appear when it is here.'), true);
-  const stuck = d.stuck ? warning(stuckText[d.stuck] || d.stuck) : d.over ? warning(t('screen.over_line', 'The published copy was closed without being merged.')) : '';
-  const closing = d.over || (d.stuck && !d.mergeable), merging = d.stuck && d.mergeable;
+  const unfinished = s5 && d.oks.includes(queue.login) ? `<div class="warn">${esc(t('screen.ok_unfinished','Your OK is recorded and every OK asked for is there ({n} of {needed}), but the proposal was not published. To finish it, answer each point and press "Give my OK" again: no second OK is written.', {n: d.oks.length, needed: d.needed}))}</div>` : '';
+  const stuck = checkWaits(d) ? notice(t('screen.stuck_check_waits','GitHub does not merge this published copy by itself, and its check has not finished. Nothing to do yet: when the check has passed, press "Refresh" and open the proposal again; the button "Merge it" is then here.')) : d.stuck ? warning(stuckText[d.stuck] || d.stuck) : d.over ? warning(t('screen.over_line', 'The published copy was closed without being merged.')) : '';
+  const closing = d.over || (d.stuck && !d.mergeable && !checkWaits(d)), merging = d.stuck && d.mergeable;
   const does = merging ? t('screen.merge_does', 'The button merges the published copy into the city\'s data here; the proposer has nothing to do.')
     : closing ? t('screen.close_does', 'The button closes the published copy and the issue; the proposer is told on the issue and can send the proposal again.') : '';
   const published = d.pull && !d.stuck && !d.over ? notice(t('screen.fate_merging', 'Published: GitHub merges it by itself once its check has passed.')) : '';
   const later = d.later && state !== 'other' ? `<div class="notice">${esc(t('screen.later_line', 'Its sender sent #{later} after this one. If it is this same proposal sent again, you can close this one here; if not, decide on it as usual.', {later: d.later}))}</div>` : '';
-  return `${later}${one ? one() : waiting ? hold() : `<p>${t('screen.oks_so_far','OKs so far: {names} ({n} of {needed} asked for)',{names: d.oks.map(x => '@' + esc(x)).join(', ') || t('screen.nobody','nobody'), n: d.oks.length, needed: d.needed})}</p>
+  return `${later}${unfinished}${one ? one() : waiting ? hold() : `<p>${t('screen.oks_so_far','OKs so far: {names} ({n} of {needed} asked for)',{names: d.oks.map(x => '@' + esc(x)).join(', ') || t('screen.nobody','nobody'), n: d.oks.length, needed: d.needed})}</p>
     ${d.pull ? `<p><a href="${esc(d.pull.url)}" target="_blank" rel="noopener">${t('screen.pull','The published copy on GitHub')} #${d.pull.number} ↗</a></p>` : ''}
     ${stuck}${published}${does ? `<p class="does">${does}</p>` : ''}`}
     ${questions}
@@ -261,7 +267,7 @@ function syncAnswers(d) {
 }
 function showDecision() {      // the decision card: its one line where no content is needed, the questions once the content is here
   const d = current, state = stateOf(d);
-  $('h-decide').textContent = state === 's5' || (d.later && state !== 'other') || d.stuck || d.over ? t('screen.decide', 'Your decision') : t('screen.where', 'Where it stands');
+  $('h-decide').textContent = state === 's5' || (d.later && state !== 'other') || (d.stuck && !checkWaits(d)) || d.over ? t('screen.decide', 'Your decision') : t('screen.where', 'Where it stands');
   fill('decide', renderActions(d));
   if (d.contentError && $('retry-decide')) $('retry-decide').onclick = d.again;
   const go = (id, action, ask, body) => { const b = $(id); if (b) b.onclick = () => act(action, ask, body && body()); };

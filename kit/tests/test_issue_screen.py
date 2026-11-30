@@ -120,7 +120,8 @@ def test_what_was_received_for_a_commit_is_kept_once_and_dropped_when_the_propos
     kept[(number, HEAD)] = {"head": HEAD, "report": inner("clone", issue_intake.load(w.reviewer, REPO, number)), "needed": 2}
     screen.act(w.reviewer, REPO, str(tmp_path), number, "ok", answers=answers, reviewed=HEAD, needed=2, kept=kept)      # the OK is written, nothing is published
     assert screen.find(kept, number)
-    act(w.second, number, "ok", answers=answers, reviewed=HEAD)                                           # the last OK publishes: the state changed, the entry goes
+    published = act(w.second, number, "ok", answers=answers, reviewed=HEAD)                               # the last OK publishes: the state changed, the entry goes
+    assert published["merge"] in ("auto", "merged", "waits")                                             # said as data: a screen words it from this
     assert screen.find(kept, number) is None
     act(w.reviewer, other, "return", answers={"target": "no"})
     assert screen.find(kept, other) is None

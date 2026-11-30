@@ -421,7 +421,7 @@ def test_the_merge_writes_who_looked_into_the_merge_commit():
     refused(lambda: intake.merge(w.bob, REPO, number), "403")               # who may not write cannot ask who is of the city
     w.hub.nodes[pull]["check"] = "success"
     w.hub.merge_refused = "At least 1 approving review is required by reviewers with write access."
-    refused(lambda: intake.merge(w.admin, REPO, number), "405 At least 1 approving review is required")      # GitHub's own gate, in GitHub's words
+    refused(lambda: intake.merge(w.admin, REPO, number), "422 At least 1 approving review is required")      # GitHub's own gate, in GitHub's words
     w.hub.merge_refused = ""
     branch = pr.branch(number, head)
     w.hub.heads[branch] = commit_id(b"one more commit")                      # a commit added to the branch is not what was judged
@@ -447,7 +447,8 @@ def test_the_merge_writes_who_looked_into_the_merge_commit():
     done = intake.merge(w.admin, REPO, number)
     asked = w.hub.nodes[pull]["merge"]
     assert asked == {"merge_method": "merge", "sha": head, "commit_title": pr.merge_title(pull, "owner", number, head),
-                     "commit_message": "Reviewed-by: city-reviewer\nReviewed-by: city-second", "by": "city-admin"}
+                     "commit_message": "Reviewed-by: city-reviewer\nReviewed-by: city-second", "by": "city-admin",
+                     "author_email": own_address(w, "city-admin")}
     assert pr.merged(asked["commit_title"] + "\n\n" + asked["commit_message"]) == {
         "pull": pull, "issue": number, "commit": head[:10], "looked": ["city-reviewer", "city-second"]}                # what lasts in git
     assert done == {"pull": pull, "looked": ["city-reviewer", "city-second"], "sha": "c" * 40}
@@ -464,6 +465,35 @@ def test_the_merge_writes_who_looked_into_the_merge_commit():
     w.second.comment(REPO, number, intake.RETURNED_LINE.format(reason=intake.REASONS["rights"]))
     refused(lambda: intake.merge(w.admin, REPO, number, 1), "returned")          # handed back in a line written by hand: it counts
     assert not w.hub.nodes[pull]["merged"]
+
+
+def own_address(w, login: str) -> str:
+    return f"{next(u['id'] for u in w.hub.users.values() if u['login'] == login)}+{login}@users.noreply.github.com"
+
+
+def test_every_merge_asked_of_github_carries_the_acting_accounts_noreply_address():
+    w = Intake()                                                             # auto-merge: the address of the one whose run asks
+    pull = w.take(w.reviewer, w.post(w.ann, blob(4000)))["pull"]
+    assert w.hub.nodes[pull]["auto"]["email"] == own_address(w, "city-reviewer")
+    w.hub.check_run(pull, "success")
+    assert w.hub.nodes[pull]["merge"]["author_email"] == own_address(w, "city-reviewer")
+
+    number = w.post(w.bob, blob(4000, "b"), gid="G2")                        # by hand: the address of the one who merges
+    pull = w.take(w.reviewer, number)["pull"]
+    w.hub.nodes[pull].pop("auto")
+    w.hub.nodes[pull]["check"] = "success"
+    w.hub.email_refused = "The author email is not accepted"                 # refused: said as any refusal, and nothing is merged without it
+    refused(lambda: intake.merge(w.admin, REPO, number, 1), "422 The author email is not accepted")
+    assert not w.hub.nodes[pull]["merged"] and "merge" not in w.hub.nodes[pull]
+    w.hub.email_refused = ""
+    assert intake.merge(w.admin, REPO, number, 1)["sha"] == "c" * 40
+    assert w.hub.nodes[pull]["merge"]["author_email"] == own_address(w, "city-admin")
+
+    third = w.post(w.bob, blob(4000, "c"), gid="G3")                         # refused for auto-merge: published, and it waits
+    w.hub.email_refused = "The author email is not accepted"
+    done = w.take(w.reviewer, third)
+    assert done["merge"] == "waits" and "The author email is not accepted" in done["why"]
+    assert not w.hub.nodes[done["pull"]].get("auto") and not w.hub.nodes[done["pull"]]["merged"]
 
 
 def test_the_last_ok_asks_github_to_merge_the_copy_once_its_check_has_passed():

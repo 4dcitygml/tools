@@ -76,6 +76,30 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertEqual((out["s5"]["ok"], out["s5"]["ret"], out["s5"]["radios"]), (True, True, 8))                # two answers for each of four points
         self.assertEqual((out["published"]["ok"], out["published"]["ret"], out["published"]["radios"]), (False, False, 0))
 
+    def test_with_every_ok_there_and_nothing_published_one_who_gave_an_ok_can_press_again(self):
+        out = run("""(async () => {
+  await __t.load();
+  console.log(JSON.stringify({done: panel({...detail, oks: ['me', 'x']}), other: panel({...detail, oks: ['x', 'y']}), waiting: panel({...detail, oks: ['me']})}));
+})();""")
+        self.assertEqual((out["done"]["ok"], out["done"]["radios"]), (True, 8))
+        self.assertIn("but the proposal was not published", out["done"]["text"])
+        self.assertNotIn("OKs still missing", out["done"]["text"])
+        self.assertNotIn("was not published", out["other"]["text"] + out["waiting"]["text"])
+        self.assertFalse(out["waiting"]["ok"])
+
+    def test_a_published_copy_that_only_waits_for_its_check_is_not_offered_for_closing(self):
+        out = run("""(async () => {
+  await __t.load();
+  const at = {...detail, pull: {number: 4, url: 'u', state: 'OPEN'}, stuck: 'auto-merge-off', mergeable: false};
+  console.log(JSON.stringify({waits: panel(at), failed: panel({...at, stuck: 'check-failed'}), conflict: panel({...at, stuck: 'conflict'})}));
+})();""")
+        self.assertNotIn('id="close"', out["waits"]["html"])
+        self.assertNotIn('id="merge"', out["waits"]["html"])
+        self.assertIn("its check has not finished", out["waits"]["text"])
+        self.assertNotIn("Press &quot;Merge it&quot;", out["waits"]["text"])
+        for name in ("failed", "conflict"):
+            self.assertIn('id="close"', out[name]["html"], name)
+
     def test_a_later_send_of_the_sender_is_a_note_beside_the_decision_and_closing_is_one_more_action(self):
         out = run("""(async () => {
   await __t.load();
@@ -385,7 +409,7 @@ class TestCityScreenPage(unittest.TestCase):
   waiting = []; stuckRows = [];
   await __t.load();
   const r = {list: els.lists.innerHTML, next: {}};
-  for (const [action, outcome] of [['ok', 'more'], ['ok', 'published'], ['merge', 'merge'], ['return', 'return'], ['close', 'close'], ['ok', '']]) {
+  for (const [action, outcome] of [['ok', 'more'], ['ok', 'published'], ['ok', 'merged'], ['ok', 'waits'], ['merge', 'merge'], ['return', 'return'], ['close', 'close'], ['ok', '']]) {
     outcomes = {[action]: outcome}; await __t.select(5); await __t.act(action, 'ask', {answers: {}}); r.next[action + ':' + outcome] = els.main.innerHTML;
   }
   console.log(JSON.stringify(r));
@@ -397,6 +421,9 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertIn("Nothing more to do for you", nxt["ok:more"])
         self.assertIn("GitHub merges it by itself once its check has passed", nxt["ok:published"])
         self.assertIn("Merged into the city", nxt["merge:merge"])
+        self.assertIn("Merged into the city", nxt["ok:merged"])
+        self.assertIn("would not merge it by itself", nxt["ok:waits"])
+        self.assertNotIn("GitHub merges it by itself", nxt["ok:merged"] + nxt["ok:waits"])
         self.assertIn("reads the reasons on the issue and can send the proposal again", nxt["return:return"])
         self.assertIn("reads on the issue that the published copy was closed", nxt["close:close"])
         for key, html in nxt.items():

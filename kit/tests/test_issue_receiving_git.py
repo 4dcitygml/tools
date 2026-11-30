@@ -284,3 +284,36 @@ def test_a_small_bundle_that_unpacks_huge_is_refused_by_size_after_the_fetch_and
     monkeypatch.setattr(publishable, "MAX_TOTAL", 8 * 2**20)
     problems, found = world.receive(cargo, head)
     assert problems == [publishable.refusal("total-size", size=2 * zeros + 1 + len(GML % 2))] and read == [] and found["texts"] == [] and found["stored"] == []
+
+
+def changed(world, old: bytes, new: bytes) -> dict:
+    """What is found of a proposal that makes the city's data file `old` into `new`."""
+    main = world.city_moves({"citygml/a.gml": old})
+    cargo, head = world.propose({"citygml/a.gml": new}, base=main)
+    problems, found = world.receive(cargo, head)
+    assert problems == []
+    return found
+
+
+@pytest.mark.parametrize("end", [b"\n", b"\r\n"])
+def test_two_edits_far_apart_show_their_lines_and_nothing_between_them(world, end):
+    phone = b"03-1234" + b"-5678"                                                          # built so that the literal does not stand in the file
+    between = [b"<t>%s http://example.invalid/%d</t>" % (phone, at) for at in range(200)]    # unchanged: neither shown nor pointed at
+    old = [b"<a>", b"<name>Old</name>", *between, b"</a>", b""]
+    new = [b"<a>", b"<name>New</name>", *between, b"<added/>", b"</a>", b""]
+    found = changed(world, end.join(old), end.join(new))
+    assert found["texts"] == [("citygml/a.gml", "<name>Old</name>\n", "<name>New</name>\n\u2026\n<added/>\n")]
+    assert found["alerts"] == []
+
+
+def test_changed_lines_are_read_whatever_they_hold(world):
+    # a NUL byte, bytes that are no UTF-8 and no line end at all: still lines, and every added byte is seen
+    found = changed(world, b"<a>x</a>", b"<a>\0\xff http://example.invalid</a>")
+    assert found["texts"] == [("citygml/a.gml", "<a>x</a>\n", "<a>\0\ufffd http://example.invalid</a>\n")]
+    assert [alert.split(":")[0] for alert in found["alerts"]] == ["the change of citygml/a.gml holds a web address",
+                                                                  "the change of citygml/a.gml holds bytes that are not text (1 places)"]
+
+
+def test_a_change_of_line_ends_alone_can_be_told_apart(world):
+    found = changed(world, b"<a>\r\n</a>\r\n", b"<a>\n</a>\r\n")
+    assert found["texts"] == [("citygml/a.gml", "<a>\r\n", "<a>\n")]

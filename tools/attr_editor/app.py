@@ -1672,6 +1672,7 @@ class Repo:
         kit's in-memory GitHub and a wait that does not sleep."""
         propose.run(request, GitHub(token), say)
 
+    @runtime.keep_awake()   # a send takes minutes: idle sleep would cut the page's request
     def send_proposal(self, kind: str, code: str, gid: str, rel: str, apply, body: "dict | None" = None) -> dict:
         """The one way both editors send a proposal (S10). Under the send lock: a base fetched just now, no other
         change in the data folders, `apply()` validates and writes the edit and returns an Edit; a branch named by
@@ -1839,7 +1840,8 @@ class Repo:
         looked = last["code"] == handover_app.UNKNOWN and not own and last.get("receipt") is not None and last.get("receipt") == past.get("receipt")
         if last["code"] == handover_app.UNKNOWN and not looked:   # it may have arrived: what is known, and what a second send does about it
             raise SendError(tr("editor.err_send_unknown_number_replace", "The connection was lost while sending. Your proposal may have arrived "
-                               "(No. {n}). Your edits remain on this screen. If you send again, that proposal is closed and the new one takes its place.",
+                               "(No. {n}). Your edits remain on this screen. Wait a few minutes and look under \"My proposals\" in the hub before "
+                               "you send it again: sending again makes a new proposal, and No. {n} may stay open.",
                                n=own) if own else
                             tr("editor.err_send_unknown_look", "The connection was lost while sending. Your proposal may have arrived. Your edits remain "
                                "on this screen. If you send again, this computer first looks whether it arrived and sends nothing a second time if it did."), commit)

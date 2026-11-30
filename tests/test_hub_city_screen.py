@@ -205,7 +205,7 @@ class TestCityScreen(unittest.TestCase):
         def act(gh, repo, clone, number, action, **more):
             seen.update(repo=repo, clone=clone, number=number, action=action, more=more, env=dict(os.environ), net=git_client._prefix("r", True), local=git_client._prefix("r", False))
             return {"text": "your OK is written", "note": None}
-        with patch.object(screen.issue_screen, "act", act), patch.object(screen.issue_screen, "head", lambda *_a: {"pull": None}), \
+        with patch.object(screen.issue_screen, "act", act), \
                 patch.object(screen.accounts, "store_for", lambda _login: str(store)):
             done = self.screen.screen_action(5, "ok", {"reviewed": "c" * 40, "reason": "quality", "reasons": ["quality"]})
         self.assertEqual(done, {"ok": True, "text": "your OK is written", "note": None, "outcome": "more"})     # the page words what comes next from this, not from the text
@@ -228,12 +228,9 @@ class TestCityScreen(unittest.TestCase):
             raise ValueError("the commit is refused: a\x1b[2K")
         with patch.object(screen.issue_screen, "act", refuse), self.assertRaisesRegex(ValueError, r"the commit is refused: a\?\[2K"):
             self.screen.screen_action(5, "ok", {})
-        with patch.object(screen.issue_screen, "act", act), patch.object(screen.issue_screen, "head", lambda *_a: {"pull": {"number": 9}}):
-            self.assertEqual(self.screen.screen_action(5, "ok", {})["outcome"], "published")
-        def gone(*_a):
-            raise screen.issue_screen.Gone(5, "merging")
-        with patch.object(screen.issue_screen, "act", act), patch.object(screen.issue_screen, "head", gone):
-            self.assertEqual(self.screen.screen_action(5, "ok", {})["outcome"], "published")     # the published copy is on no list: it merges by itself
+        for merge, outcome in (("auto", "published"), ("merged", "merged"), ("waits", "waits")):      # what the kit says of the publication, as it is
+            with patch.object(screen.issue_screen, "act", lambda *_a, **_k: {"text": "published", "note": None, "merge": merge}):
+                self.assertEqual(self.screen.screen_action(5, "ok", {})["outcome"], outcome)
         with patch.object(screen.issue_screen, "act", act):
             self.assertEqual(self.screen.screen_action(5, "close", {})["outcome"], "close")
 
