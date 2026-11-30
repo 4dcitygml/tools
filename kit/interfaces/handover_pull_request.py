@@ -9,9 +9,14 @@ is taken up. This file is the whole agreement between the two stages: no network
 The pull request is one the city's people could have opened by hand:
 
     branch   intake/<issue>-<commit>, holding the proposer's commit, unchanged (`branch`)
-    title    the issue's title, unchanged
-    body     the closing line, an empty line, the proposer's text (`description`), in which
-             closing keywords of its own are made harmless
+    title    the issue's title as one line that GitHub makes nothing of (`title`): line
+             breaks as spaces, a backtick as ', in a code span when it holds an @, a #, an &,
+             a < or >, a bracket or a link; at most 256 characters, the span included, a
+             longer one cut and ended with ...
+    body     the closing line, an empty line, the proposer's text (`description`) in code
+             blocks (the reason section's heading between them), in which closing keywords of
+             its own are made harmless; a text too long for a pull request is cut and
+             followed by the note on the cut
     checks   one: the pull request is the one made for its issue and its head is the
              commit the issue's run judged and passed (`fair_copy`). No second analysis.
              A pull request that was not made here (`made_here`) is the city's own, opened
@@ -244,8 +249,10 @@ def tables() -> dict:
     with the checks on the issue."""
     head = "0123456789abcdef0123456789abcdef01234567"
     copy = [("Branch in the city repository, holding the proposer's commit unchanged", f"`{branch(12, head)}` (the issue, then the commit's first ten characters)"),
-            ("Title", "The issue's title, unchanged"), ("Body, line 1", f"`{closes_line(12)}`"),
-            ("Body, after an empty line", "The proposer's text; the space after a closing keyword is written as an entity, e.g. `` " + defused("Closes #7") + " ``"),
+            ("Title", "The issue's title as one line (line breaks as spaces, a backtick as `'`), in a code span when it holds an `@`, a `#`, "
+                      f"an `&`, a `<` or `>`, a bracket or a link; at most {handover_run.TITLE_LIMIT} characters, the span included, a longer one cut and ended with `...`"), ("Body, line 1", f"`{closes_line(12)}`"),
+            ("Body, after an empty line", "The proposer's text in code blocks (the reason section's heading between them); the space after a closing keyword is written as "
+             "an entity, e.g. `` " + defused("Closes #7") + " ``; a text too long for a pull request is cut and followed by the note on the cut"),
             ("The one check", "The head is the commit the issue's run judged and passed"),
             ("Merge commit, first line", f"`{merge_title(34, '<owner>', 12, head)}` (GitHub's own, for pull request 34)"),
             ("Merge commit, a trailer for each whose OK counted", f"`{merge_message(['reviewer'])}`")]

@@ -1,7 +1,7 @@
 {
-  "common.ago_min": "{n}分前",
-  "common.ago_hour": "{n}時間前",
-  "common.ago_day": "{n}日前",
+  "common.ago_min": "{n} 分前",
+  "common.ago_hour": "{n} 時間前",
+  "common.ago_day": "{n} 日前",
   "common.err_banner": "⚠ エラー：{msg}（クリックで閉じる）",
   "common.err_foreign_request": "このリクエストはこのツール自身の画面から送られたものではないため、受け付けませんでした。",
   "common.shortcut_done": "{name} を作りました。デスクトップや Dock へドラッグしてください。次回からはこのアイコンで開けます。",
@@ -17,11 +17,11 @@
   "common.confirm_destination": "送信先：{city}",
   "common.confirm_lead": "「この内容で送信」を押すと、次のことが行われます：",
   "common.send_sending": "送信しています。2 分ほどかかります。この画面を閉じないでください。",
-  "common.send_no_answer": "エディターから応答がありませんでした。提案は送られたか、まだ送信中の可能性があります。数分待ち、ハブの「自分の提案」を確認してから、必要な場合だけ送り直してください。",
+  "common.send_no_answer": "エディタから応答がありませんでした。提案は送られたか、まだ送信中の可能性があります。数分待ち、ハブの「自分の提案」を確認してから、必要な場合だけ送り直してください。",
   "common.send_received": "提案を受け付けました（受付番号 {n}）。GitHub で読めます。先にチェックが行われ、そのあと都市の人が見ます。進み具合はハブの「自分の提案」に表示されます。",
   "common.sent_view_github": "提案を GitHub で確認する",
   "common.copy_note": "以前に送った提案の控えです。もう一度送るまで何も送られません。送ると新しい提案になります。",
   "common.send_arrived": "以前の提案はすでに届いていました（受付番号 {n}）。二重には送っていません。",
-  "common.agree_policy": "送信すると、ここに表示した市のデータ提供方針（バージョン {version}）に同意したことになります。",
+  "common.agree_policy": "送信すると、ここに表示した都市のデータ提供方針（バージョン {version}）に同意したことになります。",
   "common.agree_policy_box": "下に表示したデータ提供方針を読み、同意します。"
 }

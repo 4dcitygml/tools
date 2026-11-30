@@ -56,7 +56,7 @@ def test_what_is_still_to_clean_up_stands_under_a_heading_of_its_own():
             listed(2, kind="off-format", why="no mark", abandoned=True)]
     lines = showing.list_lines(waiting, left)
     assert lines[:4] == showing.list_lines(waiting) and lines[4] == showing.CLEAN_UP and lines[-1] == "" and len(lines) == 9
-    assert lines[5].startswith("#6 ") and lines[5].endswith("Taken?up (to remove: comment(s) with image data that is not the proposal's, with delete-comment: [1004, 1009])")
+    assert lines[5].startswith("#6 ") and lines[5].endswith("Taken?up (to remove: comment(s) with image data that is not the proposal's, or with a history too long to read, with delete-comment: [1004, 1009])")
     assert lines[6].startswith("#3 ") and "(to remove: the issue, with delete: it was closed and never taken up" in lines[6] and "1001" not in lines[6]
     assert lines[7].startswith("#2 ") and "off-format" in lines[7] and "to remove: the issue" in lines[7]
     assert showing.list_lines([], left)[0] == showing.CLEAN_UP and showing.list_lines([], []) == []      # no heading over nothing
@@ -65,7 +65,7 @@ def test_what_is_still_to_clean_up_stands_under_a_heading_of_its_own():
 def test_show_names_the_comments_with_image_data_that_is_not_the_proposals(tmp_path):
     got = {**listed(4, foreign=[1004, 1009]), "head": "a" * 40, "cargo": b"1", "texts": []}
     lines = showing.show_lines(got, [], str(tmp_path))
-    assert "comment(s) with image data that is not the proposal's, to delete with delete-comment: [1004, 1009]" in lines
+    assert "comment(s) with image data that is not the proposal's, or with a history too long to read, to delete with delete-comment: [1004, 1009]" in lines
     assert not any("delete-comment" in line for line in showing.show_lines({**got, "foreign": []}, [], str(tmp_path)))
 
 
@@ -227,7 +227,7 @@ def test_how_the_run_stands_is_said_for_each_proposal_and_its_text_stands_behind
 def test_an_issue_the_run_closed_for_a_defect_is_not_one_to_delete_for_its_data():
     left = [listed(3, abandoned=True, defect=True, closed=True, foreign=[1001]), listed(2, abandoned=True, closed=True)]
     lines = showing.list_lines([], left)
-    assert "to remove: comment(s) with image data that is not the proposal's, with delete-comment: [1001]" in lines[1]     # what is left on it
+    assert "to remove: comment(s) with image data that is not the proposal's, or with a history too long to read, with delete-comment: [1001]" in lines[1]     # what is left on it
     assert "to remove: the issue, with delete" in lines[2]
 
 

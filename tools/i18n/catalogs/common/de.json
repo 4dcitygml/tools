@@ -4,8 +4,8 @@
   "common.ago_day": "vor {n} Tagen",
   "common.err_banner": "⚠ Fehler: {msg} (zum Schließen klicken)",
   "common.err_foreign_request": "Diese Anfrage stammt nicht von der eigenen Seite dieses Werkzeugs und wurde deshalb abgelehnt.",
-  "common.shortcut_done": "{name} wurde angelegt. Ziehen Sie es auf den Schreibtisch oder ins Dock; öffnen Sie die Werkzeuge künftig damit.",
-  "common.shortcut_failed": "Symbol konnte nicht angelegt werden: {reason}",
+  "common.shortcut_done": "{name} wurde angelegt. Ziehen Sie es auf den Desktop oder ins Dock; öffnen Sie die Werkzeuge künftig damit.",
+  "common.shortcut_failed": "Desktop-Symbol konnte nicht angelegt werden: {reason}",
   "common.keep_terminal_open": "Lassen Sie dieses Fenster offen: Wenn Sie es schließen, halten die Werkzeuge an.",
   "common.tool_stopped": "Das Werkzeug wurde beendet. Wenn Sie sein Terminalfenster geschlossen haben, starten Sie es wie zuvor erneut und laden Sie dann diese Seite neu.",
   "common.back_to_hub": "← Zurück zum Hub",
@@ -22,6 +22,6 @@
   "common.sent_view_github": "Ihren Vorschlag auf GitHub ansehen",
   "common.copy_note": "Dies ist die Kopie eines Vorschlags, den Sie früher gesendet haben. Es wird nichts gesendet, bis Sie ihn erneut senden; er wird dann zu einem neuen Vorschlag.",
   "common.send_arrived": "Ihr früherer Vorschlag war bereits angekommen (Nr. {n}); es wurde nichts ein zweites Mal gesendet.",
-  "common.agree_policy": "Mit dem Senden stimmen Sie der hier gezeigten Richtlinie der Stadt zur Datenbereitstellung (Version {version}) zu.",
-  "common.agree_policy_box": "Ich habe die unten gezeigte Richtlinie zur Datenbereitstellung gelesen und stimme ihr zu."
+  "common.agree_policy": "Mit dem Senden stimmen Sie der hier gezeigten Richtlinie der Stadt für Datenbeiträge (Version {version}) zu.",
+  "common.agree_policy_box": "Ich habe die unten gezeigte Richtlinie für Datenbeiträge gelesen und stimme ihr zu."
 }

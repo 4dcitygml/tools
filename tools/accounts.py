@@ -105,10 +105,8 @@ def _write_private(path: Path, text: str) -> None:
     text-mode write would turn them into CR LF on Windows, which git's credential
     store rejects), readable by the owner only, replaced atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
+    runtime._private(path.parent)
+    runtime._private(path.parent.parent)      # ~/.citygml
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
     tmp.write_bytes(text.encode("utf-8"))
     os.chmod(tmp, 0o600)

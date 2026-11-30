@@ -230,7 +230,7 @@ class TexRepo(attr.Repo):
         try:
             today = {f["pid"]: f for f in self.faces_json(str(copy["tile"]), str(copy["building"]))["faces"]}
         except (KeyError, FileNotFoundError) as exc:
-            raise attr.NoCopy(tr("tex.err_copy_building", "The building of that proposal is no longer in the data on this computer.")) from exc
+            raise attr.NoCopy(tr("tex.err_copy_building", "The building of that proposal is no longer in your copy of the city data.")) from exc
         sent_in = {img["orig"] for img in images}
         keep = [pid for pid in body.get("faces") or [] if pid in today and today[pid]["img"] in sent_in]
         left = [pid for pid in body.get("faces") or [] if pid not in keep]
@@ -752,7 +752,7 @@ class TexRepo(attr.Repo):
                     f"{mechanism}\n\n"
                     f"## {tr_lang(rlang, 'pr.heading_rights', 'Rights confirmation')}\n\n"
                     + tr_lang(rlang, "pr.rights_agreed",
-                              "The submitter agreed to the city's data contribution policy"
+                              "The proposer agreed to the city's data contribution policy"
                               " ([Data Contribution Policy]({url}) {version}).",
                               url="../blob/main/docs/data-contribution-policy.md", version=rights)
                     + "\n"

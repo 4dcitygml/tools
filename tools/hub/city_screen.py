@@ -67,8 +67,8 @@ class Screen:
         token, login = self._session.github_login()
         nwo = runtime.upstream_nwo(getattr(self, "root", None))
         if not nwo:
-            raise RuntimeError(tr("hub.err_no_city", "This copy of the data does not name its city (4dcitygml.json repo). "
-                                  "Open the city's copy, or make a new one from the setup screen."))
+            raise RuntimeError(tr("hub.err_no_city", "This copy of the city data does not name its city (4dcitygml.json repo). "
+                                  "Open your copy of that city's data, or make a new one from the setup screen."))
         if not token or not login:
             raise RuntimeError(tr("hub.err_connect_first", "Connect to GitHub first"))
         return self.kit_github(token), login, nwo
@@ -83,7 +83,7 @@ class Screen:
                 raise
             of_the_city = False
         if not of_the_city:
-            raise RuntimeError(tr("hub.screen_not_of_the_city", "This screen is where the city's people look at proposed changes and give their OK. Only people who may write to the city's repository can use it; everyone else can read the proposals on GitHub, as issues of the city's repository."))
+            raise RuntimeError(tr("hub.screen_not_of_the_city", "This screen is where the city's people look at proposals and give their OK. Only people who may write to the city's repository can use it; everyone else can read the proposals on GitHub, as issues of the city's repository."))
         return gh, login, nwo
 
     def screen_entry(self) -> dict:
@@ -100,10 +100,12 @@ class Screen:
         path = runtime.home() / ".citygml" / "intake" / nwo.replace("/", "__")
         if not (path / "HEAD").is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
+            runtime._private(path.parent)
+            runtime._private(path.parent.parent)      # ~/.citygml
             done = runtime.git(None, "clone", "--bare", "--no-tags", "-q", f"https://github.com/{nwo}.git", str(path),
                                net=True, store=accounts.store_for(self._session.login))
             if done.returncode:
-                raise RuntimeError(tr("hub.screen_clone_failed", "The city's data could not be fetched for the screen: {why}",
+                raise RuntimeError(tr("hub.screen_clone_failed", "The city data could not be fetched for the screen: {why}",
                                       why=done.stderr.strip()))
         return str(path)
 
@@ -118,7 +120,8 @@ class Screen:
     # ---- the list ----
     def screen_queue(self) -> dict:
         """The proposals that wait for the city's people and those published that are stuck, the city's
-        own open pull requests as a plain list (they are no proposals: their page is GitHub's)."""
+        own open pull requests as a plain list (they are no proposals: their page is GitHub's), and the published copies left open on a
+        closed issue (`maintenance`, issue_intake.forsaken), read of the same list of open pull requests."""
         gh, login, nwo = self._of_the_city()
         with self._git_as_account():
             found = issue_screen.lists(gh, nwo, self._intake_clone(nwo), intake.reviewers)
@@ -127,7 +130,8 @@ class Screen:
                  for p in (data if code == 200 and isinstance(data, list) else [])
                  if not handover_pull_request.made_here((p.get("head") or {}).get("ref") or "",
                                                         ((p.get("head") or {}).get("repo") or {}).get("full_name") != nwo)]
-        return {"ok": True, "nwo": nwo, "login": login, **found, "pulls": pulls}
+        maintenance = issue_intake.forsaken(gh, nwo, data if code == 200 and isinstance(data, list) else [])
+        return {"ok": True, "nwo": nwo, "login": login, **found, "pulls": pulls, "maintenance": maintenance}
 
     # ---- one proposal, in parts the page asks for one by one: the head (GitHub alone), its content, its 3D views, its history ----
     def screen_detail(self, number: int) -> dict:
@@ -179,6 +183,15 @@ class Screen:
         except Exception as exc:   # noqa: BLE001  the kit's refusals and GitHub's answers end in a sentence the screen shows
             raise ValueError(issue_screen.told(exc)) from None
         return {"ok": True, **done, "outcome": self._outcome(action, done)}
+
+    def screen_maintain(self, number: int, body: dict) -> dict:
+        """One published copy left open on a closed issue, closed and its branch deleted (issue_intake.let_go): nothing is written on the issue."""
+        gh, _login, nwo = self._of_the_city()
+        try:
+            note = issue_intake.let_go(gh, nwo, number, int(body.get("pull") or 0))
+        except Exception as exc:   # noqa: BLE001  as screen_action: a sentence the screen shows
+            raise ValueError(issue_screen.told(exc)) from None
+        return {"ok": True, "note": note}
 
     @staticmethod
     def _outcome(action: str, done: dict) -> str:

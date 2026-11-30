@@ -428,7 +428,9 @@ def migrate_config() -> bool:
     changed = []
 
     def mutate(cfg: dict) -> None:
-        if not cfg or cfg.get("version") == CONFIG_VERSION:
+        if not cfg:      # a file first written by this version: of its form from the start, nothing to keep
+            cfg["version"] = CONFIG_VERSION
+        if cfg.get("version") == CONFIG_VERSION:
             return
         backup = config_path().with_name(config_path().name + ".v1.bak")
         if not backup.exists():
@@ -523,7 +525,7 @@ def require_min_hub(root) -> None:
     if required:
         raise RuntimeError(tr("hub", "hub.min_hub_blocked",
                               "This city accepts proposals from {tag} on; this is {running}. Update the "
-                              "editing tools from the dashboard (Get it now), then start them again.",
+                              "editing tools from the hub (Get it now), then start them again.",
                               tag=required, running=running_hub_tag()))
 
 
@@ -535,7 +537,7 @@ def not_moved(root) -> str:
         return ""
     return tr("hub", "hub.city_not_moved",
               "This city does not take proposals from this version of the tool yet. You can view and "
-              "edit; sending will work once the city has moved to version 3.")
+              "edit; sending will work once the city has moved to version 3; ask the city when.")
 
 
 def clone_city(root) -> "str | None":

@@ -261,14 +261,14 @@ def test_only_the_senders_own_proposal_of_the_earlier_commit_that_waits_to_be_se
     for receipt, commit, why in ((bobs, mine["commit"], "not yours"), (plain, mine["commit"], "not the proposal"), (mine["receipt"], commit_id(b"another"), "not the proposal"),
                                  (99, mine["commit"], "no such issue")):
         done = send(w.ann, blob(4000, f"new{receipt}"), **{**named, "earlier": commit, "earlier_receipt": receipt})[-1]
-        assert done["kind"] == "sent" and "closed" not in done and why in done["not_closed"], (receipt, done)
+        assert done["kind"] == "sent" and "closed" not in done and why in done["not_closed"] and done["earlier_receipt"] == receipt, (receipt, done)
     assert not [path for method, path in paths if method == "PATCH"]              # nothing was closed, and none was tried
     ok = send(w.ann, blob(4000, "new"), **named, earlier_receipt=mine["receipt"])[-1]
     assert ok["closed"] == mine["receipt"] and w.hub.nodes[mine["receipt"]]["state"] == "closed"
     again = send(w.ann, blob(4000, "newer"), **named, earlier_receipt=mine["receipt"])[-1]       # closed already: not "closed now"
-    assert "closed" not in again and "already" in again["not_closed"]
+    assert "closed" not in again and "already" in again["not_closed"] and again["earlier_receipt"] == mine["receipt"]
     nameless = send(w.ann, blob(4000, "nameless"), earlier_receipt=mine["receipt"])[-1]          # no commit named: no way to tell it is that send's
-    assert nameless["kind"] == "sent" and "closed" not in nameless and "`earlier`" in nameless["not_closed"]
+    assert nameless["kind"] == "sent" and "closed" not in nameless and "`earlier`" in nameless["not_closed"] and nameless["earlier_receipt"] == mine["receipt"]
 
 
 def test_an_earlier_issue_that_is_not_waiting_to_be_sent_again_is_left_open_and_a_failure_to_close_is_told():
@@ -285,4 +285,4 @@ def test_an_earlier_issue_that_is_not_waiting_to_be_sent_again_is_left_open_and_
         return plain(path, token, method, payload)
     w.ann.call = refuse
     done = send(w.ann, blob(4000, "third"), earlier=commit_id(blob(4000, "first")), earlier_receipt=under_review)[-1]
-    assert done["kind"] == "sent" and "closed" not in done and "did not close it" in done["not_closed"] and len(w.hub.nodes) == 3
+    assert done["kind"] == "sent" and "closed" not in done and "did not close it" in done["not_closed"] and done["earlier_receipt"] == under_review and len(w.hub.nodes) == 3

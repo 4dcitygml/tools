@@ -13,12 +13,12 @@ import hashlib
 import os
 import re
 import sys
-import time
 
 import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
+import bounded  # noqa: E402
 from interfaces import handover_issue as fmt  # noqa: E402
 from interfaces import handover_pull_request as pr  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
@@ -124,15 +124,22 @@ def test_the_words_github_acts_on_are_known_by_the_one_owner_of_closing_keywords
         assert not pr.mentions(text), text                                              # an @ inside an address or a link is no mention
     assert [pr.mentions(text) for text in ("@ann", "hi (@org/team)", "a @b", "ann@example.invalid", "@@x", "mail me @ noon", "@", "\u7406@\u7531")] \
         == [True, True, True, False, False, False, False, False]
+    bounded.within(30, __name__, "closing_keywords_are_found_in_linear_time")
+
+
+def closing_keywords_are_found_in_linear_time():
     for text in ("close " + " " * 65000 + ":x", "close " * 10000 + "#1".replace("#", "x"), "fixes " + "a/" * 30000):
-        start = time.time()
         pr.closes_an_issue(text)
-        assert time.time() - start < 2
 
 
 def test_what_a_stranger_writes_is_read_in_linear_time():
-    """65,000 characters (a comment's room) of the worst input for each reader finish in well under a second; the bound is generous, so that
-    a loaded machine does not fail it. A block that is opened and never closed, a mark that never ends, `![` with no end, long almost-base64."""
+    bounded.within(30, __name__, "what_a_stranger_writes_is_read_in_linear_time")
+
+
+def what_a_stranger_writes_is_read_in_linear_time():
+    """65,000 characters (a comment's room) of the worst input for each reader finish in well under a second; the bound (of the whole child,
+    bounded.within) is generous, so that a loaded machine does not fail it, and a pattern that is not linear is killed at it instead of hanging.
+    A block that is opened and never closed, a mark that never ends, `![` with no end, long almost-base64."""
     n = 65000
     spaces, head = " " * n, '<!-- proposal v1 -->\n{"encoding":"base64","about":{},"head":"' + "a" * 40 + '","sha256":"x","parts":1}\n'
     worst = {"data block never closed": ["<!-- data 1 -->```" + spaces, "<!-- data 1 -->```" + spaces + "x", "<!-- data 1 -->```" + "x" * n,
@@ -140,13 +147,11 @@ def test_what_a_stranger_writes_is_read_in_linear_time():
              "mark": ["<!-- proposal v" + "1" * n, "<!-- proposal v11 " * (n // 18)],
              "embedded image": ["![" * (n // 2), "![a" * (n // 3), "![a]" * (n // 4), "![" * (4 * n)],      # the last: a finding of a check is not cut when it is looked at
              "base64": [("a" * 999 + "-") * (n // 1000), ("a" * 19 + " ") * (n // 20), "a" * 20 + " " * n + "b"]}
-    for what, texts in worst.items():
+    for texts in worst.values():
         for text in texts:
             for reader in (fmt.has_image_data, fmt.MARK_RE.search, fmt.DATA_RE.findall, (lambda t: fmt.DATA_RE.sub("", t)),
                            lambda t: fmt.parse([head + t]), lambda t: fmt.parse([head, t]), fmt.human_part, fmt.rewritten, fmt.is_stub):
-                start = time.time()
                 reader(text)
-                assert time.time() - start < 2, (what, text[:30])
 
 
 def test_a_data_block_is_read_as_it_always_was():

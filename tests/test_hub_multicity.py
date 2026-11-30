@@ -94,6 +94,13 @@ class TestConfigPerCity(_ConfigSandbox):
         self.assertFalse(runtime.migrate_config())                           # once
         self.assertFalse(runtime.migrate_config.__doc__ is None)
 
+    def test_a_settings_file_first_written_by_this_version_is_never_migrated(self):
+        self.assertFalse(runtime.migrate_config())                            # the first start: no file yet
+        runtime.save_config({"lang": "ja"})                                   # a write of this version
+        self.assertFalse(runtime.migrate_config())                            # the next start
+        self.assertEqual(runtime.read_config(), {"version": runtime.CONFIG_VERSION, "lang": "ja"})
+        self.assertFalse(runtime.config_path().with_name(runtime.config_path().name + ".v1.bak").exists())
+
     def test_one_writer_of_a_city_entry(self):
         # 3c-1: the cities[] entry was written in four places (remember_clone, the binding, the
         # forget route, the migration); runtime.city_entry writes it, merged, never replaced

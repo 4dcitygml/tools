@@ -58,6 +58,7 @@ class TestAccountFiles(_Tmp):
         for path in (self.acc.account_path("tester"), self.acc.credentials_path("tester")):
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(runtime.auth_dir()).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(runtime.auth_dir().parent).st_mode), 0o700)
 
     def test_credential_store_has_git_format_and_never_reaches_argv(self):
         self.acc.save_account("tester", "tok-1", 42)

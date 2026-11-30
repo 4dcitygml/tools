@@ -169,7 +169,7 @@ function sentHtml(res) {
   earlier = '';
   const head = res.arrived
     ? t('common.send_arrived', 'Your earlier proposal had already arrived (No. {n}); nothing was sent a second time.', {n: res.arrived})
-    : t('common.send_received', "Your proposal has been received (No. {n}) and can be read on GitHub. The checks run first, then the city's people look at it. Where it stands is shown under \"My proposals\" in the hub.", {n: res.receipt});
+    : t('common.send_received', "Your proposal has been received (No. {n}) and can be read on GitHub. The automated checks run first, then the city's people look at it. Where it stands is shown under \"My proposals\" in the hub.", {n: res.receipt});
   return `<b>${head}</b>` +
     `<br><a href="${esc(res.issueUrl)}" target="_blank" rel="noopener">${t('common.sent_view_github', 'View your proposal on GitHub')}</a>` +
     (res.earlierNote ? '<br>' + esc(res.earlierNote) : '') +

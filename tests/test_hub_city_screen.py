@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import types
 import unittest
@@ -85,6 +86,21 @@ class TestCityScreen(unittest.TestCase):
             self.assertEqual([(r["number"], r["stuck"], r["looked"], r["needed"]) for r in self.screen.screen_queue()["stuck"]], [(published, "check-failed", 1, 3)])
         self.assertEqual(found["pulls"], [{"number": 7, "title": "Reset?[2K?", "author": "city-admin", "url": "https://github.example/7"}])      # a proposal's copy is not listed here
         self.assertNotIn("reasons", found)                                                    # the reasons are the boxes of one proposal
+
+    def test_a_copy_left_open_on_a_closed_issue_is_listed_for_maintenance_and_let_go_from_the_screen(self):
+        number = self.world.post(self.world.ann, blob(4000))
+        pull = self.world.take(self.world.reviewer, number)["pull"]
+        self.world.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
+        open_pulls = lambda path, token: (200, self.world.reviewer.rest("GET", f"/repos/{REPO}/pulls?state=open&per_page=50"))      # noqa: E731
+        with patch.object(runtime, "github_api", open_pulls):
+            found = self.screen.screen_queue()
+        self.assertEqual((found["maintenance"], found["pulls"], found["waiting"], found["stuck"]), ([{"number": number, "pull": pull}], [], [], []))
+        with self.assertRaisesRegex(ValueError, "not an open copy made for issue"):
+            self.screen.screen_maintain(number + 1, {"pull": pull})
+        self.assertEqual(self.screen.screen_maintain(number, {"pull": pull}), {"ok": True, "note": None})
+        self.assertEqual(self.world.hub.nodes[pull]["state"], "closed")
+        with patch.object(runtime, "github_api", open_pulls):
+            self.assertEqual(self.screen.screen_queue()["maintenance"], [])
 
     def test_one_proposal_comes_in_parts_the_head_needs_no_clone_and_no_git_the_content_names_the_building_and_the_history_follows_it(self):
         number = self.world.post(self.world.ann, blob(4000))
@@ -275,6 +291,9 @@ class TestCityScreen(unittest.TestCase):
         self.assertTrue(first.endswith(REPO.replace("/", "__")) and root is None and how["net"] is True)
         self.assertEqual(args[:3], ("clone", "--bare", "--no-tags"))
         self.assertNotIn(str(self.home / "Documents"), first)                                    # never the person's own copy of the data
+        if os.name != "nt":                                                                      # the person's alone
+            for folder in (runtime.home() / ".citygml", runtime.home() / ".citygml" / "intake"):
+                self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
         self.patches[-1].start()
 
 

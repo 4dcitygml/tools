@@ -18,10 +18,11 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import shutil
 
 from tests.support import MUNICH, EnglishEnv, TempHome, accounts, fake_git, kit_fake, runtime
@@ -65,7 +66,7 @@ class TestSetupHtml(unittest.TestCase):
         h = setup_html()
         for token in ("%%INVITE%%", "copyInvite", "Waiting for an invitation"):
             self.assertNotIn(token, h)
-        self.assertIn("The source data cannot be reached", h)
+        self.assertIn("The city data cannot be reached", h)
 
     def test_two_steps_three_screens_and_no_url_input(self):
         # v3: connect, then import from the city; no step that finds or creates a copy on GitHub
@@ -123,7 +124,7 @@ class TestSetupHtml(unittest.TestCase):
 
     def test_hand_over_screen_lists_traces_and_removes_only_our_own(self):
         h = setup_html()
-        self.assertIn("Hand-over from the earlier version", h)
+        self.assertIn("Handover from the earlier version", h)
         self.assertIn("The Git settings of this computer are not changed", h)
         self.assertIn("only that; your own Git identity and sign-ins stay", h)
         self.assertIn("legacyPending ? screenLegacy", h)
@@ -309,7 +310,7 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
 
     def test_sending_uses_beginner_language(self):
         self.assertIn("Send your proposal to the city", self.html)
-        self.assertIn("The source data is not modified directly", self.html)
+        self.assertIn("The city data is not changed directly", self.html)
         self.assertNotIn("Create pull request", self.html)     # the GitHub screen of the removed fallback
 
     def test_local_pretest_runs_before_submission(self):
@@ -321,7 +322,7 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
 
     def test_success_state_offers_a_clear_return_to_editor(self):
         self.assertIn('id="btnDoneClose"', self.html)
-        self.assertIn("Close and return to the attribute editor", self.html)
+        self.assertIn("Close and return to the Attribute Editor", self.html)
         self.assertIn("$('modalResult').innerHTML = sentHtml(res);", self.html)
         self.assertIn("$('btnDoneClose').style.display = ''", self.html)
         self.assertIn("$('btnDoneClose').focus()", self.html)
@@ -411,7 +412,7 @@ class TestEditor3DPreviews(unittest.TestCase):
     def test_flat_comparison_has_independent_display_tone_sliders(self):
         self.assertIn("const flatTones = new Map()", self.tex_index)   # T0: one map per slider (shown, committed, pids)
         self.assertIn("toneInput.type = 'range'", self.tex_index)
-        self.assertIn("? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Submitted tone')", self.tex_index)
+        self.assertIn("? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Tone to send')", self.tex_index)
         self.assertIn("canvas.style.filter = `brightness(", self.tex_index)
         self.assertIn("the After tone is also applied to the sent data and the 3D preview", self.tex_index)
         self.assertIn("function applySubmittedTone(pids, value)", self.tex_index)
@@ -969,7 +970,6 @@ class TestAuthFlow(_EnglishEnv):
             self.mgr.start()
 
     def test_start_returns_user_code(self):
-        # dispatch responses by URL (the token endpoint keeps returning "authorization pending")
         def fake(url, f, timeout=15):
             if url == hub.session.DEVICE_CODE_URL:
                 return {"device_code": "dc", "user_code": "ABCD-1234",
@@ -977,7 +977,14 @@ class TestAuthFlow(_EnglishEnv):
                         "interval": 30, "expires_in": 900}
             return {"error": "authorization_pending"}
         runtime.post_form = fake
-        r = self.mgr.start()
+        # the polling thread would outlive this test (every 30 s for 15 minutes, by then against the
+        # real token endpoint): it is replaced, and the test checks what start hands to it
+        polled = threading.Event()
+        poll = Mock(side_effect=lambda *a: polled.set())
+        with patch.object(self.mgr, "_poll", poll):
+            r = self.mgr.start()
+            self.assertTrue(polled.wait(10), "start did not start the polling of the token endpoint")
+        poll.assert_called_once_with("test-client-id", "dc", 30, 900)
         self.assertEqual(r["userCode"], "ABCD-1234")
         st = self.mgr.state()
         self.assertTrue(st["waiting"])
@@ -1260,7 +1267,7 @@ class TestUpstreamAccess(unittest.TestCase):
     def test_setup_screen_explains_unreachable_upstream(self):
         # Public operation: no access shows "unpublished/unreachable" guidance, not an invitation wait (#9)
         h = setup_html()
-        self.assertIn("The source data cannot be reached", h)
+        self.assertIn("The city data cannot be reached", h)
         self.assertIn("Check again", h)
 
 

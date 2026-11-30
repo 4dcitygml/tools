@@ -365,7 +365,7 @@ class SendThroughTheKitTests(_RepoFixture):
         with unittest.mock.patch.object(connector, "output_for_building", broken), self.assertRaises(connector.SyncError) as ctx:
             self.send()
         said = str(ctx.exception).splitlines()
-        self.assertEqual(said[0], "Your proposal was not sent: a check found something to put right. Put it right and send again.")
+        self.assertEqual(said[0], "Your proposal was not sent: the check before sending found something to put right. Put it right and send again.")
         self.assertIn("• CityGML format", said)
         self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))
         self.as_before(branches=0)
@@ -379,7 +379,7 @@ class SendThroughTheKitTests(_RepoFixture):
             result = self.send()
         self.assertEqual(result["receipt"], 1)
         said = result["checks"].splitlines()
-        self.assertEqual(said[0], "Sent. The checks noted the following; it does not hold your proposal up:")
+        self.assertEqual(said[0], "Sent. The check before sending noted the following; it does not hold your proposal up:")
         self.assertIn("• Attribute value plausibility", said)
         self.as_before(branches=1)
 

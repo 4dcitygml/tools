@@ -57,19 +57,21 @@ def looked_for(gh: GitHub, asked: dict, head: str) -> "tuple[int | None, int | N
 
 
 def closing(gh: GitHub, asked: dict, before: "int | None" = None) -> dict:
-    """What came of closing the earlier send's issue once the new one exists (`closed`, or `not_closed` with why): the issue of
+    """What came of closing the earlier send's issue once the new one exists (`closed`, or `not_closed` with why and the issue's number in
+    `earlier_receipt`): the issue of
     `earlier_receipt`, else the one the look found for `earlier` (`before`); nothing is closed without one. `closed` is said only
     when this call closed it. A failure to close is told and does not undo the send."""
     receipt = asked.get("earlier_receipt") or before
     if not receipt:
         return {}
     if not asked.get("earlier"):
-        return {"not_closed": "the commit of the earlier send (`earlier`) was not named: it cannot be told that the issue is that send's"}
-    try:
-        why = proposal_status.close_earlier(gh, asked["repository"], receipt, asked["earlier"], gh.rest("GET", "/user")["login"])
-    except (GitHubError, proposal_status.CannotTell) as exc:
-        why = f"GitHub did not close it ({exc})"
-    return {"not_closed": why} if why else {"closed": receipt}
+        why = "the commit of the earlier send (`earlier`) was not named: it cannot be told that the issue is that send's"
+    else:
+        try:
+            why = proposal_status.close_earlier(gh, asked["repository"], receipt, asked["earlier"], gh.rest("GET", "/user")["login"])
+        except (GitHubError, proposal_status.CannotTell) as exc:
+            why = f"GitHub did not close it ({exc})"
+    return {"earlier_receipt": receipt, "not_closed": why} if why else {"closed": receipt}
 
 
 def run(message, gh: GitHub, say, sleep=time.sleep, wait: int = MAIL_WAIT) -> None:

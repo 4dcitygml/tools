@@ -643,7 +643,8 @@ class TestSendThroughTheKit(_PushFixture):
         with self.assertRaises(attr.SendError) as ctx:
             self.repo.create_pr(self.payload)
         self.assertEqual(str(ctx.exception), "The connection was lost while sending. Your proposal may have arrived. Your edits remain "
-                                             "on this screen. If you send again, this computer first looks whether it arrived and sends nothing a second time if it did.")
+                                             "on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: sending "
+                                             "again makes a new proposal.")
         self.as_before()
         self.assertIsNone(runtime.read_copies(TOKYO)[ctx.exception.commit]["receipt"])
 
@@ -676,7 +677,7 @@ class TestSendThroughTheKit(_PushFixture):
             repo.create_pr({"tile": "53394611", "gid": "gml-bldg-1", "images": [], "faceCount": 1,
                             "consentCC0": True, "reason": "Photographed from the street on 2026-09-01."})
         said = str(ctx.exception).splitlines()
-        self.assertEqual(said[0], "Your proposal was not sent: a check found something to put right. Put it right and send again.")
+        self.assertEqual(said[0], "Your proposal was not sent: the check before sending found something to put right. Put it right and send again.")
         self.assertIn("• CityGML format", said)                                    # the row's label
         self.assertTrue(any("not well-formed" in line for line in said), said)      # and its finding
         self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))              # nothing was written to GitHub
@@ -690,7 +691,7 @@ class TestSendThroughTheKit(_PushFixture):
             raise OSError("no room left")
         with patch.object(attr.judge_change, "judge_commit", broken), self.assertRaises(RuntimeError) as ctx:
             self.repo.create_pr(self.payload)
-        self.assertEqual(str(ctx.exception), "Your proposal was not sent: the checks could not be run on this computer.\n"
+        self.assertEqual(str(ctx.exception), "Your proposal was not sent: the check before sending could not be run on this computer.\n"
                                              "OSError: no room left")      # the error's own text, no "try again" (it need not help)
         self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))
         self.as_before()
@@ -702,7 +703,7 @@ class TestSendThroughTheKit(_PushFixture):
         result = self.repo.create_pr(payload)
         self.assertEqual(result["receipt"], 1)
         said = result["checks"].splitlines()
-        self.assertEqual(said[0], "Sent. The checks noted the following; it does not hold your proposal up:")
+        self.assertEqual(said[0], "Sent. The check before sending noted the following; it does not hold your proposal up:")
         self.assertIn("• Attribute value plausibility", said)
         self.as_before()
 
@@ -1175,11 +1176,14 @@ class TestTheEarlierSendIsLookedAtFirst(_PushFixture):
         self.assertIn("it is already merged", note)
 
     def test_a_notice_about_an_earlier_issue_never_prints_a_number_it_does_not_have(self):
-        # the earlier copy had no receipt: the kit found its issue by search and could not close it, and its reply names no number
+        # the earlier copy had no receipt: the kit found its issue by search and could not close it, and its reply names that issue
         runtime.update_copy(TOKYO, self.first["commit"], receipt=None)
-        with self.sending({"kind": "sent", "receipt": 3, "commit": "d" * 40, "not_closed": "it is already merged"}):
+        with self.sending({"kind": "sent", "receipt": 3, "commit": "d" * 40, "earlier_receipt": 1, "not_closed": "it is already merged"}):
             result = self.second()
-        self.assertNotIn("None", result.get("earlierNote", ""))
+        self.assertIn("No. 1", result["earlierNote"])
+        with self.sending({"kind": "sent", "receipt": 4, "commit": "e" * 40, "not_closed": "it is already merged"}):    # no number at all: no note
+            result = self.repo.create_pr({**self.payload, "changes": [{**PAYLOAD["changes"][0], "old": "2", "new": "5"}], "earlier": self.first["commit"]})
+        self.assertNotIn("earlierNote", result)
 
     def test_a_send_the_checks_stopped_says_so_in_its_copy(self):
         def broken(*_a, **_k):
@@ -1201,11 +1205,13 @@ class TestTheEarlierSendIsLookedAtFirst(_PushFixture):
         copy = runtime.read_copies(TOKYO)[failed.commit]
         self.assertIsNone(copy["receipt"])
         self.assertTrue(copy["not_sent"])
-        self.assertIn("Nothing was sent now", str(failed))
-        self.assertNotIn("may have arrived", str(failed))
+        self.assertEqual(str(failed), "Nothing was sent this time: this computer could not find out whether your earlier proposal (No. 1) arrived. "
+                                      "Your edits remain on this screen. Look under \"My proposals\" in the hub, or send again anyway: "
+                                      "sending again makes a new proposal.")
 
     def test_a_send_after_a_failed_look_names_the_send_before_it_with_its_receipt(self):
         failed = self.look_failed(receipt=1)
+        self.assertIn("(No. 1)", str(failed))
         with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40, "closed": 1}):
             self.second(changes=[{**PAYLOAD["changes"][0], "new": "5"}], earlier=failed.commit)
         self.assertEqual({k: self.requests[-1].get(k) for k in ("earlier", "earlier_receipt")},
@@ -1219,13 +1225,22 @@ class TestTheEarlierSendIsLookedAtFirst(_PushFixture):
         self.assertEqual(runtime.read_copies(TOKYO)[ctx.exception.commit]["receipt"], 2)
         self.assertNotIn("not_sent", runtime.read_copies(TOKYO)[ctx.exception.commit])
 
+    def test_an_unknown_outcome_whose_issue_only_the_error_names_keeps_that_issue(self):
+        with self.sending({"kind": "progress", "stage": "bundle", "receipt": None}, {"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "x", "receipt": 2}), \
+                self.assertRaises(attr.SendError) as ctx:
+            self.second()
+        self.assertIn("(No. 2)", str(ctx.exception))
+        self.assertEqual(runtime.read_copies(TOKYO)[ctx.exception.commit]["receipt"], 2)
+        self.assertNotIn("not_sent", runtime.read_copies(TOKYO)[ctx.exception.commit])
+
     def test_an_unknown_outcome_does_not_invite_a_blind_second_send(self):
         with self.sending({"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "line broke"}), \
                 self.assertRaises(attr.SendError) as ctx:
             self.second()
         said = str(ctx.exception)
         self.assertIn("may have arrived", said)
-        self.assertIn("first looks", said)
+        self.assertIn("makes a new proposal", said)
+        self.assertNotIn("first looks", said)
         self.assertNotIn("you can send it again", said)
 
 
@@ -1333,7 +1348,7 @@ class TestOnlyTheNoreplyIdentityIsPublished(_PushFixture):
 
     def test_a_real_address_in_the_commit_is_refused_naming_the_email(self):
         said = self.repo._identity_problem(self.commit_text("real.person@example.com"), "alice", 1)
-        self.assertIn("e-mail", said)
+        self.assertIn("email", said)
 
     def test_a_signed_commit_is_refused(self):
         signed = self.commit_text(self.NOREPLY, "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n")
@@ -1342,12 +1357,12 @@ class TestOnlyTheNoreplyIdentityIsPublished(_PushFixture):
     def test_a_real_address_in_the_clones_config_blocks_the_confirmation_and_the_send(self):
         real = {"name": "alice", "email": "real.person@example.com"}
         with patch.object(attr.accounts, "clone_identity", lambda root: real):
-            self.assertIn("e-mail", self.repo.submission_info()["blocked"])
+            self.assertIn("email", self.repo.submission_info()["blocked"])
             gml = self.clone / "city/udx/bldg/53394611_bldg_6697_op.gml"
             before = gml.read_bytes()
             with patch.object(attr.Repo, "kit_send", lambda *a: self.fail("sent")), self.assertRaises(RuntimeError) as ctx:
                 self.repo.create_pr(self.payload)
-        self.assertIn("e-mail", str(ctx.exception))
+        self.assertIn("email", str(ctx.exception))
         self.assertEqual((gml.read_bytes(), runtime.read_copies(TOKYO)), (before, {}))
 
     def test_a_commit_that_does_not_pass_leaves_no_branch_and_nothing_sent(self):
@@ -1447,7 +1462,7 @@ class TestACityThatHasNotMoved(_PushFixture):
 
     RUN = "city/udx/bldg/53394611_bldg_6697_op.gml"
     SAID = ("This city does not take proposals from this version of the tool yet. You can view and edit; "
-            "sending will work once the city has moved to version 3.")
+            "sending will work once the city has moved to version 3; ask the city when.")
 
     def setUp(self):
         super().setUp()

@@ -351,6 +351,8 @@ class FakeGitHub:
         return [n for n in self.nodes.values() if n["pull"] and n["state"] == "open" and n["head"] == head]
 
     def _pull_list(self, _user, _payload, query):
+        if "head" not in query:            # every open pull request, as GitHub lists them: with their branch
+            return 200, [self._pull_get(None, None, None, n["number"])[1] for n in self.nodes.values() if n["pull"] and n["state"] == "open"]
         return 200, [self._view(n) for n in self._open_pulls(query.get("head", "").split(":")[-1])]
 
     def _pull_create(self, user, payload, _query):

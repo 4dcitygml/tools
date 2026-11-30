@@ -14,9 +14,8 @@
   .layout { display:grid; grid-template-columns:330px minmax(0,1fr); min-height:calc(100vh - 58px); }
   aside { background:#fff; border-right:1px solid var(--border); padding:18px 14px; }
   aside h2 { margin:14px 4px 8px; font-size:13px; color:var(--muted); }
-  .sideHead { display:flex; align-items:center; margin:0 4px 6px; }
-  .sideHead h2 { margin:0; }
-  .sideHead button { margin-left:auto; }
+  .sideHead { display:flex; align-items:center; gap:6px; margin:0 4px 6px; }
+  .sideHead h2 { margin:0 auto 0 0; }
   .item { display:block; width:100%; text-align:left; border:1px solid var(--border); background:#fff; border-radius:9px;
     padding:10px 12px; margin-bottom:8px; cursor:pointer; color:var(--text); }
   .item.active { border:2px solid var(--accent); padding:9px 11px; background:#f0f7ff; }
@@ -60,7 +59,7 @@
 </header>
 <div class="layout">
   <aside>
-    <div class="sideHead"><h2 data-i18n="screen.list">Proposals</h2><button id="reload" data-i18n="screen.reload">Refresh</button></div>
+    <div class="sideHead"><h2 data-i18n="screen.list">Proposals</h2><button id="maintain" hidden></button><button id="reload" data-i18n="screen.reload">Refresh</button></div>
     <div id="lists"><div class="empty"><span class="spinner"></span></div></div>
   </aside>
   <main id="main"><div class="empty" data-i18n="screen.select">Select a proposal on the left.</div></main>
@@ -69,7 +68,7 @@
 <script>
 'use strict';
 let queue = null, selected = null, current = null;
-const runLabel = {success:t('screen.run_success','Checks passed'), failure:t('screen.run_failure','Checks found something to put right'), error:t('screen.run_error','Checks could not finish'), '':t('screen.run_none','Checks have not finished')};
+const runLabel = {success:t('screen.run_success','Automated checks passed'), failure:t('screen.run_failure','Automated checks found something to put right'), error:t('screen.run_error','Automated checks could not finish'), '':t('screen.run_none','Automated checks have not finished')};
 const issueUrl = n => `https://github.com/${queue.nwo}/issues/${n}`;
 const stuckMark = {'check-failed': t('screen.mark_check_failed','Needs a fix'), 'conflict': t('screen.mark_conflict','Cannot be merged'), 'auto-merge-off': t('screen.mark_auto_merge_off','No auto-merge')};
 const runOf = r => r.state === 'stalled' ? 'error' : r.run;      // the kit's one state: no result in time is the same as a run that did not finish
@@ -84,6 +83,9 @@ function row(r) {
       @${esc(r.author)} · ${t('screen.oks','OK {n}/{needed}',{n:r.looked,needed:r.needed})}${r.over ? ' · ' + t('screen.over','published copy closed') : ''}${r.later ? ' · ' + t('screen.sent_again','sent again as #{n}',{n:r.later}) : ''}</div></button>`;
 }
 function renderLists() {
+  const cases = queue.maintenance || [];
+  $('maintain').hidden = !cases.length;      // shown only when there is something to do
+  $('maintain').textContent = t('screen.maintenance_btn', 'Maintenance ({count})', {count: cases.length});
   const group = (title, rows) => rows.length ? `<h2>${title}</h2>${rows.map(row).join('')}` : '';
   $('lists').innerHTML = (queue.waiting.length || queue.stuck.length ? '' : `<div class="empty">${t('screen.none','Nothing is waiting for you: no proposal needs an OK or a decision now. When someone proposes a change, it appears here; "Refresh" shows it.')}</div>`)
     + group(t('screen.waiting','Waiting for OKs'), queue.waiting) + group(t('screen.stuck','Published, but stuck'), queue.stuck)
@@ -98,7 +100,7 @@ async function load() {
     renderLists();
   } catch (e) { $('lists').innerHTML = `<div class="empty">${t('screen.fetch_error','Could not fetch the list. "Refresh" tries again.')}<br>${esc(e.message)}</div>`; }
 }
-const fateLabel = {merging: t('screen.fate_merging','Published: GitHub merges it by itself once its check has passed.'), 'taken-in': t('screen.fate_taken_in','Taken into the city\'s data.'),
+const fateLabel = {merging: t('screen.fate_merging','Published: GitHub merges it by itself once its check has passed.'), 'taken-in': t('screen.fate_taken_in','Taken into the city data.'),
   closed: t('screen.fate_closed','Closed.'), returned: t('screen.fate_returned','Handed back.')};
 const listed = n => queue.waiting.concat(queue.stuck).some(r => r.number === n);
 function empty(text, next) {      // nothing to decide on any more: the pane says what became of it and what happens next
@@ -106,18 +108,18 @@ function empty(text, next) {      // nothing to decide on any more: the pane say
   $('main').innerHTML = `<div class="empty">${text ? esc(text) + '<br>' : ''}${next ? esc(next) + '<br>' : ''}${t('screen.select','Select a proposal on the left.')}</div>`;
 }
 // What happens after an action, in the catalog's words: the hub's answer tells the outcome (`outcome`), the kit's English sentence is not read.
-const nextAfter = (action, outcome, d) => ({ok: {more: () => t('screen.next_ok_more','Your OK is recorded. More OKs from other people of the city are still needed: {missing} missing. Nothing more to do for you.', {missing: Math.max(d.needed - d.oks.length - 1, 1)}),
+const nextAfter = (action, outcome, d) => ({ok: {more: () => t('screen.next_ok_more','Your OK is recorded. More OKs from the city\'s people are still needed: {missing} missing. Nothing more to do for you.', {missing: Math.max(d.needed - d.oks.length - 1, 1)}),
   published: () => t('screen.next_ok_last','Published: GitHub merges it by itself once its check has passed. Nothing more to do.'),
-  merged: () => t('screen.next_merge','Merged into the city\'s data. Nothing more to do.'),
+  merged: () => t('screen.next_merge','Merged into the city data. Nothing more to do.'),
   waits: () => t('screen.next_ok_waits','Published, but GitHub would not merge it by itself. It is under "Published, but stuck": the proposal there says what to do.')},
-  merge: {merge: () => t('screen.next_merge','Merged into the city\'s data. Nothing more to do.')},
+  merge: {merge: () => t('screen.next_merge','Merged into the city data. Nothing more to do.')},
   'return': {'return': () => t('screen.next_return','The proposer reads the reasons on the issue and can send the proposal again.')},
   dismiss: {dismiss: () => t('screen.next_dismiss','Closed. The proposal sent again stays on the list.')},
   close: {close: () => t('screen.next_close','The proposer reads on the issue that the published copy was closed and can send the proposal again.')}}[action] || {})[outcome]?.() || '';
 // The page is shown at once from the list's row and filled in step by step: the head (GitHub alone), then the content, the 3D views and the
 // history, each by a request of its own. A part that fails says so in its own card; a late answer of an earlier choice is dropped (`epoch`).
 let epoch = 0;
-const CARDS = [['run', t('screen.run_title', 'What the checks on the issue say')], ['change', t('screen.change_title', 'What changes')], ['words', t('screen.words_title', 'The proposer\'s words')],
+const CARDS = [['run', t('screen.run_title', 'What the automated checks on the issue say')], ['change', t('screen.change_title', 'What changes')], ['words', t('screen.words_title', 'The proposer\'s words')],
   ['model', t('screen.model_title', '3D view of the building, before and after the proposal')], ['map', t('screen.map_pane_title', 'Aerial photo of the site (Google Maps)')],
   ['history', t('screen.history', 'Earlier changes to this building')], ['decide', t('screen.decide', 'Your decision')]];
 const loadingMark = () => `<p class="muted"><span class="spinner"></span> ${t('screen.loading_part', 'Loading…')}</p>`;
@@ -206,7 +208,7 @@ const boxLabel = {'personal-data': t('screen.box_personal_data','No person or pe
   'target': t('screen.box_target','The change fits the building it names'), 'quality': t('screen.box_quality','The images can be used as they are')};
 const boxText = b => boxLabel[b.name] || b.text;
 const stuckText = {'check-failed': t('screen.stuck_check_failed','The check on the published copy failed.'),
-  'conflict': t('screen.stuck_conflict','It cannot be merged: the city\'s data has moved on.'),
+  'conflict': t('screen.stuck_conflict','It cannot be merged: the city data has moved on.'),
   'auto-merge-off': t('screen.stuck_auto_merge_off','GitHub does not merge it by itself: auto-merge is not switched on for it. Press "Merge it".')};
 // A panel with a decision is shown only where a decision is possible: S1 the run has not passed, S2 the person's own proposal,
 // S3 the person's OK is given already and others are awaited (each one line, nothing else);
@@ -226,24 +228,24 @@ const warning = (text, extra) => `<div class="warn" id="whyNoOk">${esc(text)}</d
 function renderActions(d) {
   const state = stateOf(d), s5 = state === 's5', waiting = s5 && !d.boxes;
   const refresh = t('screen.reload', 'Refresh'), missing = Math.max(d.needed - d.oks.length, 1);
-  const one = {s1: () => notice(runOf(d) === 'error' ? t('screen.run_error_line', 'The checks did not finish. Nothing follows by itself: the proposer sends the proposal again, and it arrives here as a new one. There is nothing to do here. If several proposals show this, the city\'s checks need a look: the operator handbook says how.')
-      : d.run === 'failure' ? t('screen.run_failure_line', 'The checks found something to put right; the proposer was told on the issue and sends the proposal again. There is nothing to do here.')
-      : t('screen.run_none_line', 'The checks have not given a result yet. When they have, you decide here; "{refresh}" shows it.', {refresh})),
+  const one = {s1: () => notice(runOf(d) === 'error' ? t('screen.run_error_line', 'The automated checks did not finish. Nothing follows by itself: the proposer sends the proposal again, and it arrives here as a new one. There is nothing to do here. If several proposals show this, the city\'s automated checks need a look: the operator handbook says how.')
+      : d.run === 'failure' ? t('screen.run_failure_line', 'The automated checks found something to put right; the proposer was told on the issue and sends the proposal again. There is nothing to do here.')
+      : t('screen.run_none_line', 'The automated checks have not given a result yet. When they have, you decide here; "{refresh}" shows it.', {refresh})),
     s2: () => notice(t('screen.self', 'This is your own proposal: another of the city\'s people looks at it and gives the OK. Nothing to do for you here.')),
-    s3: () => notice(t('screen.you_gave_ok', 'You have given your OK for this version of the proposal ({n} of {needed}). OKs still missing: {missing}, from other people of the city. Nothing more to do for you.', {n: d.oks.length, needed: d.needed, missing}))}[state];
+    s3: () => notice(t('screen.you_gave_ok', 'You have given your OK for this version of the proposal ({n} of {needed}). OKs still missing: {missing}, from more of the city\'s people. Nothing more to do for you.', {n: d.oks.length, needed: d.needed, missing}))}[state];
   const questions = s5 && d.boxes ? `<h3>${t('screen.ticks_title','What you looked at')}</h3><p class="muted">${t('screen.ticks_hint','Answer each point with yes or no. Your OK needs yes everywhere; handing it back needs a no, and the points answered no are its reasons.')}</p>
     ${d.boxes.map(b => `<div class="point"><span>${esc(boxText(b))}</span> <label><input type="radio" class="ans" name="q-${esc(b.name)}" value="yes"> ${t('screen.yes','Yes')}</label>
       <label><input type="radio" class="ans" name="q-${esc(b.name)}" value="no"> ${t('screen.no','No')}</label></div>`).join('')}
     <p class="muted" id="willReturn"></p>` : '';
   const hold = () => d.contentError ? warning(t('screen.content_error','The proposal\'s content could not be fetched, so there is nothing to decide on yet: {why}',{why: d.contentError}), `<p><button id="retry-decide">${t('screen.retry', 'Try again')}</button></p>`)
     : notice(t('screen.content_wait','The proposal\'s content is still being fetched: the questions appear when it is here.'), true);
-  const unfinished = s5 && d.oks.includes(queue.login) ? `<div class="warn">${esc(t('screen.ok_unfinished','Your OK is recorded and every OK asked for is there ({n} of {needed}), but the proposal was not published. To finish it, answer each point and press "Give my OK" again: no second OK is written.', {n: d.oks.length, needed: d.needed}))}</div>` : '';
+  const unfinished = s5 && d.oks.includes(queue.login) ? `<div class="warn">${esc(t('screen.ok_unfinished','Publishing stopped before it finished. All the OKs asked for are there ({n} of {needed}). To finish publishing, answer each point and press "Give my OK" again; your OK is not counted twice.', {n: d.oks.length, needed: d.needed}))}</div>` : '';
   const stuck = checkWaits(d) ? notice(t('screen.stuck_check_waits','GitHub does not merge this published copy by itself, and its check has not finished. Nothing to do yet: when the check has passed, press "Refresh" and open the proposal again; the button "Merge it" is then here.')) : d.stuck ? warning(stuckText[d.stuck] || d.stuck) : d.over ? warning(t('screen.over_line', 'The published copy was closed without being merged.')) : '';
   const closing = d.over || (d.stuck && !d.mergeable && !checkWaits(d)), merging = d.stuck && d.mergeable;
-  const does = merging ? t('screen.merge_does', 'The button merges the published copy into the city\'s data here; the proposer has nothing to do.')
+  const does = merging ? t('screen.merge_does', 'The button merges the published copy into the city data here; the proposer has nothing to do.')
     : closing ? t('screen.close_does', 'The button closes the published copy and the issue; the proposer is told on the issue and can send the proposal again.') : '';
   const published = d.pull && !d.stuck && !d.over ? notice(t('screen.fate_merging', 'Published: GitHub merges it by itself once its check has passed.')) : '';
-  const later = d.later && state !== 'other' ? `<div class="notice">${esc(t('screen.later_line', 'Its sender sent #{later} after this one. If it is this same proposal sent again, you can close this one here; if not, decide on it as usual.', {later: d.later}))}</div>` : '';
+  const later = d.later && state !== 'other' ? `<div class="notice">${esc(t('screen.later_line', 'Its proposer sent #{later} after this one. If it is this same proposal sent again, you can close this one here; if not, decide on it as usual.', {later: d.later}))}</div>` : '';
   return `${later}${unfinished}${one ? one() : waiting ? hold() : `<p>${t('screen.oks_so_far','OKs so far: {names} ({n} of {needed} asked for)',{names: d.oks.map(x => '@' + esc(x)).join(', ') || t('screen.nobody','nobody'), n: d.oks.length, needed: d.needed})}</p>
     ${d.pull ? `<p><a href="${esc(d.pull.url)}" target="_blank" rel="noopener">${t('screen.pull','The published copy on GitHub')} #${d.pull.number} ↗</a></p>` : ''}
     ${stuck}${published}${does ? `<p class="does">${does}</p>` : ''}`}
@@ -276,7 +278,7 @@ function showDecision() {      // the decision card: its one line where no conte
   if (acting) lockActions(true);      // a card shown while an action runs is as busy as the rest
   go('ok', 'ok', t('screen.ok_confirm','This gives your OK for this version of the proposal. With the last OK that the city asks for, the proposal is published and GitHub merges it by itself once its check has passed.'), () => ({reviewed: d.seen, answers: answers()}));
   go('dismiss', 'dismiss', t('screen.dismiss_confirm','This closes the issue as not planned and writes nothing on it. The proposal sent again stays.'));
-  go('merge', 'merge', t('screen.merge_confirm','This merges the published copy into the city\'s data.'));
+  go('merge', 'merge', t('screen.merge_confirm','This merges the published copy into the city data.'));
   go('close', 'close', t('screen.close_confirm','This closes the published copy if it is still open, says on the issue that it was closed, and closes the issue.'));
   go('return', 'return', t('screen.return_confirm','This hands the proposal back with the reasons listed. It is not published.'), () => ({answers: answers()}));
 }
@@ -295,6 +297,21 @@ async function act(action, ask, body) {
   } catch (e) { toast(t('screen.act_error','Not done: ') + e.message); }
   finally { acting = false; lockActions(false); if (current) syncAnswers(current); }      // the shown card's own rules decide again which buttons are on
 }
+// The published copies left open on a closed issue, one at a time: OK closes the copy and deletes its branch (nothing is written on the
+// issue), Cancel stops the walk. A copy that cannot be closed (it is being taken in already) is said, and the walk goes on.
+async function maintain() {
+  if (acting) return;
+  acting = true; $('maintain').disabled = true;
+  try {
+    for (const c of queue.maintenance || []) {
+      if (!confirm(t('screen.maintenance_confirm', 'Issue #{n} was closed, but its published copy (pull request #{pull}) is still open. Close the published copy and delete the copy\'s branch in the city\'s repository?', {n: c.number, pull: c.pull}))) break;
+      try { const r = await api(`/api/screen/${c.number}/maintain`, {pull: c.pull}); if (r.note) alert(r.note); }
+      catch (e) { alert(t('screen.act_error', 'Not done: ') + e.message); }
+    }
+  } finally { acting = false; $('maintain').disabled = false; }
+  await load();
+}
+$('maintain').onclick = maintain;
 $('reload').onclick = load;
 load();
 </script>

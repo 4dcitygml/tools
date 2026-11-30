@@ -9,12 +9,12 @@ import base64
 import os
 import re
 import sys
-import time
 
 import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
+import bounded  # noqa: E402
 from interfaces import handover_issue as fmt  # noqa: E402
 from interfaces import handover_pull_request as pr  # noqa: E402
 from interfaces import handover_reply as reply  # noqa: E402
@@ -164,8 +164,13 @@ def test_the_tables_of_the_documents_are_made_of_what_is_in_use():
 
 
 def test_the_readers_of_a_text_that_a_stranger_wrote_take_time_linear_in_its_length():
+    bounded.within(30, __name__, "the_readers_of_a_text_that_a_stranger_wrote_take_linear_time")
+
+
+def the_readers_of_a_text_that_a_stranger_wrote_take_linear_time():
     """65,000 characters (and four times as many, where a finding is looked at before it is cut) of the worst input for each pattern of
-    the result's, the pull request's and the city's lines finish in well under a second; the bound is generous (a loaded machine)."""
+    the result's, the pull request's and the city's lines finish in well under a second; the bound (of the whole child, bounded.within) is
+    generous (a loaded machine), and a pattern that is not linear is killed at it instead of hanging."""
     n, spaces = 65000, " " * 65000
     first = f"<!-- result v1 error {HEAD} {MAIN}"
     checked = {
@@ -177,12 +182,8 @@ def test_the_readers_of_a_text_that_a_stranger_wrote_take_time_linear_in_its_len
              "close " * (n // 6), "close:" * (n // 6), "close " + "a/" * (n // 2), "@" * n, "a@" * n, "Merge pull request #1 from a/" + "a" * n,
              "Merge pull request #1 from a/intake/1-0123456789\n\nReviewed-by: " + "a-" * (n // 2) + "!", "Screening: OK `" * (n // 15),
              "Screening: returned" + spaces, "Screening: returned - reason: " + (reply.REASONS["rights"] + "; ") * 3000]
-    for what, readers in checked.items():
+    for readers in checked.values():
         for reader in readers:
             for text in worst:
-                start = time.time()
                 reader(text)
-                assert time.time() - start < 2, (what, text[:30])
-    start = time.time()
     run.comment(HEAD, MAIN, [("row", True, ["![" * (4 * n), "x " * n, first + spaces])])      # a finding is looked at whole before it is cut to a line
-    assert time.time() - start < 2
