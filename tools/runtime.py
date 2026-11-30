@@ -16,6 +16,7 @@ See docs/client-runtime-contract.md.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import mimetypes
 import os
@@ -1095,6 +1096,46 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
 # The editors' first ports: the hub starts them there (or on the next free one) and a
 # hand-started editor uses them by default (V8: written in the hub and in each editor)
 EDITOR_PORTS = {"attr_editor": 8765, "tex_editor": 8766}
+
+
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+
+
+def _hold_awake():
+    """Ask the system not to idle-sleep; returns what takes the request back."""
+    if sys.platform == "darwin":   # -w: caffeinate ends with this process, however it ends
+        held = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def release() -> None:
+            held.terminate()
+            held.wait(timeout=5)
+        return release
+    if WINDOWS:   # the state belongs to the calling thread: release on the same one
+        import ctypes
+        state = ctypes.windll.kernel32.SetThreadExecutionState
+        state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+        return lambda: state(ES_CONTINUOUS)
+    return lambda: None
+
+
+@contextlib.contextmanager
+def keep_awake():
+    """The computer does not go to sleep on its own while the block runs (macOS and Windows; nothing
+    elsewhere). Failing to arrange or to end that never stops the work in the block."""
+    release = None
+    try:
+        release = _hold_awake()
+    except Exception:  # noqa: BLE001 - the work matters more than the sleep
+        pass
+    try:
+        yield
+    finally:
+        if release:
+            try:
+                release()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def free_port(start: int, step: int = 2, tries: int = 20, accept=None) -> int:

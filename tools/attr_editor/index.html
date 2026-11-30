@@ -929,8 +929,10 @@ $('btnSubmit').onclick = async () => {
   $('btnSubmit').disabled = true;
   $('btnPretest').disabled = true;
   $('modalResult').innerHTML = sendingHtml();
+  whileSending(true);
   try {
-    const res = await api('/api/pr', {...proposalPayload(), earlier, policyVersion: shownPolicy});
+    const res = await api('/api/pr', {...proposalPayload(), earlier, policyVersion: shownPolicy}).catch(unanswered);
+    whileSending(false);
     $('modalResult').innerHTML = sentHtml(res);
     pretestPassed = false;
     // received: nothing on the screen sends it again
@@ -958,10 +960,16 @@ $('btnSubmit').onclick = async () => {
       if (b) selectBuilding(b, true);
     } catch (_) { /* the display stays as it is */ }
   } catch (e) {
+    whileSending(false);
     earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
     $('modalResult').innerHTML = `<span style="color:var(--danger)">❌ ${esc(e.message)}</span>`;
-    resetConfirm();
-    $('btnPretest').disabled = false;
+    if (e.noAnswer) {   // no Send, check or review button until the dialog is opened again
+      pretestPassed = false;
+      $('btnSubmit').style.display = 'none';
+    } else {
+      resetConfirm();
+      $('btnPretest').disabled = false;
+    }
     refreshGitStatus();
   }
 };

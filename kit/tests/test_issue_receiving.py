@@ -1,7 +1,6 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of what the receiving does without git: finding the place where a data file
-changed, and gathering the facts from what git answers (git is stood in for here: its
+"""Tests of what the receiving does without git: gathering the facts from what git answers (git is stood in for here: its
 answers are written down as the receiving asks for them). Taking a bundle in, the real
 answers and the push are run with real git in test_issue_receiving_git.py.
 """
@@ -20,8 +19,6 @@ from issue_stage import issue_publishable as publishable  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
 from test_image_head import jpeg  # noqa: E402
 
-PHONE = "03-1234" + "-5678"       # a telephone-like number, built so that the literal does not stand in the file
-
 
 
 def test_a_city_that_names_no_data_folders_is_not_a_reason_to_refuse_a_proposal():
@@ -32,25 +29,6 @@ def test_a_city_that_names_no_data_folders_is_not_a_reason_to_refuse_a_proposal(
             raise AssertionError(declaration)
         except receiving.NotReady as told:
             assert "for the city to put right" in str(told) and receiving.REFUSED not in str(told)
-
-
-def test_the_place_of_a_change_is_shown_not_the_file():
-    old = b"<a>" + b"x" * 300000 + b"<name>Old Hall</name>" + b"y" * 300000 + b"</a>"
-    new = old.replace(b"Old Hall", f"Call {PHONE} or mail someone@example.invalid".encode())
-    was, now = receiving.changed_text(old, new)
-    assert "Old Hall" in was and PHONE in now and len(was) < 300 and len(now) < 300
-    assert receiving.changed_text(b"abc", b"abc") == ("", "") and receiving.changed_text(b"abc", b"abcd")[1].endswith("d")
-    assert receiving.changed_text(b"abc", b"abcd", around=0) == ("", "d")
-
-
-def test_the_place_of_a_change_is_not_cut_in_the_middle_of_a_character():
-    old = ("\u6771\u4eac\u99c5" * 40 + "<name>\u65e7\u9928</name>" + "\u4e38\u306e\u5185" * 40).encode()
-    new = old.replace("\u65e7\u9928".encode(), "\u65b0\u9928".encode())           # one character changed, and only one of its bytes
-    for around in range(0, 12):                                             # wherever the stretch begins and ends
-        was, now = receiving.changed_text(old, new, around)
-        assert "\u65e7" in was and "\u65b0" in now and publishable.UNREAD not in was + now, around
-    assert publishable.alerts([("change", receiving.changed_text(old, new)[1], "a.gml")], []) == []       # no "bytes that are not text"
-    assert publishable.UNREAD in receiving.changed_text(b"<a>x</a>", b"<a>\xff\xfe</a>")[1]              # and bytes that are none are still seen
 
 
 NO_CHECKOUT = ("worktree", "checkout", "switch", "read-tree", "checkout-index", "archive", "restore", "clone")    # what applies this computer's hooks, filters and line ends

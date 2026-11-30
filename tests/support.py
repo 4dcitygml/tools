@@ -31,6 +31,11 @@ import runtime  # noqa: E402
 from i18n.i18n_loader import SUPPORTED  # noqa: E402,F401  (the one list of languages)
 import accounts  # noqa: E402
 
+# No test keeps the computer awake: a send in a test never starts caffeinate (the real one is
+# kept for the tests of it, which replace what it calls)
+REAL_HOLD_AWAKE = runtime._hold_awake
+runtime._hold_awake = lambda: lambda: None
+
 TOKYO = "4dcitygml/sample-tokyo-station"
 MUNICH = "4dcitygml/sample-munich-station"
 

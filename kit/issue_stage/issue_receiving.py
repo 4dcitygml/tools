@@ -36,7 +36,7 @@ import tempfile
 from interfaces.handover_pull_request import BASE
 from shared import image_head
 from interfaces.handover_issue import RIGHTS_TRAILER
-from shared.git_client import GitFault, blob, changes, commit, git, materialise, measure, trailer
+from shared.git_client import GitFault, blob, changed_lines, changes, commit, git, materialise, measure, trailer
 from issue_stage.issue_publishable import FACTS, FILE, MAX_COMMIT, MAX_DATA, MAX_FILES, MAX_IMAGE, alerts, excess, handed, judge, names_active_content, refusal
 
 RECEIVED = "refs/intake/proposal"
@@ -134,7 +134,8 @@ def commit_words(raw: bytes) -> dict:
 def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
     """What a received proposal is, what `judge` says of it and what `alerts` raises: FOUND.
     `words` is [(kind, text)]: what the proposer wrote in the issue. "texts" is [(path, was,
-    now)]: the new text of every data file the commit adds or changes; "images" [(path,
+    now)]: of every data file the commit adds or changes, the lines it removes and adds (git_client.changed_lines; the whole
+    file as `now` when added); "images" [(path,
     width, height, quality or None)] of every image it adds or changes."""
     line = git(repo, "rev-list", "--parents", "-n", "1", RECEIVED).stdout.split()
     head, parents = line[0], line[1:]
@@ -173,7 +174,7 @@ def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
         else:
             file["active"] = names_active_content(content)           # the bytes in hand: no second read
             if status == "M" and file["before"] <= MAX_DATA:
-                texts.append((path, *changed_text(blob(repo, old_name), content)))
+                texts.append((path, *changed_lines(repo, old_name, name)))
             else:
                 texts.append((path, "", content.decode("utf-8", "replace")))
     # NEW: the commit's own words, all of them: the object as git holds it, and nothing of it is left out
@@ -200,34 +201,6 @@ def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
                                            for file, (_mode, old_name, name, status, _path) in zip(files, rows)
                                            if file["content"] and (file["size"] <= MAX_IMAGE if file["image"] else
                                                                    status in ("M", "A") and file["path"].lower().endswith(".gml") and file["size"] <= MAX_DATA)])
-
-
-def changed_text(old: bytes, new: bytes, around: int = 80) -> "tuple[str, str]":
-    """(was, now): what differs between two versions of a data file, with a little of what
-    stands around it. One stretch from the first to the last difference: an edit of one
-    building is in one place."""
-    most, step, head, tail = min(len(old), len(new)), 1 << 16, 0, 0
-    while head < most and old[head:head + step] == new[head:head + step]:      # whole blocks, then single bytes
-        head += step
-    head = min(head, most)
-    while head < most and old[head] == new[head]:
-        head += 1
-    if head == len(old) == len(new):
-        return "", ""
-    most -= head
-    while tail + step <= most and old[len(old) - tail - step:len(old) - tail] == new[len(new) - tail - step:len(new) - tail]:
-        tail += step
-    while tail < most and old[len(old) - tail - 1] == new[len(new) - tail - 1]:
-        tail += 1
-    start, shown = max(0, head - around), []
-    while 0 < start < len(old) and old[start] & 0xC0 == 0x80:           # not from the middle of a character: it would read as not text
-        start -= 1
-    for side in (old, new):
-        end = len(side) - tail + min(tail, around)
-        while end < len(side) and side[end] & 0xC0 == 0x80:
-            end += 1
-        shown.append(side[start:end].decode("utf-8", "replace"))
-    return tuple(shown)
 
 
 def judged(repo: str, found: dict, checks, title: str, text: str) -> dict:

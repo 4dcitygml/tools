@@ -29,6 +29,7 @@ import time
 from interfaces import handover_pull_request, handover_run
 from shared.gh_client import MAIL_WAIT, GitHub, GitHubError, of_the_city      # of_the_city: the one test of who the city's people are (the hub reads it here)
 from interfaces.handover_issue import DATA_RE, INCOMPLETE, MARK_RE, PROPOSAL, TEXT, has_image_data, parse, words_of
+from issue_stage.issue_publishable import noreply
 from interfaces.handover_reply import CLOSED_LINE, OF_THE_CITY, OK_RE, REASONS, REMOVED_LINE, RETURNED, RETURNED_LINE, ok_line, reason_text, words_digest
 
 # An edit history, a page of it: the newest version first. No history has a fixed length: `_whole` reads each to its end.
@@ -48,8 +49,12 @@ LIST_Q = ("query($owner:String!,$name:String!,$cursor:String,$after:String,$stat
           "orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{" + _ISSUE + "}}}}")
 DELETE_Q = "mutation($id:ID!){deleteIssue(input:{issueId:$id}){clientMutationId}}"
 # GitHub merges a pull request by itself once the checks it waits for have passed (the one check of a proposal's pull request).
-AUTO_MERGE_Q = ("mutation($id:ID!,$head:GitObjectID!,$title:String!,$body:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,"
-                "mergeMethod:MERGE,expectedHeadOid:$head,commitHeadline:$title,commitBody:$body}){clientMutationId}}")
+AUTO_MERGE_Q = ("mutation($id:ID!,$head:GitObjectID!,$title:String!,$body:String!,$email:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,"
+                "mergeMethod:MERGE,expectedHeadOid:$head,commitHeadline:$title,commitBody:$body,authorEmail:$email}){clientMutationId}}")
+# The merge by hand. A GraphQL mutation because GitHub's REST merge takes no address for the merge commit. Both mutations carry the
+# acting account's noreply address (`_own_address`), so that the address GitHub would otherwise choose stays out of the history.
+MERGE_Q = ("mutation($id:ID!,$head:GitObjectID!,$title:String!,$body:String!,$email:String!){mergePullRequest(input:{pullRequestId:$id,"
+           "mergeMethod:MERGE,expectedHeadOid:$head,commitHeadline:$title,commitBody:$body,authorEmail:$email}){pullRequest{mergeCommit{oid}}}}")
 # A published pull request as GitHub holds it now (one owner of reading it): whether it conflicts, how it could be merged
 # (`mergeStateStatus`, GitHub's documented enum: CLEAN means nothing is pending), whether auto-merge is on, and its one check run by name
 # (`handover_pull_request.CHECK`): status and conclusion, as GitHub documents them. No text of GitHub's is matched anywhere.
@@ -458,6 +463,15 @@ def _merge_text(pull: int, repo: str, number: int, head: str, looked: list) -> t
     return (handover_pull_request.merge_title(pull, repo.split("/")[0], number, head), handover_pull_request.merge_message(looked))
 
 
+def _own_address(gh: GitHub) -> str:
+    """The noreply address of the account that asks GitHub for a merge. ValueError when it has none: no merge is asked without it."""
+    user = gh.rest("GET", "/user")
+    address = noreply(user.get("login"), user.get("id"))
+    if address is None:
+        raise ValueError("GitHub names no account id for this token, so it has no noreply address: no merge is asked")
+    return address
+
+
 def _merge_by_itself(gh: GitHub, repo: str, number: int, pull: dict, head: str, looked: list, needed: int, me: "str | None" = None) -> dict:
     """After the last OK nobody decides any more: ask GitHub to merge the copy once its check has passed (auto-merge, as a merge
     commit with `_merge_text`). Right before it asks, the issue is read once more: handed back or closed meanwhile, or changed (another commit,
@@ -481,7 +495,7 @@ def _merge_by_itself(gh: GitHub, repo: str, number: int, pull: dict, head: str, 
         if there["state"] == CLEAN and there["check"] == PASSED:      # CLEAN with the check not passed (nothing requires it): GitHub is asked below
             merge(gh, repo, number, needed)
             return {"merge": "merged"}
-        gh.gql(AUTO_MERGE_Q, id=pull["node_id"], head=head, title=title, body=body)      # also for UNKNOWN: GitHub merges when it can
+        gh.gql(AUTO_MERGE_Q, id=pull["node_id"], head=head, title=title, body=body, email=_own_address(gh))      # also for UNKNOWN: GitHub merges when it can
         return {"merge": "auto"}
     except (GitHubError, ValueError) as exc:
         return {"merge": "waits", "why": str(exc)}
@@ -541,8 +555,9 @@ def merge(gh: GitHub, repo: str, number: int, asked: "int | None" = None) -> dic
     if not stuck(gh, repo, pull["number"])["mergeable"]:         # the tool does not lean on the repository's rules: the check must have passed
         raise ValueError(f"pull request #{pull['number']} is not merged: its check has not passed, or it cannot be merged because main moved")
     title, message = _merge_text(pull["number"], repo, number, head["sha"], looked)
-    done = gh.rest("PUT", f"/repos/{repo}/pulls/{pull['number']}/merge", {"merge_method": "merge", "sha": head["sha"], "commit_title": title, "commit_message": message})
-    return {"pull": pull["number"], "looked": looked, "sha": (done or {}).get("sha")}
+    done = gh.gql(MERGE_Q, id=there["node_id"], head=head["sha"], title=title, body=message, email=_own_address(gh))
+    commit = (((done or {}).get("mergePullRequest") or {}).get("pullRequest") or {}).get("mergeCommit") or {}
+    return {"pull": pull["number"], "looked": looked, "sha": commit.get("oid")}
 
 
 def _note(written: "dict | None", what: str) -> "str | None":

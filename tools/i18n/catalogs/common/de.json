@@ -17,6 +17,7 @@
   "common.confirm_destination": "Wird gesendet an: {city}",
   "common.confirm_lead": "Das geschieht, wenn Sie „Wie angezeigt senden“ drücken:",
   "common.send_sending": "Wird gesendet. Das dauert etwa zwei Minuten. Bitte lassen Sie dieses Fenster geöffnet.",
+  "common.send_no_answer": "Vom Editor kam keine Antwort. Ihr Vorschlag wurde möglicherweise gesendet oder wird noch gesendet. Warten Sie einige Minuten und sehen Sie im Hub unter „Meine Vorschläge“ nach, bevor Sie erneut senden.",
   "common.send_received": "Ihr Vorschlag ist eingegangen (Nr. {n}) und auf GitHub lesbar. Zuerst laufen die Prüfungen, danach sehen sich die Personen der Stadt den Vorschlag an. Wie es steht, zeigt der Hub unter „Meine Vorschläge“.",
   "common.sent_view_github": "Ihren Vorschlag auf GitHub ansehen",
   "common.copy_note": "Dies ist die Kopie eines Vorschlags, den Sie früher gesendet haben. Es wird nichts gesendet, bis Sie ihn erneut senden; er wird dann zu einem neuen Vorschlag.",

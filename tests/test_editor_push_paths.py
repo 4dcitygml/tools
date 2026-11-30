@@ -631,7 +631,8 @@ class TestSendThroughTheKit(_PushFixture):
         with self.assertRaises(attr.SendError) as ctx:
             self.repo.create_pr(self.payload)
         self.assertEqual(str(ctx.exception), "The connection was lost while sending. Your proposal may have arrived (No. 1). "
-                                             "Your edits remain on this screen. If you send again, that proposal is closed and the new one takes its place.")
+                                             "Your edits remain on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: "
+                                             "sending again makes a new proposal, and No. 1 may stay open.")
         self.as_before()
         self.assertEqual(len(git(self.clone, "branch", "--list", "edit/*").splitlines()), 1)   # it may have arrived: kept
         copy = runtime.read_copies(TOKYO)[ctx.exception.commit]

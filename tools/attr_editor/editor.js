@@ -142,6 +142,27 @@ function sendingHtml() {
     t('common.send_sending', 'Sending. This takes about two minutes. Please keep this window open.');
 }
 
+// While a send runs, nothing looks like cancelling it or can start another (it goes on whatever the page shows, and
+// its return clears the edits): Cancel is gone, the dialog's fields and all behind the dialog take no input, and
+// leaving or reloading the tab asks first. The pages call it with false as soon as the send has ended either way.
+function whileSending(on) {
+  $('btnCancel').style.display = on ? 'none' : '';
+  for (const id of ['prReason', 'ccAgree']) if ($(id)) $(id).disabled = on;
+  for (const el of document.body.children) if (el.id !== 'modalBack') el.inert = on;
+  window.onbeforeunload = on ? e => { e.preventDefault(); e.returnValue = ''; } : null;
+}
+
+// A send whose request ended without any answer (the computer slept, the connection broke) may still have gone:
+// api() puts `data` on every error the server answered, so one without it had no answer. The pages then leave
+// sending again to a newly opened dialog.
+function unanswered(e) {
+  if (!('data' in e)) {
+    e = new Error(t('common.send_no_answer', 'No answer came back from the editor. Your proposal may have been sent, or may still be on its way. Wait a few minutes and look under "My proposals" in the hub before you send it again.'));
+    e.noAnswer = true;
+  }
+  throw e;
+}
+
 // What the page says once a send is received (POST /api/pr): its number and the address on GitHub. A send that
 // did not end as received is an error with a sentence of its own (the page keeps the work: earlierAfter)
 function sentHtml(res) {
