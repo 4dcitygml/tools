@@ -5,15 +5,12 @@ checkout: the ci-report check run's machine form, its verdict fields, and the on
 judgement (T3). tests/test_operator_explanation.py runs the city scripts against the same master."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import unittest
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("contract_master", REPO_ROOT / "tools" / "hub" / "operator_explanation.py")
-contract = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(contract)
+from tests.support import load_app
+
+contract = load_app("contract_master", "tools/hub/operator_explanation.py")
 
 REPO = "city/sample"
 
@@ -40,7 +37,8 @@ def check_run(reason, rep, app="github-actions", cid=1):
 
 
 class GitHub:
-    """A city repository as the master reads it: one PR, its analysis runs, its check runs."""
+    """A city repository as the master reads it: one PR, its analysis runs, its check runs (the kit's fake GitHub
+    has no Actions runs or check runs)."""
 
     def __init__(self, live, runs=None, checks=(), others=()):
         self.live, self.others, self.checks = live, list(others), list(checks)

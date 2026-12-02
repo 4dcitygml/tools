@@ -23,5 +23,8 @@
   "common.copy_note": "Dies ist die Kopie eines Vorschlags, den Sie früher gesendet haben. Es wird nichts gesendet, bis Sie ihn erneut senden; er wird dann zu einem neuen Vorschlag.",
   "common.send_arrived": "Ihr früherer Vorschlag war bereits angekommen (Nr. {n}); es wurde nichts ein zweites Mal gesendet.",
   "common.agree_policy": "Mit dem Senden stimmen Sie der hier gezeigten Richtlinie der Stadt für Datenbeiträge (Version {version}) zu.",
-  "common.agree_policy_box": "Ich habe die unten gezeigte Richtlinie für Datenbeiträge gelesen und stimme ihr zu."
+  "common.agree_policy_box": "Ich habe die unten gezeigte Richtlinie für Datenbeiträge gelesen und stimme ihr zu.",
+  "common.err_copy_building": "Das Gebäude dieses Vorschlags ist in den Daten auf diesem Computer nicht mehr vorhanden.",
+  "common.choose_other_building": "← Anderes Gebäude wählen",
+  "common.open_in_tool": "Im {tool} öffnen"
 }

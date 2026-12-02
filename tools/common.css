@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 4dcitygml */
 /* SPDX-License-Identifier: Apache-2.0 */
-/* What every screen of the tools looks like in common (#66; before, each page kept its own palette
-   and buttons and they differed): the palette, the page, links, code, buttons, the header band, the
+/* What every screen of the tools looks like in common: the palette, the page, links, code, buttons, the header band, the
    spinner, and the note and banners common.js shows. runtime.page puts it first into each screen's
    head, every selector inside :where() (no weight): any rule of a page wins over it, so a page's own
    <style> keeps only its differences; a city's theme (theme.json) comes last. */
@@ -10,7 +9,7 @@
   --accent: #0969da; --ok: #1f883d; --warn: #b8860b; --danger: #c92a2a;
 }
 :where(*) { box-sizing: border-box; }
-:where(html, body) { margin: 0; font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px;
+:where(html, body) { margin: 0; font-family: system-ui, sans-serif; font-size: 13px;
   color: var(--text); background: var(--bg); }
 :where(a) { color: var(--accent); }
 :where(code) { background: #eaeef2; padding: 1px 5px; border-radius: 4px; font-size: 12px; }

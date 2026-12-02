@@ -9,7 +9,6 @@ import argparse
 
 from scripts.building_identity import IdentityRule   # the fixtures are keyed by their buildingID (a PLATEAU city)
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,7 +16,8 @@ from pathlib import Path
 from dialects.plateau import source_update_manifest as S
 from scripts.commit_building_scope import inspect_range
 from scripts.provenance_manifest import manifest_ref, validate
-from tests.test_commit_building_scope import GitRepo
+from tests.citygml import PLATEAU_CITY
+from tests.repos import GitRepo
 
 
 def gml(buildings: list[tuple[str, dict]]) -> bytes:
@@ -85,7 +85,7 @@ class SourceUpdateGateTest(unittest.TestCase):
     def _setup(self, tmp: Path):
         current = gml([("13101-bldg-1", {"storeysAboveGround": "9999"}), ("13101-bldg-2", {"storeysAboveGround": "3"})])
         new = gml([("13101-bldg-1", {"storeysAboveGround": "6"}), ("13101-bldg-2", {"storeysAboveGround": "4"})])
-        repo = GitRepo(tmp)
+        repo = GitRepo(tmp, city=PLATEAU_CITY)
         repo.commit_text(current.decode(), "baseline")
         base = repo.run("rev-parse", "HEAD")
         args = _args(tmp / "work", current, new) if (tmp / "work").mkdir() is None else None

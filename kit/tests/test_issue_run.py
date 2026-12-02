@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import subprocess
 import sys
 from unittest import mock
 
@@ -23,6 +22,7 @@ from interfaces import handover_reply  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
 from workflow import issue_run  # noqa: E402
+import plumbing  # noqa: E402
 from intake_world import REPO, TEXT, Intake  # noqa: E402
 from test_handover import blob, built, commit_id, refused  # noqa: E402
 
@@ -292,19 +292,16 @@ def test_the_steps_as_the_workflow_starts_them(tmp_path):
     number = w.post(w.ann, blob(4000))
     head = commit_id(blob(4000))
     city = str(tmp_path / "city")                                          # the runner's checkout: a commit written by hand, no identity read
-    put = lambda *args, data=b"": subprocess.run(["git", "-C", city, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
-    subprocess.run(["git", "init", "-q", "-b", "main", city], check=True, capture_output=True)
-    made = put("hash-object", "-t", "commit", "-w", "--stdin", data=(
-        f"tree {put('mktree')}\nauthor Ann <21+ann@users.noreply.github.com> 1764288000 +0000\n"
-        "committer Ann <21+ann@users.noreply.github.com> 1764288000 +0000\n\nfirst\n").encode())
-    put("update-ref", "refs/heads/main", made)
+    plumbing.repository(city)
+    made = plumbing.commit(city, plumbing.put(city, "mktree"), message=b"first\n")
+    plumbing.put(city, "update-ref", "refs/heads/main", made)
     event, output = tmp_path / "event.json", tmp_path / "output"
     event.write_text(json.dumps({"action": "edited", "issue": {"number": number, "body": w.hub.nodes[number]["body"]}}), encoding="utf-8")
     seen: dict = {}
 
     @contextlib.contextmanager
     def received(clone, got, checks=None):
-        origin = subprocess.run(["git", "-C", clone, "remote", "get-url", "origin"], capture_output=True, text=True, check=True).stdout.strip()
+        origin = plumbing.put(clone, "remote", "get-url", "origin")
         seen.update(got=got, checks=checks, origin=os.path.realpath(origin), main=issue_run.git(clone, "rev-parse", "refs/remotes/origin/main").stdout.strip(),
                     git={name: os.environ.get(name) for name in issue_run.GIT_READS}, token=os.environ.get("GH_TOKEN"))
         yield None, {"problems": [], "checked": REFUSING}

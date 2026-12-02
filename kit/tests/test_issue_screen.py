@@ -64,7 +64,7 @@ def test_one_proposal_is_handed_in_parts_the_head_from_github_alone_then_what_it
     w = Intake()
     number = w.post(w.ann, blob(4000))
     facts = {"message": "Update\n‮evil", "files": [{"status": "M", "path": "citygml/tex/a.jpg", "size": 3}]}
-    look_at(monkeypatch, facts=facts, texts=[("citygml/a.gml", "<n>Old</n>", "<n>New\x1b</n>")], images=[("citygml/tex/a.jpg", 640, 480, 80)],
+    look_at(monkeypatch, facts=facts, texts=[("citygml/a.gml", [("<n>Old</n>", "<n>New\x1b</n>"), ("", "<n>Added</n>")])], images=[("citygml/tex/a.jpg", 640, 480, 80)],
             pictures=[("citygml/tex/a.jpg", b"NEW")], earlier={"citygml/tex/a.jpg": b"OLD"}, data=[("citygml/a.gml", b"<a/>", b"<b/>")], alerts=["look at it enlarged"], problems=["a problem"])
     monkeypatch.setattr(receiving, "report", lambda *_a: pytest.fail("the head receives nothing"))      # no bundle, no git: GitHub alone
     head = screen.head(w.reviewer, REPO, number)
@@ -72,12 +72,12 @@ def test_one_proposal_is_handed_in_parts_the_head_from_github_alone_then_what_it
     assert (head["head"], head["oks"], head["run"], head["tile"], head["gid"], head["pull"]) == (HEAD, [], "success", "T1", "G1", None)
     assert "rights" not in head                                           # the rights text is the commit's: it comes with the content
     assert head["result"] and head["description"]
-    look_at(monkeypatch, rights="rights v2", facts=facts, texts=[("citygml/a.gml", "<n>Old</n>", "<n>New\x1b</n>")], images=[("citygml/tex/a.jpg", 640, 480, 80)],
+    look_at(monkeypatch, rights="rights v2", facts=facts, texts=[("citygml/a.gml", [("<n>Old</n>", "<n>New\x1b</n>"), ("", "<n>Added</n>")])], images=[("citygml/tex/a.jpg", 640, 480, 80)],
             pictures=[("citygml/tex/a.jpg", b"NEW")], earlier={"citygml/tex/a.jpg": b"OLD"}, data=[("citygml/a.gml", b"<a/>", b"<b/>")], alerts=["look at it enlarged"], problems=["a problem"])
     shown = screen.content(w.reviewer, REPO, "clone", number, reviewers=lambda _declaration: 3)
     assert set(shown) == set(screen.CONTENT) == set(handover_screen.CONTENT)
     assert set(shown) | set(head) == set(handover_screen.HEAD) | set(handover_screen.CONTENT) and shown["needed"] == 3
-    assert shown["rights"] == "rights v2" and shown["message"] == "Update\n?evil" and shown["changes"] == [{"path": "citygml/a.gml", "was": "<n>Old</n>", "now": "<n>New?</n>"}]
+    assert shown["rights"] == "rights v2" and shown["message"] == "Update\n?evil" and shown["changes"] == [{"path": "citygml/a.gml", "places": [("<n>Old</n>", "<n>New?</n>"), ("", "<n>Added</n>")]}]
     image = shown["images"][0]
     assert (base64.b64decode(image["after"]), base64.b64decode(image["before"]), image["media"], image["width"], image["quality"]) == (b"NEW", b"OLD", "image/jpeg", 640, 80)
     assert shown["alerts"] == ["look at it enlarged"] and shown["problems"] == ["a problem"]
@@ -293,7 +293,7 @@ def test_a_publication_that_failed_after_the_ok_was_written_is_completed_by_the_
     stood_in(monkeypatch, pushed, w)
     look_at(monkeypatch)
     answers = {name: "yes" for name in ("personal-data", "rights", "target", "quality")}
-    ones = {1: lambda _declaration: 1, 2: lambda _declaration: 2}
+    ones = {1: lambda _declaration: 1}
     first, second = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")
     heads = {first: HEAD, second: commit_id(blob(4000, "b"))}
     w.hub.head_of = lambda name: {pr.branch(n, head): head for n, head in heads.items()}.get(name, "")
@@ -322,12 +322,7 @@ def test_a_publication_that_failed_after_the_ok_was_written_is_completed_by_the_
     assert "pull request #" in ok(w.second, second)["text"] and len(lines(second)) == 1      # someone else looking later completes it, and adds no line either
     pull = next(n["number"] for n in w.hub.nodes.values() if n["pull"] and n["head"] == pr.branch(second, heads[second]))
     assert w.hub.nodes[pull]["auto"]["body"] == "Reviewed-by: city-reviewer"
-    third = w.post(w.ann, blob(4000, "c"), gid="G3")
-    heads[third] = commit_id(blob(4000, "c"))
-    screen.content(w.reviewer, REPO, "clone", third, ones[2], kept)
-    screen.act(w.reviewer, REPO, str(tmp_path), third, "ok", answers=answers, reviewed=heads[third], kept=kept, reviewers=ones[2])
-    with pytest.raises(ValueError, match="you have given your OK for this commit already"):      # one of two OKs given: pressing again has nothing to do
-        screen.act(w.reviewer, REPO, str(tmp_path), third, "ok", answers=answers, reviewed=heads[third], kept=kept, reviewers=ones[2])
+    # a second OK of the same person is no OK: held by test_each_point_is_a_question_with_two_answers_and_the_kit_mirrors_it
 
 
 def test_an_ok_on_the_screen_is_for_the_words_that_were_shown_and_says_whose_ok_the_words_overtook(monkeypatch, tmp_path):

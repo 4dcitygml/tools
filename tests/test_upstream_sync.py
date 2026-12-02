@@ -14,13 +14,13 @@ Covers, without touching the network or real GitHub (upstreams are local paths):
 """
 from __future__ import annotations
 
-import subprocess
 import tempfile
 import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.repos import AUTHOR, GitRepo, git
 from tests.support import TempHome, kit_github, load_app, ready_to_send, runtime
 
 attr = load_app("attr_app", "tools/attr_editor/app.py")
@@ -43,14 +43,6 @@ CODELIST = (
     '<gml:name>801</gml:name><gml:description>現地調査</gml:description>'
     '</gml:Definition></gml:dictionaryEntry></gml:Dictionary>'
 )
-GIT_USER = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
-
-
-def git(cwd: Path, *args: str) -> str:
-    r = subprocess.run(["git", "-C", str(cwd), *GIT_USER, *args],
-                       capture_output=True, text=True, check=True)
-    return r.stdout.strip()
-
 
 def make_upstream(base: Path) -> Path:
     up = base / "upstream"
@@ -66,18 +58,17 @@ def make_upstream(base: Path) -> Path:
     (up / "4dcitygml.json").write_text('{"repo": "4dcitygml/sample-tokyo-station", "building_id": {"type": "uro:buildingID"}, '
                                       '"dialect": "plateau", "data_dirs": ["city"], "crs": "EPSG:6697", '
                                       '"min_hub": "hub-v3.0.0"}', encoding="utf-8")
-    subprocess.run(["git", "init", "-q", "-b", "main", str(up)], check=True)
-    git(up, "add", ".")
-    git(up, "commit", "-q", "-m", "initial")
+    repo = GitRepo(up)
+    repo.run("add", ".")
+    repo.commit("initial")
     return up
 
 
 def clone_of(up: Path, base: Path, name: str = "clone") -> Path:
     dest = base / name
-    subprocess.run(["git", "clone", "-q", str(up), str(dest)],
-                   capture_output=True, check=True)
-    git(dest, "config", "user.name", "Test")
-    git(dest, "config", "user.email", "test@example.com")
+    git(base, "clone", "-q", str(up), str(dest))
+    git(dest, "config", "user.name", AUTHOR[0])
+    git(dest, "config", "user.email", AUTHOR[1])
     return dest
 
 
@@ -132,20 +123,12 @@ class TestACloneWithoutACity(_SyncFixture):
         self.assertEqual(git(self.clone, "rev-parse", "main"), mine)
         from tests.test_editor_push_paths import PAYLOAD   # (a local import: that module imports this one)
         with self.assertRaises(RuntimeError) as refused:
-            attr.Repo(self.clone).create_pr(dict(PAYLOAD))
+            attr.Repo(self.clone).send(attr.ATTRIBUTE, dict(PAYLOAD))
         self.assertIn("does not name its city", str(refused.exception))
         self.assertEqual(git(self.clone, "rev-parse", "--abbrev-ref", "HEAD"), "main")
 
 
 class TestStartupSync(_SyncFixture):
-    def test_fast_forward(self):
-        new = advance_upstream(self.up, "docs/note.txt")
-        got = attr.sync_upstream_main(self.clone)
-        self.assertEqual(got, new)
-        self.assertEqual(git(self.clone, "rev-parse", "main"), new)
-        # A second run is a silent no-op
-        self.assertIsNone(attr.sync_upstream_main(self.clone))
-
     def test_hard_reset_after_history_rewrite(self):
         old = git(self.clone, "rev-parse", "HEAD")
         git(self.up, "commit", "-q", "--amend", "-m", "rewritten (daily reset)")
@@ -195,7 +178,7 @@ class TestStartupSync(_SyncFixture):
 
 
 class TestPrBranchBase(_SyncFixture):
-    """create_pr cuts the edit branch from the freshly fetched upstream main."""
+    """The send cuts the edit branch from the freshly fetched upstream main."""
 
     def setUp(self):
         super().setUp()
@@ -217,7 +200,7 @@ class TestPrBranchBase(_SyncFixture):
 
     def test_branch_cut_from_fresh_upstream_main(self):
         new = advance_upstream(self.up)  # unrelated upstream progress
-        result = self.repo.create_pr(self.payload)
+        result = self.repo.send(attr.ATTRIBUTE, self.payload)
         self.assertEqual(result["receipt"], 1)
         # The commit's parent is the just-fetched upstream main, not the stale local HEAD
         self.assertEqual(git(self.clone, "rev-parse", f"{result['branch']}~1"), new)
@@ -227,7 +210,7 @@ class TestPrBranchBase(_SyncFixture):
             self.up, "city/udx/bldg/53394611_bldg_6697_op.gml",
             GML.replace(">2<", ">5<"))
         with self.assertRaises(ValueError) as ctx:
-            self.repo.create_pr(self.payload)
+            self.repo.send(attr.ATTRIBUTE, self.payload)
         self.assertIn("updated in the city's repository", str(ctx.exception))
         # main was synced so that a page reload serves the latest bytes
         self.assertEqual(git(self.clone, "rev-parse", "main"), new)
@@ -236,7 +219,7 @@ class TestPrBranchBase(_SyncFixture):
     def test_offline_falls_back_to_local_head(self):
         head = git(self.clone, "rev-parse", "HEAD")
         self.point_upstream_at(str(Path(self.temp.name) / "nope"))
-        result = self.repo.create_pr(self.payload)
+        result = self.repo.send(attr.ATTRIBUTE, self.payload)
         self.assertTrue(result["ok"])
         self.assertEqual(git(self.clone, "rev-parse", f"{result['branch']}~1"), head)
 

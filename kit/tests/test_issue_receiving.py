@@ -10,11 +10,11 @@ import contextlib
 import json
 import os
 import sys
-import types
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
 import bounded  # noqa: E402
+import plumbing  # noqa: E402
 from issue_stage import issue_publishable as publishable  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
 from test_image_head import jpeg  # noqa: E402
@@ -51,7 +51,7 @@ def stand_in(monkeypatch, entries: list, raw: "bytes | None" = None, declared: s
     held = {f"{at:040x}": (kind, content) for at, (_mode, kind, _path, content) in enumerate(entries, start=1)}
 
     def git(_repo, *args, check=True, **_more):
-        said = lambda out="", code=0: types.SimpleNamespace(stdout=out, returncode=code)     # noqa: E731
+        said = plumbing.answer
         if args[0] == "rev-list":
             return said("c" * 40 + " " + "b" * 40 + "\n")
         if args[0] == "show":
@@ -93,19 +93,15 @@ def test_what_a_tree_names_that_is_no_file_is_refused_and_not_read(monkeypatch):
     found = receiving.inspect("repo", "main", "ann", 21, [])
     plain = publishable.REFUSALS["plain-file"][2]
     assert found["problems"] == [plain.format(path=path) for path in ("citygml/sub.gml", "citygml/tex/linked.jpg", "citygml/odd.gml")]
-    assert found["texts"] == [("citygml/a.gml", "", "<a/>")] and found["images"] == [] and found["stored"] == [("citygml/a.gml", False, f"{4:040x}", None)]
+    assert found["texts"] == [("citygml/a.gml", [("", "<a/>")])] and found["images"] == [] and found["stored"] == [("citygml/a.gml", False, f"{4:040x}", None)]
     assert [(file["path"], file["content"], file["size"]) for file in found["facts"]["files"]][:2] == [("citygml/sub.gml", False, 0),
                                                                                                       ("citygml/tex/linked.jpg", False, 0)]
 
 
 def test_the_version_of_the_rights_text_is_read_from_the_commit_by_git(tmp_path):
-    from plumbing import write_commit
-    from shared.git_client import git as real_git, trailer
-    real_git(str(tmp_path), "init", "-q", "-b", "main")
-
-    def made(message: str) -> str:
-        tree = real_git(str(tmp_path), "write-tree").stdout.strip()
-        return write_commit(str(tmp_path), f"tree {tree}\nauthor a <a@example.invalid> 0 +0000\ncommitter a <a@example.invalid> 0 +0000\n\n{message}".encode())
+    from shared.git_client import trailer
+    repo = plumbing.repository(tmp_path)
+    made = lambda message: plumbing.commit(repo, plumbing.staged_tree(repo), message=message.encode())   # noqa: E731
     assert trailer(str(tmp_path), made("Update\n\nBuilding: b1\nrights-text: 2026-11-29\nCreated-By: x\n"), "Rights-Text") == "2026-11-29"
     for message in ("Update\n\nBuilding: b1\n", "Rights-Text: 2026-11-29\n", "Update\n\nRights-Text:\n", "Update\n\nthe Rights-Text: 2026\nis in prose\n"):
         assert trailer(str(tmp_path), made(message), "Rights-Text") == "", message       # none, in the subject, empty, in prose: not named
@@ -298,20 +294,13 @@ def real_proposal(tmp_path, files: dict, declared: bytes = b'{"data_dirs": ["cit
     """A bare repository whose `main` holds the city's declaration and whose RECEIVED is one commit on it that adds `files`
     ({path as bytes: content as bytes}); the trees are written literally, so that a path may hold what git itself would not
     check out (`..`, a byte that is no UTF-8). Returns (the repository, main's commit)."""
-    import subprocess
-    from plumbing import write_commit
-    from shared.git_client import git as real_git
     tmp_path.mkdir(exist_ok=True)
-    repo = str(tmp_path / "r.git")
-    real_git(str(tmp_path), "init", "-q", "--bare", repo)
-    put = lambda *args, data: subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+    repo = plumbing.repository(tmp_path / "r.git", bare=True)
     oids: dict = {}
 
     def written(entries: dict) -> str:                    # {name: (mode, oid) or a dict of a folder}: a tree object, entries in git's order
         listed = sorted(((name, entry) for name, entry in entries.items()), key=lambda one: one[0] + (b"/" if isinstance(one[1], dict) else b""))
-        return put("hash-object", "-t", "tree", "-w", "--stdin", "--literally",
-                   data=b"".join((b"40000" if isinstance(entry, dict) else entry[0]) + b" " + name + b"\0"
-                                 + bytes.fromhex(written(entry) if isinstance(entry, dict) else entry[1]) for name, entry in listed))
+        return plumbing.literal_tree(repo, [(b"40000", name, written(entry)) if isinstance(entry, dict) else (entry[0], name, entry[1]) for name, entry in listed])
 
     def tree_of(paths: dict) -> str:
         root: dict = {}
@@ -322,15 +311,12 @@ def real_proposal(tmp_path, files: dict, declared: bytes = b'{"data_dirs": ["cit
                 node = node.setdefault(part, {})
             node[name] = (mode, oid)
         return written(root)
-    blob_of = lambda content: oids.setdefault(content, put("hash-object", "-w", "--stdin", data=content))   # noqa: E731
-    who = b"Ann <21+ann@users.noreply.github.com> 1764288000 +0000"
-    commit_of = lambda tree, parent=None, said=b"Update\n": write_commit(   # noqa: E731
-        repo, b"tree " + tree.encode() + b"\n" + (b"parent " + parent.encode() + b"\n" if parent else b"") + b"author " + who + b"\ncommitter " + who + b"\n\n" + said)
+    blob_of = lambda content: oids.setdefault(content, plumbing.put(repo, "hash-object", "-w", "--stdin", data=content))   # noqa: E731
     kept = {b"4dcitygml.json": (b"100644", blob_of(declared))}
-    main = commit_of(tree_of(kept))
-    head = commit_of(tree_of({**kept, **{path: (b"100644", blob_of(content)) for path, content in files.items()}}), main, message)
-    put("update-ref", "refs/heads/main", main, data=b"")
-    put("update-ref", receiving.RECEIVED, head, data=b"")
+    main = plumbing.commit(repo, tree_of(kept))
+    head = plumbing.commit(repo, tree_of({**kept, **{path: (b"100644", blob_of(content)) for path, content in files.items()}}), [main], message)
+    plumbing.put(repo, "update-ref", "refs/heads/main", main)
+    plumbing.put(repo, "update-ref", receiving.RECEIVED, head)
     return repo, main
 
 
@@ -428,7 +414,6 @@ def a_commit_object_of_a_stranger_is_taken_apart_in_linear_time():
 
 
 def _fake_git(calls, fail):
-    import types
     from shared.git_client import GitFault
 
     def fake(repo, *args, check=True, net=False):
@@ -440,7 +425,7 @@ def _fake_git(calls, fail):
                 raise GitFault("git bundle: no answer in time")
             if fail == "refuse":
                 raise ValueError("git bundle: not a bundle")
-        return types.SimpleNamespace(stdout="abc\n" if args[:1] == ("rev-parse",) else "abc refs/heads/x\n", returncode=0)
+        return plumbing.answer("abc\n" if args[:1] == ("rev-parse",) else "abc refs/heads/x\n")
     return fake
 
 

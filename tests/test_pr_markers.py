@@ -5,15 +5,13 @@ scripts/pr_markers.py: the CI shell scripts and the contract document carry the 
 strings as literals, and this test keeps them equal to the table."""
 from __future__ import annotations
 
-import importlib.util
 import re
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("pr_markers", REPO_ROOT / "scripts" / "pr_markers.py")
-pr_markers = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(pr_markers)
+from tests.support import REPO_ROOT, load_app
+
+pr_markers = load_app("pr_markers", "scripts/pr_markers.py")
 
 LITERAL = re.compile(r"<!--\s*(?:citygml|plateau|val3dity|cesium|status|cp|sec)[^>]*?-->")
 SCANNED = [*sorted((REPO_ROOT / "ci").glob("*.sh")),
@@ -52,9 +50,7 @@ class TestMarkersAreTheTable(unittest.TestCase):
 
     def test_the_report_is_no_comment(self):
         # the report travels in the ci-report check alone: neither side holds a marker for a report comment
-        spec = importlib.util.spec_from_file_location("contract", REPO_ROOT / "tools" / "hub" / "operator_explanation.py")
-        contract = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(contract)
+        contract = load_app("contract", "tools/hub/operator_explanation.py")
         self.assertFalse(hasattr(pr_markers, "REVIEW_REPORT") or hasattr(contract, "REPORT_MARKER") or hasattr(contract, "bot"))
 
     def test_the_anchors_and_requests_nothing_reads_are_gone(self):

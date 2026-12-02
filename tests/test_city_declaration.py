@@ -15,6 +15,7 @@ from pathlib import Path
 from scripts import city_declaration as cd
 from scripts.building_identity import rule_from_config
 from scripts.provenance_manifest import validate
+from tests.repos import temp_repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads(cd.SCHEMA.read_text(encoding="utf-8"))
@@ -27,25 +28,15 @@ TOKYO = {"id": "tokyo-station", "name": {"en": "Tokyo Station demo", "de": "Demo
          "proposal_reviewers": 2}
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
-
-
 class TestReader(unittest.TestCase):
     def test_working_tree_and_revision(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            git(repo, "init", "-q")
-            git(repo, "config", "user.email", "t@example.com")
-            git(repo, "config", "user.name", "t")
-            (repo / cd.FILE).write_text(json.dumps({"repo": "o/r", "lang": "de"}), encoding="utf-8")
-            git(repo, "add", cd.FILE)
-            git(repo, "commit", "-qm", "one")
-            first = git(repo, "rev-parse", "HEAD")
-            (repo / cd.FILE).write_text(json.dumps({"repo": "o/r", "lang": "ja-JP"}), encoding="utf-8")
-            self.assertEqual(cd.read(repo).language, "ja")              # the working tree
-            self.assertEqual(cd.read(repo, first).language, "de")       # as committed at a revision
-            self.assertEqual(cd.read(repo, "0" * 40).raw, {})           # an unknown revision reads as empty
+        made = temp_repo(self)
+        repo = made.root
+        first = made.commit("one", {cd.FILE: {"repo": "o/r", "lang": "de"}})
+        (repo / cd.FILE).write_text(json.dumps({"repo": "o/r", "lang": "ja-JP"}), encoding="utf-8")
+        self.assertEqual(cd.read(repo).language, "ja")              # the working tree
+        self.assertEqual(cd.read(repo, first).language, "de")       # as committed at a revision
+        self.assertEqual(cd.read(repo, "0" * 40).raw, {})           # an unknown revision reads as empty
 
     def test_missing_broken_or_not_an_object_reads_as_empty(self):
         with tempfile.TemporaryDirectory() as tmp:

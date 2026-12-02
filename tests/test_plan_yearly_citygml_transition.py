@@ -1,16 +1,11 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-import importlib.util
-import sys
 import unittest
-from pathlib import Path
 
 
-MODULE_PATH = Path(__file__).parents[1] / "dialects/plateau/plan_yearly_citygml_transition.py"
-SPEC = importlib.util.spec_from_file_location("plan_yearly_citygml_transition", MODULE_PATH)
-MODULE = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = MODULE
-SPEC.loader.exec_module(MODULE)
+from tests.support import load_app
+
+MODULE = load_app("plan_yearly_citygml_transition", "dialects/plateau/plan_yearly_citygml_transition.py", register=True)
 
 
 def match(**overrides):

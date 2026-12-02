@@ -8,9 +8,9 @@ from xml.etree import ElementTree as ET
 
 from scripts import citygml_faces as cf
 from scripts import extract_building_preview as preview
+from tests.citygml import NAMESPACES
 
-NS = {"gml": "http://www.opengis.net/gml", "bldg": "http://www.opengis.net/citygml/building/2.0",
-      "app": "http://www.opengis.net/citygml/appearance/2.0", "core": "http://www.opengis.net/citygml/2.0"}
+NS = {p: NAMESPACES["2.0"][p] for p in ("gml", "bldg", "app", "core")}
 
 
 def ring(rid, pts):

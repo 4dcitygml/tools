@@ -4,7 +4,6 @@
 (Exchange Contract A10, v4.0.0): the publisher builds the report, the report-review job writes
 it into the head's ci-report check run, and the master, the hub and the scripts read it back
 from there. tests/test_report_contract.py tests the master on its own."""
-import importlib.util
 import json
 import os
 import sys
@@ -14,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import city_checkouts
+from tests.support import load_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The city side of the report contract lives in the city-template repository, expected
@@ -33,11 +33,7 @@ if not CITY_SCRIPTS.is_dir():
     city_checkouts.missing(f"city-template checkout not found next to this repository: {CITY_TEMPLATE}")
 
 
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+load = load_app   # (name, path): the city scripts' paths are absolute
 
 
 gate = load('report_contract', REPO_ROOT/'tools/hub/operator_explanation.py')

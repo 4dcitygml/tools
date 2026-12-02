@@ -1,0 +1,2 @@
+# the bundled browser libraries stay byte for byte as published (their SHA-256 is recorded)
+tools/vendor/** -text

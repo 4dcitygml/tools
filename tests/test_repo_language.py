@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from tests.support import SUPPORTED  # noqa: E402  (the one list, tools/i18n/i18n_loader.py)
 
-import importlib.util
 import json
 import os
 import re
@@ -25,7 +24,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import EnglishEnv, runtime
+from tests.support import EnglishEnv, catalog_file, load_app, runtime
 
 # the rows a plain data PR does not have (the driver records them na)
 _NOT_APPLICABLE = {"scope-reproducibility": "na", "reproduction": "na", "topology": "na"}
@@ -44,15 +43,8 @@ def write_rows(runner_temp: Path, statuses: dict, default: str = "pass") -> None
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-_attr_spec = importlib.util.spec_from_file_location(
-    "attr_app", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-attr = importlib.util.module_from_spec(_attr_spec)
-_attr_spec.loader.exec_module(attr)
-
-_i18n_spec = importlib.util.spec_from_file_location(
-    "i18n_loader", REPO_ROOT / "tools" / "i18n" / "i18n_loader.py")
-i18n = importlib.util.module_from_spec(_i18n_spec)
-_i18n_spec.loader.exec_module(i18n)
+attr = load_app("attr_app", "tools/attr_editor/app.py")
+i18n = load_app("i18n_loader", "tools/i18n/i18n_loader.py")
 
 LANGS = SUPPORTED
 CHANGES = [{
@@ -71,7 +63,7 @@ CI_PLACEHOLDERS = ("please fill in", "not filled in", "記入してください"
 
 
 def title_for(lang: str, many: bool = False) -> str:
-    key = "pr.title_attr_many" if many else "pr.title_attr"
+    key = "proposal.title_attr_many" if many else "proposal.title_attr"
     default = ("Update building info: {label} and {n} more"
                if many else "Update building info: {label}")
     return attr.tr_lang(lang, key, default,
@@ -91,7 +83,7 @@ class TestBodyStaysCiSafe(_EnglishEnv):
         from interfaces import handover_issue
         from scripts import pr_reason
         for lang in LANGS:
-            body = attr.build_pr_body("13101-bldg-1", "bldg-1", CHANGES, SOURCES, None, lang=lang)
+            body = attr.proposal_text("13101-bldg-1", "bldg-1", CHANGES, SOURCES, None, lang=lang)
             self.assertIsNone(CI_ANCHOR.search(body), f"{lang}: the body writes no anchor")
             text = handover_issue.laid_out(handover_issue.words("t", body, "Field survey sheet of 2026-09-01"))
             self.assertEqual(pr_reason.section(text), "Field survey sheet of 2026-09-01", lang)
@@ -103,17 +95,17 @@ class TestBodyStaysCiSafe(_EnglishEnv):
 
 class TestLanguageResolution(_EnglishEnv):
     def test_norm_repo_lang(self):
-        self.assertEqual(attr.norm_repo_lang("ja"), "ja")
-        self.assertEqual(attr.norm_repo_lang("ja-JP"), "ja")
-        self.assertEqual(attr.norm_repo_lang("DE"), "de")
-        self.assertEqual(attr.norm_repo_lang(None), "en")
-        self.assertEqual(attr.norm_repo_lang(""), "en")
+        self.assertEqual(attr.runtime.norm_lang("ja"), "ja")
+        self.assertEqual(attr.runtime.norm_lang("ja-JP"), "ja")
+        self.assertEqual(attr.runtime.norm_lang("DE"), "de")
+        self.assertEqual(attr.runtime.norm_lang(None), "en")
+        self.assertEqual(attr.runtime.norm_lang(""), "en")
 
     def test_read_repo_lang_fallback_en(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(attr.read_repo_lang(tmp), "en")  # no 4dcitygml.json
+            self.assertEqual(attr.runtime.repo_lang(tmp), "en")  # no 4dcitygml.json
             (Path(tmp) / "4dcitygml.json").write_text('{"lang": "de"}', encoding="utf-8")
-            self.assertEqual(attr.read_repo_lang(tmp), "de")
+            self.assertEqual(attr.runtime.repo_lang(tmp), "de")
 
     def test_sample_repo_langs_are_catalog_languages(self):
         """The shipped city configs only use languages we have catalogs for."""
@@ -125,7 +117,7 @@ class TestLanguageResolution(_EnglishEnv):
             if not cfg.is_file():
                 continue  # tools repo may be checked out standalone
             meta = json.loads(cfg.read_text(encoding="utf-8"))
-            self.assertEqual(attr.norm_repo_lang(meta.get("lang")), lang, repo)
+            self.assertEqual(attr.runtime.norm_lang(meta.get("lang")), lang, repo)
 
 
 class TestLabelResolution(_EnglishEnv):
@@ -153,9 +145,7 @@ class TestLabelResolution(_EnglishEnv):
         expected = ({f"label.{t}" for t in attr.LABELS}
                     | {f"label.risk_{t}" for t in attr._RISK_TITLES})
         for lang in LANGS:
-            catalog = json.loads(
-                (REPO_ROOT / "tools" / "i18n" / "catalogs" / "attr_editor" /
-                 f"{lang}.json").read_text(encoding="utf-8"))
+            catalog = catalog_file("attr_editor", lang)
             got = {k for k in catalog if k.startswith("label.")}
             self.assertEqual(got, expected, f"{lang}: label key set mismatch")
 
@@ -165,10 +155,10 @@ class TestPreviewMatchesBody(_EnglishEnv):
 
     def test_summary_is_verbatim_in_the_reason(self):
         for lang in LANGS:
-            summary = attr.pr_summary(CHANGES, SOURCES, lang)
+            summary = attr.proposal_summary(CHANGES, SOURCES, lang)
             reason = attr.reason_text(CHANGES, SOURCES, [], "notes", lang)
             self.assertEqual(reason, summary + "\n\nnotes", f"{lang}: preview text drifted from the reason")
-            body = attr.build_pr_body("id", "gid", CHANGES, SOURCES, lang=lang)
+            body = attr.proposal_text("id", "gid", CHANGES, SOURCES, lang=lang)
             self.assertNotIn(summary, body, f"{lang}: the sentences stand once, in the reason")
 
     def test_preview_endpoint_uses_repo_language(self):
@@ -176,7 +166,7 @@ class TestPreviewMatchesBody(_EnglishEnv):
         stub._repo_lang = "ja"
         with tempfile.TemporaryDirectory() as tmp:
             stub.root = Path(tmp)  # no 4dcitygml.json: city name degrades to ""
-            result = attr.Repo.preview_pr(stub, {
+            result = attr.Repo.send_preview(stub, {
                 "tile": "53394611", "gid": "bldg-1",
                 "changes": CHANGES,
                 "sourceSelections": [{"key": "storeysAboveGround#0", "code": "801"}],
@@ -189,7 +179,7 @@ class TestPreviewMatchesBody(_EnglishEnv):
         stub._repo_lang = "en"
         with tempfile.TemporaryDirectory() as tmp:
             stub.root = Path(tmp)
-            result = attr.Repo.preview_pr(stub, {
+            result = attr.Repo.send_preview(stub, {
                 "tile": "x", "gid": "g", "changes": CHANGES, "sourceSelections": [],
             })
         self.assertEqual(result["summary"], "")
@@ -338,10 +328,7 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
                          ("warn", "advisory", True))
         self.assertNotIn("outcomes", structured)   # the trusted side reads each row's ran
         # S9: the context the trusted side compares with the live PR has one definition, the contract master's
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("contract", REPO_ROOT / "tools/hub/operator_explanation.py")
-        contract = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(contract)
+        contract = load_app("contract", "tools/hub/operator_explanation.py")
         pr = {"number": 1, "title": "x", "head": {"ref": "edit/x", "sha": "a" * 40}, "base": {"sha": "b" * 40}}
         self.assertEqual(structured["context"], contract.context(pr))
         self.assertEqual(proc.returncode, 0, proc.stderr)

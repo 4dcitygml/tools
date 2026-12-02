@@ -10,14 +10,13 @@ instead use the system JavaScript for Automation runtime without adding a depend
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
-import sys
 import unittest
-from pathlib import Path
+
+from tests.machine import require
+from tests.support import REPO_ROOT
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 INDEX_HTML = REPO_ROOT / "tools" / "tex_editor" / "index.html"
 
 
@@ -91,17 +90,8 @@ function runRegression() {
 
 
 def _run_javascript(source: str) -> dict[str, float]:
-    node = shutil.which("node")
-    if node:
-        command = [node, "-e", source + "\nconsole.log(JSON.stringify(runRegression()));"]
-    elif sys.platform == "darwin" and shutil.which("osascript"):
-        command = [
-            "osascript", "-l", "JavaScript", "-e",
-            source + "\nJSON.stringify(runRegression());",
-        ]
-    else:
-        raise unittest.SkipTest("Node.js or macOS JavaScript runtime is required")
-    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    command = [require("node"), "-e", source + "\nconsole.log(JSON.stringify(runRegression()));"]
+    result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     if not lines:
         raise AssertionError(f"JavaScript runtime returned no result: {result.stderr}")

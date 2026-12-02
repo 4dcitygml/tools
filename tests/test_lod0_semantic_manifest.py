@@ -10,7 +10,8 @@ from unittest.mock import patch
 from pathlib import Path
 from dialects.plateau import lod0_semantic_manifest as L
 from scripts.commit_building_scope import inspect_range
-from tests.test_commit_building_scope import GitRepo
+from tests.citygml import PLATEAU_CITY
+from tests.repos import GitRepo
 
 
 def fixture():
@@ -85,7 +86,7 @@ class ManifestAndGateTest(unittest.TestCase):
         env = patch.dict('os.environ', {'GITHUB_REPOSITORY': 'example/citygml'})
         env.start(); self.addCleanup(env.stop)
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name); self.repo = GitRepo(self.root)
+        self.root = Path(self.tmp.name); self.repo = GitRepo(self.root, city=PLATEAU_CITY)
         (self.root / 'docs').mkdir()
         self.rationale = self.root / 'docs/rationale.md'
         self.rationale.write_text('Evidence for this fixture only. Human review required.\n')

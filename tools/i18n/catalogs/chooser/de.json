@@ -1,0 +1,19 @@
+{
+  "chooser.title": "Gebäude wählen",
+  "chooser.hint_pick_tile": "Wählen Sie ein blaues Quadrat auf der Karte",
+  "chooser.loading_tile": "Kachel wird geladen…",
+  "chooser.hint_pick_building": "Weiter: Klicken Sie auf der Karte auf ein hellblaues Gebäude (Kachel {code})",
+  "chooser.tile_tooltip": "{code} ({size} MiB)",
+  "chooser.no_building_id": "(keine Gebäude-ID)",
+  "chooser.load_error": "Ladefehler: ",
+  "chooser.err_tile_not_found": "Kachel nicht gefunden: {exc}",
+  "chooser.side_empty": "Wählen Sie ein Gebäude auf der Karte. Dann erscheinen hier die Werkzeuge, die es öffnen.",
+  "chooser.guide_title": "Erste Schritte",
+  "chooser.guide_lead": "Wählen Sie zunächst auf der Karte ein Gebäude aus.",
+  "chooser.guide_step1": "Klicken Sie auf ein blaues Quadrat auf der Karte.",
+  "chooser.guide_step2": "Warten Sie, bis die Gebäude geladen sind.",
+  "chooser.guide_step3": "Klicken Sie auf eines der hellblauen Gebäude innerhalb des Quadrats.",
+  "chooser.guide_step4": "Drücken Sie rechts das Werkzeug, in dem Sie das Gebäude öffnen möchten.",
+  "chooser.guide_note": "Das Öffnen eines Gebäudes sendet nichts. Ein Vorschlag geht erst an die Stadt, wenn Sie im Werkzeug auf die Schaltfläche zum Senden drücken.",
+  "chooser.guide_close": "Mit der Karte beginnen"
+}

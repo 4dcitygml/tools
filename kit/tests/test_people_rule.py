@@ -16,9 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import sys
-import types
 
 import pytest
 
@@ -31,6 +29,7 @@ from issue_stage import issue_intake as intake  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
 from proposer.propose import SAMPLE_REASON  # noqa: E402
+import plumbing  # noqa: E402
 from intake_world import REPO, TEXT, Intake  # noqa: E402
 from test_handover import blob, commit_id, refused  # noqa: E402
 
@@ -251,12 +250,7 @@ def test_rule_5_an_ok_holds_only_for_the_title_and_text_it_was_given_for():
     assert counted(w, number) == ["city-reviewer", "city-second"]
 
 
-def test_rule_5_the_publication_after_a_change_of_words_needs_new_oks():
-    w, number = a_world()
-    ok_by(w.reviewer, w, number)
-    w.hub.nodes[number]["title"] = "Another title"
-    done = w.take(w.second, number)
-    assert done["pull"] is None and done["looked"] == ["city-second"] and done["reworded"] == ["city-reviewer"] and not w.pushed
+# rule 5, a change of words needs new OKs: held by test_issue_intake.py (test_an_ok_holds_for_the_words_it_was_given_for_and_a_later_edit_of_them_leaves_the_oks_behind)
 
 
 # ---- rule 6: what only looks like an OK ----------------------------------------------------------------------------------------------
@@ -377,19 +371,7 @@ def test_rule_8_nothing_is_published_without_the_runs_success_for_this_commit_by
     assert w.take(w.second, number)["looked"] == ["city-second"]                    # now an OK is given
 
 
-def test_rule_8_a_result_that_turns_into_a_failure_while_the_commit_is_received_stops_publication():
-    w, number = a_world()
-    head = state(w, number)["head"]
-    ok_by(w.reviewer, w, number)
-
-    @contextlib.contextmanager
-    def gate(got):
-        with w.gate(got) as both:
-            w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))      # the run judges anew meanwhile
-            yield both
-    before = len(w.said())
-    refused(lambda: w.take(w.second, number, gate=gate), "found something to put right in this commit")
-    assert not w.pushed and len(w.said()) == before and state(w, number)["pulls"] == []
+# rule 8, a result that turns into a failure while the commit is received: held by test_issue_intake.py (test_a_result_that_changes_while_the_commit_is_received_is_not_passed_over)
 
 
 def test_rule_8_a_result_that_is_no_success_stops_the_merge_and_a_strangers_success_does_not_undo_it():
@@ -411,10 +393,7 @@ def test_rule_9_with_two_asked_one_ok_does_not_publish():
     assert w.take(w.second, number)["pull"]
 
 
-def test_rule_9_a_declaration_that_says_nothing_asks_for_the_kits_two():
-    w, number = a_world(None)
-    first = w.take(w.reviewer, number)
-    assert first["needed"] == intake.NEEDED == 2 and first["pull"] is None
+# rule 9, a declaration that says nothing asks for the kit's two: held by test_issue_intake.py (test_as_many_people_look_as_the_city_asks_for)
 
 
 def git_with(monkeypatch, w, main: str, proposal: str, stale: str = ""):
@@ -426,7 +405,7 @@ def git_with(monkeypatch, w, main: str, proposal: str, stale: str = ""):
     clone = {"is": False}
 
     def git(repo, *args, check=True, **how):
-        said = lambda out="": types.SimpleNamespace(stdout=out, returncode=0)       # noqa: E731
+        said = plumbing.answer
         if args[0] == "show":
             ref = args[1].split(":")[0]
             shown.append(ref)
@@ -519,12 +498,7 @@ def test_rule_10_the_merge_refuses_a_pull_request_whose_head_is_not_the_judged_c
     assert intake.merge(w.admin, REPO, number)["pull"] == pull
 
 
-def test_rule_10_the_merge_refuses_a_head_that_the_run_did_not_judge():
-    w, number, pull, head = published()
-    bot = w.client("bot-token")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))
-    refused(lambda: intake.merge(w.admin, REPO, number), "has not judged this commit and passed it")
-    assert not w.hub.nodes[pull]["merged"]
+# rule 10, a head that the run did not judge: held by test_rule_8_a_result_that_is_no_success_stops_the_merge_and_a_strangers_success_does_not_undo_it
 
 
 def test_rule_10_the_merge_refuses_a_branch_that_names_another_commit():

@@ -163,7 +163,7 @@ def content(gh, repo: str, clone: str, number: int, reviewers=None, kept: "dict 
                                                            for name in handover_reply.boxes(bool(report["images"]))],
                   message=shown(facts["message"]), rights=shown(report["rights"], line=True),
                   files=[{"status": file["status"], "path": shown(file["path"], line=True), "size": file["size"]} for file in facts["files"]],
-                  changes=[{"path": shown(path, line=True), "was": shown(was), "now": shown(now)} for path, was, now in report["texts"]],
+                  changes=[{"path": shown(path, line=True), "places": [(shown(was), shown(now)) for was, now in places]} for path, places in report["texts"]],
                   images=[_image(path, raw, report["earlier"].get(path), sizes[path]) for path, raw in report["pictures"]],
                   alerts=[shown(alert, line=True) for alert in report["alerts"]], problems=[shown(text, line=True) for text in report["problems"]])
 

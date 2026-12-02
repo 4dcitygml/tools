@@ -19,6 +19,7 @@ from issue_stage import issue_intake, issue_showing  # noqa: E402
 from interfaces import handover_pull_request as pr  # noqa: E402
 from interfaces import handover_reply  # noqa: E402
 from shared.gh_client import MAIL_WAIT  # noqa: E402
+from plumbing import answer  # noqa: E402
 from intake_world import BODY, REASON_HEADING, REPO, Intake  # noqa: E402
 from test_handover import blob, commit_id  # noqa: E402
 
@@ -112,7 +113,6 @@ def stood_in(monkeypatch, pushed: list, w: Intake):
     """The receiving with git stood in for: the machine passes every commit, the city's checks run on a "tree" that is
     none, a push is recorded, and the city's declaration does not say how many look."""
     import contextlib
-    import types
     from issue_stage import issue_receiving as receiving
     from test_issue_showing import report_of
 
@@ -120,7 +120,7 @@ def stood_in(monkeypatch, pushed: list, w: Intake):
         if args[0] == "push":
             pushed.append(args[-1])
             w.hub.branches.add(args[-1].split("refs/heads/")[-1])
-        return types.SimpleNamespace(stdout="", returncode=0)
+        return answer()
 
     @contextlib.contextmanager
     def received(_clone, got, checks=None):

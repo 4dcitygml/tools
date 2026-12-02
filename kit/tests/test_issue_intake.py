@@ -311,8 +311,9 @@ def test_a_published_proposal_closed_without_merging_is_over_and_the_city_says_s
     refused(lambda: intake.merge(w.admin, REPO, number, 1), "was closed without merging")       # not published again, not merged,
     refused(lambda: intake.return_proposal(w.admin, REPO, number, ["quality"]), "not yet published")      # and not returned: it was not handed back
     before = len(w.said(number))
+    w.reviewer.comment(REPO, number, handover_reply.CLOSED_LINE)             # an earlier try wrote the line and did not close the issue
     assert intake.close_unmerged(w.reviewer, REPO, number) is None           # a collaborator: nothing to add
-    (line,) = w.said(number)[before:]
+    (line,) = w.said(number)[before:]                                        # the retried close wrote no second line
     assert line["body"] == handover_reply.CLOSED_LINE and line["user"]["login"] == "city-reviewer"
     assert handover_reply.CLOSED_LINE in w.hub.emails                        # the proposer is told where the proposer reads
     assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"]) == ("closed", handover_run.NOT_PLANNED)
@@ -556,8 +557,13 @@ def test_a_publication_taken_up_again_counts_the_oks_as_a_first_publication_does
     assert len(oks(w, number, "city-second")) == 1 and not w.hub.nodes[pull].get("auto")
     again = w.take(w.second, number)                                         # the same person again: no second line, the count does not grow
     assert again["merge"] == "waits" and again["looked"] == ["city-second"] and len(oks(w, number, "city-second")) == 1
+    old = {key: w.hub.nodes[pull][key] for key in ("title", "body")}         # not complete yet: the copy keeps the words it was made with
+    words = intake.load(w.reviewer, REPO, number)["words"]
+    fresh = {"title": pr.title(words), "body": pr.description(number, words)}
+    assert old != fresh, "the edit of the issue should change the words a fresh copy gets"
     last = w.take(w.reviewer, number)                                        # the next person's run adds theirs: only now is auto-merge asked
     assert last["pull"] == pull and last["merge"] == "auto" and last["looked"] == ["city-reviewer", "city-second"] and last["reworded"] == []
+    assert {key: w.hub.nodes[pull][key] for key in ("title", "body")} == fresh, "completing the copy did not give it the issue's current words"
     assert w.hub.nodes[pull]["auto"]["by"] == "city-reviewer" and len(oks(w, number, "city-reviewer")) == 2
     assert [n["number"] for n in w.hub.nodes.values() if n["pull"]].count(pull) == 1 and len(w.pushed) == pushed     # one pull request, no second push
 
@@ -573,6 +579,57 @@ def test_a_publication_taken_up_again_counts_the_oks_as_a_first_publication_does
     last = w.take(w.second, number, more=2)
     assert last["pull"] == pull and last["merge"] == "auto" and last["looked"] == ["city-reviewer", "city-second"]
     assert w.hub.nodes[pull]["auto"]["by"] == "city-second" and len(w.pushed) == pushed
+
+
+def test_a_copy_completed_again_takes_the_new_words_only_while_it_is_open_without_auto_merge_and_not_against_a_refusal():
+    def edited_copy():                                                       # published, auto-merge refused, then the issue's title edited
+        w = Intake()
+        number = w.post(w.ann, blob(4000))
+        w.hub.auto_merge_allowed = False
+        pull = w.take(w.reviewer, number)["pull"]
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"title": "A different title"})
+        w.hub.auto_merge_allowed = True
+        words = intake.load(w.reviewer, REPO, number)["words"]
+        return w, number, pull, {"title": pr.title(words), "body": pr.description(number, words)}
+
+    def watched(who, refuse=False):                                          # the pull request PATCHes `who` sends; refused with 422 when asked
+        sent, inner = [], who.call
+
+        def call(at, token, how="GET", payload=None):
+            if how == "PATCH" and "/pulls/" in at:
+                sent.append(at)
+                if refuse:
+                    return 422, {"message": "Validation Failed"}, {}
+            return inner(at, token, how, payload)
+        who.call = call
+        return sent
+
+    words = lambda w, pull: {key: w.hub.nodes[pull][key] for key in ("title", "body")}      # noqa: E731
+
+    w, number, pull, fresh = edited_copy()                                   # another run completes the copy while this one's gate runs: no update
+    old, sent = words(w, pull), watched(w.second)
+
+    @contextlib.contextmanager
+    def completed_meanwhile(got):
+        with w.gate(got) as given:
+            w.hub.nodes[pull]["auto"] = {"by": "city-reviewer"}
+            yield given
+    done = w.take(w.second, number, gate=completed_meanwhile)
+    assert done["merge"] == "auto" and sent == [] and words(w, pull) == old, f"a copy completed by another run was changed: {sent}"
+
+    w, number, pull, fresh = edited_copy()                                   # GitHub refuses the update: no auto-merge for the old words, its reason kept
+    sent = watched(w.second, refuse=True)
+    done = w.take(w.second, number)
+    assert done["merge"] == "waits" and "Validation Failed" in done["why"] and len(sent) == 1, f"a refused update ended as {done}"
+    assert not w.hub.nodes[pull].get("auto") and words(w, pull) != fresh
+    done = w.take(w.reviewer, number)                                        # a later publication tries again, and completes it
+    assert done["merge"] == "auto" and words(w, pull) == fresh
+
+    w, number, pull, fresh = edited_copy()                                   # the copy has the current words already: nothing is sent
+    w.hub.nodes[pull].update(fresh)
+    sent = watched(w.second)
+    done = w.take(w.second, number)
+    assert done["merge"] == "auto" and sent == [] and words(w, pull) == fresh, f"an update was sent for words already current: {sent}"
 
 
 def test_a_published_copy_is_stuck_when_its_check_failed_it_conflicts_or_nothing_will_merge_it():

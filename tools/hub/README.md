@@ -1,245 +1,134 @@
-# Integrated front-end (launcher)
+# Hub
 
 > The app presents itself to users as **"Building Data Editing Tools"** (screen titles).
-> The distribution zip and its top folder are named **`citygml-hub`**; in code and issues
-> the integrated front-end is just called "hub".
+> The distribution zip and its top folder are named **`citygml-hub`**; in code and issues it
+> is called "hub".
 
-A dashboard that **launches the attribute editor and texture editor from buttons on a single
-screen** and shows the state of your proposals and your issues together with your achievement
-badges. Submitters can use this as their entry point without thinking about "which script to
-run".
+The hub is **one local server per city clone**. It serves the dashboard, the setup and account
+screens, the settings page, the screen of the city's people, and both editors (the attribute
+editor under `/attr/`, the texture editor under `/tex/`). It keeps the clone's `main` in line
+with the city repository, holds the GitHub account the city is bound to, lists the person's
+proposals and issues, and announces newer versions of the tools.
 
-## Launch
+## Start
 
 ```bash
-python3 tools/hub/app.py        # → opens http://localhost:8760 (or the next free port, +2, when another city's hub is running)
+python3 tools/hub/app.py [--repo <clone>] [--port 8760] [--no-browser]
 ```
 
-The only dependency is the Python 3.9+ standard library. `gh` (GitHub CLI) is **not
-required**. Listing proposals and issues requires a GitHub connection; if not connected, you can
-choose the city's account on the account screen (below); a developer machine's `gh`
-sign-in is offered there as one of the choices, never used on its own.
+The launcher (`citygml.sh` / `citygml.ps1`, or the desktop icon) runs `program/hub.py`; the
+environment variable `CITYGML_UPSTREAM` selects the city. Port 8760, or the next free one (+2)
+when another city's hub holds it. A hub of the same version already serving the same clone is
+opened instead of starting a second one. The only dependency is the Python 3.9+ standard library.
 
-## First-time setup (#59 / #86)
+**Stop:** the dashboard's "Stop the tools" ends the server after its answer (`POST /api/stop`);
+closing the terminal window does the same. The open pages then say that the tool has stopped.
 
-When launched without a clone, the **setup screen** opens. The principle is the same as the
-entrance page — "one screen, one action" — and in addition there are **zero input fields**.
+**Restart:** once a newer version is installed, the update band (dashboard and Settings) says it is ready and offers
+"Restart" (`POST /api/restart`). The server answers, waits for a running send (the clone's lock), ends, and starts the
+city's launcher again in the same terminal (POSIX: in place of its process; Windows: PowerShell, whose exit code it
+ends with), with `CITYGML_NO_BROWSER` set so that no second tab opens. The page reloads once the new version answers;
+after about 60 s without one it shows the start command instead.
 
-| | Screen | User's action |
-|---|---|---|
-| 1 | Connect this computer to GitHub | [Connect] → check the 8-digit code → [Open GitHub] → approve in another tab → return to the original tab |
-| 2 | Import the data | [Import] (`git clone` of the city's repository itself, with a progress log) |
-| 3 | Ready | [Start] |
+## First start and the account
 
-- Contributors have **no fork** (v3): a proposal is sent to the city as an issue through the
-  kit, so nothing is copied on GitHub and nothing is pushed. **We do not ask for
-  name or email** (they are fetched from GitHub and set automatically in `git config`;
-  if the email is private, a noreply address is assembled).
-  **We do not ask for the save location either** (defaults to Documents folder; changing it
-  is folded into "Advanced settings").
-- Approval and clone completion are **detected automatically by polling** and
-  the screen advances (the user is never made to press "Next").
-- Immediately after obtaining the 8-digit code, no other tab is opened automatically. The user
-  opens GitHub with a button only after reading, in the original tab, "close the GitHub tab
-  and come back". While waiting, the original tab's title also changes to
-  **"← come back here"**.
-- The `A third-party OAuth application has been added to your account` email that arrives
-  after connecting to GitHub is a normal notification that the connection completed. The
-  screen explains that it is unrelated to the Mac / Windows confirmations and that no extra
-  action is needed.
-- For accounts that cannot yet reach the source data under the invitation model (private
-  repo), a **"Waiting for your invitation" screen** is shown instead of the import screen: it
-  displays the user's GitHub username in large text, and a **"Copy request text" button**
-  copies a template message including the username to send to the maintainer
-  (the user never has to compose the message). **Pending invitations are approved
-  automatically by the server**, so the user does not need to notice the invitation email
-  (the screen advances automatically as soon as it arrives, #96). The waiting screen also
-  states that the terminal is waiting as part of "first-time setup" to drive the browser
-  screen, and that if the maintainer responds later, the user can close the screen and simply
-  **start the tools again** (the desktop icon, or the one-line command) to resume — no need to
-  redo the GitHub connection.
-  No advance invitation is needed = you do not need to know the recipient's GitHub account at
-  distribution time.
-- The clone location is shared with the attribute editor (`~/.citygml_attr_editor.json`). For
-  private distribution, `--mode private` (or `mode`/`inviteUrl` in `preset.json`) shows the
-  invitation guidance (#78).
-- After the invitation is confirmed, the screen states up front that creating the working
-  copy may take up to a minute and that progress may not change for a few minutes during data
-  import. If the import fails, partial data is not deleted; a free alternative save location
-  is chosen automatically and [Import again] resumes.
-- After the import completes, the screen does not switch automatically; the completion screen
-  is kept until [Start] is pressed. On the first dashboard, only the "attribute editor" is
-  recommended as **"start here"**.
-- When the attribute editor is opened for the first time, the operation order "blue square
-  (mesh) on the map → light-blue building → attributes on the right" is explained. A short
-  version of the operation order remains on screen after the guide is closed.
-- After editing attributes, just "Send your changes": the hub's GitHub connection is reused
-  to automatically create the change proposal for the maintainer. If sending fails, the
-  edits remain on screen and can be retried safely.
+Without a clone, every page is the **setup screen** (`setup.html`): connect to GitHub, import the
+data (`git clone` of the city's repository, with a progress log), start. There are no input
+fields; the save location defaults to the Documents folder and can be changed under "Advanced
+settings". Approval and the clone's end are detected by polling every 2 seconds.
 
-### GitHub authentication (OAuth device flow)
+With a clone but no account chosen for the city, the start page is the **account screen**. It
+offers three ways in, each one explicit click: this computer's GitHub CLI sign-in (when `gh` is
+signed in; `CITYGML_HUB_NO_GH=1` hides it), an account connected before on this computer, or a
+new sign-in with the 8-digit code (OAuth device flow, standard library only). The choice is
+recorded per city (`cities[<owner/repo>].login` in the shared settings) and never inherited by
+another city. On later starts the recorded account is used without a screen.
 
-A beginner's Mac has neither `gh` nor git credentials (`gh` is not included in the Command
-Line Tools either). So we **implement the OAuth device flow ourselves using only the
-standard library**, finishing authentication with "a button + an 8-digit code" in the
-browser, with no command to type (the terminal only runs the hub; how to open it and how to
-start the tools again: the repository README, *Quick start*).
-
-- The `client_id` is **public information** (the device flow needs no client_secret). Provide
-  it via `oauthClientId` in `preset.json` or the environment variable
-  `CITYGML_OAUTH_CLIENT_ID`.
-- **One account per city, chosen explicitly (hub-v1.3).** The account screen offers
-  three ways in, each one click: the GitHub CLI sign-in of this computer (shown with its
-  login when `gh` is signed in), an account connected before on this computer, or a new
-  sign-in with the 8-digit code. Nothing is used silently; the choice is recorded per city
-  (`cities[<owner/repo>].login` in the shared settings) and never inherited by another city.
-- Each account is stored in `~/.citygml/auth/<login>.json` (0600) together with
-  `<login>.git-credentials` in git-credential-store format. Network git commands of the hub
-  and the editors pass `-c credential.helper=` and `-c credential.https://github.com.helper=store
-  --file=<that file>`, on every platform — the computer's keychain, manager or global store is
-  never consulted and the token never appears in a command line. The commit identity
-  (`<id>+<login>@users.noreply.github.com`) is written into the clone's **local** git config;
-  the computer's global identity is shown in Settings but not used and not changed.
-- Without an account, network git commands still pass `-c credential.helper=`: the computer's
-  credentials are never used, a push fails with a plain "no account is connected" message and
-  the editors point back to the hub's Settings. `origin` is the city's repository; a clone
-  made by a hub before v3 (origin = the person's fork) gets the city as `origin` when the hub
-  opens it (`git_sync.origin_to_city`: that one setting, nothing else on the disk or on GitHub).
-- A token GitHub rejects (401) unbinds the account and says so ("was revoked");
-  Settings → "Disconnect" / "Delete" remove the files on this computer (revoking on GitHub
-  is Settings → Applications → Authorized OAuth Apps).
-- Earlier versions kept one token in `~/.citygml_auth.json` and, on some computers, wrote a
-  global credential helper pointing at the plain-text `~/.citygml_git_credentials`. The first
-  start of hub-v1.3 shows a one-time hand-over screen listing what was found, migrates the
-  token into an account file, and offers to remove only what the earlier version wrote.
-- The label of "this computer's GitHub sign-in" is read from the GitHub CLI's own config file; its token is read only when that choice is pressed (`CITYGML_HUB_NO_GH=1` hides the choice). Proposals are opened with the city's account or on GitHub's own screen — the editors never call `gh pr create`. Every process scrubs the shell's git overrides (`GIT_AUTHOR_*`, `GIT_ASKPASS`, `GIT_SSH*`, …) at start.
-- If a city is hosted by an organization with **OAuth App access restrictions** (on by
-  default for new organizations), GitHub may answer 403 until an organization owner grants the
+- The OAuth App's `client_id` is public: `oauthClientId` in `preset.json` or
+  `CITYGML_OAUTH_CLIENT_ID`. Register the app once (GitHub Settings -> Developer settings -> OAuth
+  Apps, **Enable Device Flow**); no client secret is used.
+- The scope is `public_repo` (enough to send a proposal, an issue, to a public city repository);
+  the screen states it before authorization (`hub.setup_connect_scope`).
+- Each account is stored in `~/.citygml/auth/<login>.json` (0600) with `<login>.git-credentials`.
+  Network git commands pass `-c credential.helper=` and that file as their only store: the
+  computer's keychain or global store is never asked, and the token never appears on a command
+  line. The commit identity (`<id>+<login>@users.noreply.github.com`) is written into the clone's
+  local git config.
+- A token GitHub rejects (401) unbinds the account and says so. Settings -> "Disconnect" / "Delete"
+  remove the files on this computer.
+- An account file of an older version that still holds its token gives it to its credential
+  store at start (`accounts.migrate_tokens`, kept on purpose).
+- An organization with OAuth App access restrictions may answer 403 until an owner grants the
   app access; GitHub's own message is shown.
-- The required scope is `public_repo`: **read and write access to the public repositories of
-  the user's account** — enough to send a proposal (an issue) to a public city repository. Private repositories are not covered. The same write range is stated on the
-  screen shown **before** authorization (`hub.setup_connect_scope`), so users know what they
-  grant before pressing Authorize. (Only if a city repo ever goes private would this need to
-  revert to `repo`.)
-- On a restart, the account recorded for the city is used without any screen. A city
-  without a recorded account always shows the account screen first.
 
-> **Registering an OAuth App is required** (free, one time only): GitHub Settings → Developer
-> settings → OAuth Apps → New OAuth App → **check Enable Device Flow** → put the issued
-> Client ID into `preset.json`. The Client Secret is not used.
+## What the dashboard shows
 
-### Language policy (who reads what)
-
-Generated text is language-routed by its **reader**, not by where the code runs:
-
-| Reader | Examples | Language |
-|---|---|---|
-| The person at the screen | menus, guides, error messages, setup screens | UI language (`CITYGML_LANG` > config > OS locale > en) |
-| The city's reviewers / the public record | generated PR title and body, attribute labels inside PR text | **repo working language** (`4dcitygml.json` `lang`, en fallback) |
-| Machines | branch prefixes (`edit/`, `tex/`), commit subjects and bodies, `Building:` trailers, `<!--sec:reason-->` / `<!--cp:key-->` anchors, CI placeholder literals | fixed English / literals — never translated |
-| The contributor themselves | the reason / notes they typed | kept exactly as written |
-
-Consequences worth knowing:
-
-- When the repo language differs from the UI language, the attribute editor
-  shows a note above the PR preview ("this proposal will be written in …").
-  The preview itself is **rendered server-side by the same code that posts the
-  PR** (`/api/pr-preview`), so preview and PR cannot drift.
-- The generated ja/de title prefixes (`属性修正`/`テクスチャ`,
-  `Attributkorrektur`/`Textur…`) deliberately match the one classification
-  table (`scripts/pr_classification.py`, shipped as `program/scripts/pr_classification.py`;
-  the comment markers the hub reads are `scripts/pr_markers.py`, shipped the same way)
-  that CI and every client share, so even branch-less manual PRs
-  classify; this pairing is contract-tested (`tests/test_repo_language.py`).
-- Squash-merged PRs carry the repo-language PR title into the history's title
-  line (practice repositories are reset by their operators when needed; the `Building:` trailer
-  contract lives in the commit body and is unaffected).
-
-## Layout of the installed program
-
-The release zip is the payload of the one-line installer, not a download people open:
-its only top-level item is `program/`, unpacked into `citygml-tools/citygml-hub/<tag>/`.
-
-```
-citygml-tools/
-├─ citygml.sh | citygml.ps1        per-user launcher (copied from program/; the desktop icon runs it)
-└─ citygml-hub/<hub-vX.Y.Z>/program/
-      hub.py, index.html, city-screen.html, setup.html, settings.html
-      runtime.py, accounts.py, git_sync.py, shortcuts.py
-      scripts/ (the modules shared with CI: pr_classification.py, pr_markers.py, building_identity.py, ...)
-      kit/ (the kit's packages: shared/gh_client.py, proposer/, issue_stage/, interfaces/, ...)
-      attr_editor/, tex_editor/, i18n/, themes/, licenses,
-      PortableGit/ and PythonPortable/ (Windows only)
-```
-
-`runtime.py` is the one place that knows this layout, the person's files (settings,
-accounts, tools folder — all derived from HOME), the git and python to run and how a
-clone names its city; how a connection to GitHub is verified (TLS) is the kit's
-`shared/gh_client.py`, which `runtime.py` asks. The hub and the editors import it and
-the other shared modules by name. The person's own Git configuration never decides
-which git runs: the identity is written into the clone and credentials are handed over
-per command (see `docs/client-runtime-contract.md`).
-
-## Launch path (Windows: bundled Python; decision 2026-08-28)
-
-The hub and the editors are plain `.py` files next to the shared modules, distributed
-as source on every OS — there is **exactly one launch path and no frozen executable**,
-so what runs is always inspectable. The Windows zip bundles everything needed:
-
-- **Python**: the python.org **embeddable package**, bundled as `PythonPortable/`
-  (version + SHA-256 pinned; see the repository-root `THIRD_PARTY_NOTICES.md`).
-  The per-user launcher (`citygml.ps1`) starts `program/hub.py` with
-  `program/PythonPortable/python.exe`. No Python install is needed.
-- **Git**: MinGit under the compatibility name `PortableGit/`, used whenever it is
-  present (`runtime.git_exe()`); otherwise the git on PATH — **no git installation
-  is needed**.
-- The hub launches the bundled editors (`program/attr_editor/app.py`,
-  `program/tex_editor/app.py`) with the same Python (`runtime.python_exe()`);
-  nothing is ever run from a city clone.
-- The detection result can be checked in `/api/status` under `runtime` (git/python
-  path, bundled).
-- macOS bundles no binaries (M1): the per-user launcher (`citygml.sh`) uses the
-  `python3` on PATH (Apple's Command Line Tools). From a source checkout, run
-  `python3 tools/hub/app.py`.
-
-> `PythonPortable/` and `PortableGit/` live inside `program/` in the zip (same
-> level as `hub.py`).
-
-## What it can do
-
-| Feature | Description |
+| Part | What it does |
 |---|---|
-| **Tool launch** | Launches the attribute editor (:8765) / texture editor (:8766) as child processes and opens them in the browser. If already running, "Open". |
-| **First-time setup** | When there is no clone, proceeds through GitHub authentication (`/api/auth/start`) → clone of the city (`/api/setup/clone`) **with buttons only**. State is consolidated in `/api/setup/status`; the screen polls every 2 seconds and advances automatically. |
-| **Account / repository** | Shows the git branch, user, and GitHub connection status. Without an account, links to the account screen; "Settings" opens the per-city settings page (account, data folder, version, desktop icon, saved accounts, start over, how to remove the tools). |
-| **Your proposals / issues** | Lists your proposals with their state as the kit reads it (`propose.mine`: being sent, being checked, waiting for review, to be sent again, returned with the city's reason, public, taken in, not taken up; pull requests you opened before proposals came as issues stay in the list), and your other issues with **whether there was a response** (comments). A proposal is its issue: the row leads there, where the city and you talk. A proposal that is taken in also leads to its published copy (the city's pull request). A proposal the checks found something in is shown as to be sent again, with what they found; one that is to be sent again (found something, returned, not taken up, or its checks did not finish) opens in its editor on the copy of what was sent with "Open again" (the editor starts as "Launch" starts it, with `&copy=<commit>` in its address), or the row says that the proposal is not kept on this computer. A copy that no row has (the checks on this computer stopped the send, or it may not have arrived) is listed at once with the same button; a row or copy that a later send replaces leaves the list. The list offers no re-run and shows no checks of the city's copy. |
-| **Screen of the city's people** | One screen, on the issue (`city-screen.html`, `city_screen.py`): the proposals that wait for the city's people and those published and waiting for their merge, and for one of them what its commit brings (before and after, images, what the machine asks to judge), THE result of the run on the issue, the 3D view of the building as it is now, and the building's earlier changes (read from git: the `Building:` trailers). The actions are the intake's reviewer commands, the same kit functions as `scripts/intake.py`: OK (the last OK the city's declaration asks for publishes), merge, return with a fixed reason, and close for a published copy that was closed without a merge. The proposal is received in the intake's own clone of the city (a bare clone made on first use under `~/.citygml/intake/`), with the account's own token. Nothing is written on a pull request. The city's own pull requests (a reset, a template sync) are a plain list that links to GitHub. Admin commands (`delete`, `delete-comment`) stay on the intake's command line. |
-| **Achievement badges** | Shows a rank based on the number of merged proposals (✨→🌱→🌿→🌳→🏛️) and the remaining count to the next rank. |
-| **Trouble / suggestions** | Links to the city repository's own "new issue" page on GitHub (`/issues/new/choose`), with the issue forms the city's organisation offers. Nothing is written from the hub itself. |
+| Tools | "Open" links to `/attr/` and `/tex/` on the same server. |
+| Account and copy | Branch, git user, GitHub connection, the city data's sync line, version, "Create a desktop icon", "Stop the tools", the link to Settings. |
+| Your proposals and issues | The proposals as the kit reads them (`propose.mine`) and the account's other issues. A proposal is its issue: the row leads there; one taken in also leads to its published copy. One to be sent again opens in its editor on the copy of what was sent ("Open again"); a copy no row has is listed at once. Cached 30 s; "Refresh" reads again. |
+| Badge | A rank by the number of proposals taken in, and how many to the next. |
+| Updates | The newest release is looked for at start and again when the dashboard is opened or reloaded more than six hours after the last check. "Get it now" downloads it; "Restart" then starts it (**Restart** above). |
+| Screen of the city's people | Shown only to an account of the city (write or admin, the intake's own test); `/?admin=off` hides it. |
+| Problems and suggestions | A link to the city's own "new issue" page on GitHub. |
 
-The maintainer card is shown only to a connected account that is of the city by the intake's own test
-(write or admin on the city repository); residents do not see it. The check runs
-when the dashboard connects, and an unreachable GitHub hides the cards. To hide them from a
-maintainer too, for example during a demo, use `/?admin=off` (`admin=0` and `admin=false` also
-hide them).
+## The screen of the city's people
 
-## Structure
+`city-screen.html` with `city_screen.py`: the proposals that wait for the city's people, and for
+one of them what its commit brings (before and after, images, the questions to judge), the result
+of the run on the issue, the 3D view of the building, and its earlier changes (the `Building:`
+trailers). The actions are the kit's reviewer commands (OK, merge, return, close, dismiss, and the
+maintenance of published copies left open on a closed issue). The proposal is received in the
+intake's own bare clone under `~/.citygml/intake/`, with the account's token. When an action's
+answer is lost, the page reads the proposal again and says that the outcome is not known. The
+city's own pull requests are a plain list that links to GitHub.
+
+## Routes
+
+One owner per route; a POST needs the page's own Host and Origin and a JSON body.
+
+| Route | Owner |
+|---|---|
+| `GET /`, `/index.html`, `/settings.html`, `/city-screen.html`, `/city-logo` | hub pages (the setup or account screen while there is no clone or no account) |
+| `GET /api/setup/status`, `/api/status`, `/api/settings`, `/api/contributions` | hub |
+| `GET /api/update`, `/api/update/opened` (the dashboard opened: checks again when old); `POST /api/update/fetch` | updates |
+| `POST /api/auth/start`, `/api/auth/use`, `/api/auth/machine`, `/api/auth/legacy`, `/api/auth/disconnect`, `/api/accounts/delete`, `/api/settings/forget`, `/api/setup/clone` | setup and account |
+| `POST /api/stop`, `/api/restart`, `/api/shortcut`, `/api/refresh` | dashboard |
+| `GET /api/screen`, `/api/screen/permission`, `/api/screen/<n>` and its `content`, `views`, `history`, `before`/`after` models and textures; `POST /api/screen/<n>/<action>`, `/api/screen/<n>/maintain` | screen of the city's people |
+| `GET /choose/`, `/api/tiles`, `/api/tile/<c>` | the building chooser (`chooser/app.py`, handed the data owner and the tools by `app.py`) |
+| `GET /attr/`, `/tex/`, `/viewer.html`, `/api/building/<c>/<g>`, `/textures/<p>`, `/raw/<p>`, `/api/codelists`, `/api/submission`, `/api/copy/attr/<c>`, `/api/copy/tex/<c>`, `/api/copy/tex/<c>/image`; `POST /api/pretest`, `/api/tonestandard`, `/api/faces/<c>/<g>`, `/api/send-preview`, `/api/send/attr`, `/api/send/tex` | editors (`attr_editor/app.py`, `tex_editor/app.py`, mounted by `app.py`) |
+
+## Files
 
 | File | Role |
 |---|---|
-| `app.py` | Local HTTP server (status, contribution API, child-process launch). Port 8760, stepping by +2 when taken by another city's hub; a hub already serving the same clone is reused. In the zip: `program/hub.py`. |
-| `city_screen.py` | The screen of the city's people (the Hub's screen side): it starts the kit's list, proposal and actions, and keeps the 3D view and the building's history. In the zip: `program/city_screen.py`. |
-| `session.py` | The account side (OAuth device flow, the account chosen for the city) and the process state of one city (clone, sync, setup). In the zip: `program/session.py`. |
-| `index.html` | Dashboard UI. In the zip: `program/index.html`. |
-| `setup.html` | Initial setup and the account screen (served while there is no clone, or no account for the city). |
-| `settings.html` | Per-city settings (account, data folder, version, desktop icon, how to remove the tools). |
-| `city-screen.html` | The screen of the city's people on the issue. |
+| `app.py` | The server: the route table of the hub and the city screen, with the editors' routes mounted; the dashboard (`Hub`). In the zip: `program/hub.py`. |
+| `session.py` | The account side (device flow, the account chosen for the city) and the state of one city (clone, sync, setup, update check). |
+| `older_hub.py` | Closing an older hub that still serves the same clone (and the editors hub 3.1.0 and earlier started): the listener's process is found and ended by the operating system's means, after its command line shows it is the tools folder's. |
+| `city_screen.py` | The screen of the city's people: it calls the kit's issue stage and keeps the 3D view and the building's history. |
+| `index.html`, `setup.html`, `settings.html`, `city-screen.html` | The pages. |
+| `preset.json` | The OAuth App's `client_id`. |
+| `operator_explanation.py` | Not used by the hub (CI side). |
 
-- Each tool starts on its default port (`runtime.EDITOR_PORTS`: attr_editor=8765 / tex_editor=8766); if already
-  listening, it is reused.
-- The GitHub API is called directly via REST / GraphQL with the standard library (no `gh` CLI
-  dependency). The list is two searches of the kit's (the account's issues with their comments
-  and tied pull requests, and its pull requests), plus one request for the checks of the public
-  ones, cached for 30 seconds, with "Refresh" forcing a re-fetch.
-- Authentication uses the token of the account recorded for the city
-  (`~/.citygml/auth/<login>.json`); `gh` is never consulted on its own.
+## Installed layout
+
+```
+citygml-tools/
+├─ citygml.sh | citygml.ps1        per-user launcher (the desktop icon runs it)
+└─ citygml-hub/<hub-vX.Y.Z>/program/
+      hub.py, the pages, session.py, city_screen.py, older_hub.py
+      runtime.py, accounts.py, git_sync.py, shortcuts.py
+      scripts/, kit/, attr_editor/, tex_editor/, i18n/, themes/, licenses
+      PortableGit/ and PythonPortable/ (Windows only)
+```
+
+`runtime.py` is the one place that knows this layout, the person's files (all under HOME), and
+which git and python run. On Windows the zip bundles the python.org embeddable package
+(`PythonPortable/`) and MinGit (`PortableGit/`); macOS uses `python3` and `git` from Apple's
+Command Line Tools. `/api/status` shows which are used (`runtime`).
+
+Text on screen is in the display language (`CITYGML_LANG` > settings > OS locale > en), from
+`tools/i18n/catalogs/hub/`; what a proposal says on GitHub is in the city's language
+(`4dcitygml.json` `lang`), and the editors' preview is made by the same code as the send
+(`/api/send-preview`).

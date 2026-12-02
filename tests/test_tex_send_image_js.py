@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
+
+from tests.machine import require
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PAGE = (REPO_ROOT / "tools" / "tex_editor" / "index.html").read_text(encoding="utf-8")
@@ -34,10 +35,7 @@ globalThis.FileReader = class { readAsDataURL() { this.result = 'data:image/jpeg
 
 
 def run(script: str):
-    node = shutil.which("node")
-    if not node:
-        raise unittest.SkipTest("Node.js is required")
-    out = subprocess.run([node, "-e", STAND_IN + SEND + script], capture_output=True, text=True, check=True, timeout=60)
+    out = subprocess.run([require("node"), "-e", STAND_IN + SEND + script], capture_output=True, text=True, check=True, timeout=60)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 

@@ -21,16 +21,18 @@ import json
 import os
 
 from interfaces.handover_issue import RIGHTS_TRAILER
+from shared.git_client import joined
 
 # What this module reads of an issue's record (the names are issue_intake.GOT's).
 TAKES = ("number", "kind", "why", "author", "returned", "foreign", "abandoned", "words", "cargo", "head", "texts",
          "closed", "defect", "result", "over")
 SHOWN = 1500         # characters of a text that are printed, when all of it is in a file; no text is cut otherwise
 # Besides the control characters below the space: DEL and the second set of control characters, what turns the
-# direction of writing (embeddings, overrides, isolates and the marks LRM, RLM, ALM), the characters of no width and the
-# byte order mark, the two separators that break a line, and halves of a character that cannot be printed.
+# direction of writing (embeddings, overrides, isolates and the marks LRM, RLM, ALM), the space of no width, the word
+# joiner and the byte order mark, the two separators that break a line, and halves of a character that cannot be printed.
+# The joiners U+200C and U+200D stay: some scripts and emoji are written with them.
 _UNSEEN = {0x7F, *range(0x80, 0xA0), *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0x061C,
-           *range(0x200B, 0x200E), 0x2060, 0xFEFF, 0x2028, 0x2029, *range(0xD800, 0xE000)}
+           0x200B, 0x2060, 0xFEFF, 0x2028, 0x2029, *range(0xD800, 0xE000)}
 
 
 def shown(text: str, line: bool = False) -> str:
@@ -196,7 +198,8 @@ def look(number: int, report: dict, out: str) -> list:
     lines += _quoted("    message", facts["message"], _saved(out, f"issue{number}_message.txt", facts["message"]))
     lines.append(f"  rights text agreed (the commit's `{RIGHTS_TRAILER}:` trailer): {shown(report['rights'], line=True) or '(not stated)'}")
     lines += [f"  {file['status']} {file['path']!r} ({file['size']} bytes)" for file in facts["files"]]
-    for index, (path, was, now) in enumerate(report["texts"]):
+    for index, (path, places) in enumerate(report["texts"]):
+        was, now = joined(places)
         target = _saved(out, f"issue{number}_text{index}.txt", now)
         lines += [f"  new text in {path!r} ({len(now)} characters, all of it in {target}):",
                   *(_quoted("    was", was, _saved(out, f"issue{number}_text{index}_was.txt", was)) if was else []),

@@ -9,11 +9,12 @@ handed to Node's own syntax check."""
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests.machine import require
 
 ROOT = Path(__file__).resolve().parent.parent
 SCREENS = sorted(ROOT.glob("tools/**/*.html"))
@@ -26,9 +27,7 @@ class TestTheScreensScriptsParse(unittest.TestCase):
         self.assertGreaterEqual(len(SCREENS), 7, "the screens of the hub and the editors were not found")
 
     def test_every_inline_script_of_every_screen_parses(self):
-        node = shutil.which("node")
-        if not node:
-            raise unittest.SkipTest("Node.js is required")
+        node = require("node")
         with tempfile.TemporaryDirectory() as tmp:
             for screen in SCREENS:
                 for n, (attrs, body) in enumerate(INLINE.findall(screen.read_text(encoding="utf-8"))):

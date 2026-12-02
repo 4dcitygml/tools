@@ -4,16 +4,12 @@
 """Tests for strip_lod2 (generating the LOD2-stripped variant and measuring size)."""
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from lxml import etree
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import strip_lod2  # noqa: E402
 

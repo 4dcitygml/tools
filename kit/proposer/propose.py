@@ -23,7 +23,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # the kit's folder, when this file is run by itself
 
 from interfaces import handover_app
-from shared.gh_client import MAIL_WAIT, GitHub, GitHubError
+from shared.gh_client import MAIL_WAIT, GitHub, GitHubBusy, GitHubError
 from proposer import proposal_sender
 from proposer import proposal_status
 from proposer.proposal_sender import TooLarge, make_bundle, post, words
@@ -51,6 +51,8 @@ def looked_for(gh: GitHub, asked: dict, head: str) -> "tuple[int | None, int | N
     login = gh.rest("GET", "/user")["login"]            # the account is the step when this fails: it is an error of GitHub's, as for any request
     try:
         found, before = proposal_status.arrived(gh, asked["repository"], login, head, asked.get("earlier_time"), asked["earlier"], asked.get("earlier_receipt"))
+    except GitHubBusy:      # GitHub asked for more waiting than the action allows: it ends here, and the caller says so
+        raise
     except GitHubError as exc:
         raise proposal_status.CannotTell(str(exc)) from exc
     return found, before
@@ -69,6 +71,8 @@ def closing(gh: GitHub, asked: dict, before: "int | None" = None) -> dict:
     else:
         try:
             why = proposal_status.close_earlier(gh, asked["repository"], receipt, asked["earlier"], gh.rest("GET", "/user")["login"])
+        except GitHubBusy:
+            raise
         except (GitHubError, proposal_status.CannotTell) as exc:
             why = f"GitHub did not close it ({exc})"
     return {"earlier_receipt": receipt, "not_closed": why} if why else {"closed": receipt}

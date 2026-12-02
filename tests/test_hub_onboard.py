@@ -12,7 +12,6 @@ Verifies what can be checked without touching the network or real GitHub:
 A real clone from GitHub is never made."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -23,27 +22,19 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-import shutil
 
-from tests.support import MUNICH, EnglishEnv, TempHome, accounts, fake_git, kit_fake, runtime
+from tests.machine import require
+from tests.repos import GitRepo, git
+from tests.support import (MUNICH, EnglishEnv, TempHome, accounts, catalog_file, clone_author, fake_git, kit_fake, load_app,
+                           reset_git, runtime)
 import dialects
 
 PLATEAU_NOT_SOURCES = dialects.dialect("plateau").sources.not_sources   # 898 unknown, 999 not created
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("hub_app", REPO_ROOT / "tools" / "hub" / "app.py")
-hub = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(hub)
-
-_attr_spec = importlib.util.spec_from_file_location(
-    "attr_app", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-attr = importlib.util.module_from_spec(_attr_spec)
-_attr_spec.loader.exec_module(attr)
-
-_tex_spec = importlib.util.spec_from_file_location(
-    "tex_app", REPO_ROOT / "tools" / "tex_editor" / "app.py")
-tex = importlib.util.module_from_spec(_tex_spec)
-_tex_spec.loader.exec_module(tex)
+hub = load_app("hub_app", "tools/hub/app.py")
+attr = load_app("attr_app", "tools/attr_editor/app.py")
+tex = load_app("tex_app", "tools/tex_editor/app.py")
 
 
 def setup_html(mode="setup"):
@@ -55,6 +46,19 @@ def setup_html(mode="setup"):
 
 
 _EnglishEnv = EnglishEnv   # the display language pinned to en (tests/support.py)
+
+# The English a person reads: the pages and the tools name catalog keys only (no inline English, 274782f), so a
+# sentence is seen when the page names a key whose English catalog entry says it.
+EN = {}
+for _catalog in sorted((REPO_ROOT / "tools" / "i18n" / "catalogs").glob("*/en.json")):
+    EN.update(json.loads(_catalog.read_text(encoding="utf-8")))
+
+
+def seen(source: str) -> str:
+    """The page or code as a person reads it in English: the text itself, then the English of every catalog key it names
+    (quoted, as t('key'), tr("key") or data-i18n="key")."""
+    return "\n".join([source] + [text for key, text in EN.items()
+                                  if isinstance(text, str) and (f"'{key}'" in source or f'"{key}"' in source)])
 
 
 class TestSetupHtml(unittest.TestCase):
@@ -75,7 +79,8 @@ class TestSetupHtml(unittest.TestCase):
             self.assertIn(fn, h)
         for gone in ("screenFork", "doFork", "/api/setup/fork", "s.fork", "forkError", "hub.setup_step_fork"):
             self.assertNotIn(gone, h)
-        self.assertIn("const STEPS = [t('hub.setup_step_connect', 'Connect'),\n  t('hub.setup_step_clone', 'Import')];", h)
+        self.assertIn("const STEPS = [t('hub.setup_step_connect'),\n  t('hub.setup_step_clone')];", h)
+        self.assertEqual((EN["hub.setup_step_connect"], EN["hub.setup_step_clone"]), ("Connect", "Import"))
         # Zero input fields as a rule; only the destination override (folded into "Advanced
         # settings") and the hand-over screen's one checkbox (hub-v1.2.1).
         self.assertEqual(h.count("<input"), 2)
@@ -130,7 +135,7 @@ class TestSetupHtml(unittest.TestCase):
         self.assertIn("legacyPending ? screenLegacy", h)
 
     def test_clone_steps_explain_waiting_and_safe_retry(self):
-        h = setup_html()
+        h = seen(setup_html())
         self.assertNotIn("Creating (up to 1 minute)", h)   # the copy on GitHub (v2) is gone
         self.assertIn("Received so far: <b>{received}</b>", h)   # git's own count, not a size said in advance (#58)
         self.assertNotIn("several GB", h)
@@ -139,8 +144,8 @@ class TestSetupHtml(unittest.TestCase):
         self.assertIn("st.dest !== c.dest", h)
 
     def test_completion_waits_for_explicit_start_and_sets_welcome(self):
-        h = setup_html()
-        self.assertIn('first press "Launch" on the Attribute Editor', h)
+        h = seen(setup_html())
+        self.assertIn('first press "Open" on "Choose a building"', h)
         self.assertIn("location.href='/?welcome=1'", h)
         self.assertNotIn("if (st.active) { location.href = '/';", h)
         self.assertIn("if (st.active && MODE !== 'account') { clearTimeout(timer);", h)
@@ -155,7 +160,7 @@ class TestSetupHtml(unittest.TestCase):
 class TestPostSetupDashboard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.html = (REPO_ROOT / "tools" / "hub" / "index.html").read_text(encoding="utf-8")
+        cls.html = seen((REPO_ROOT / "tools" / "hub" / "index.html").read_text(encoding="utf-8"))
 
     def test_first_dashboard_has_one_recommended_action(self):
         self.assertIn('id="welcome"', self.html)
@@ -163,8 +168,7 @@ class TestPostSetupDashboard(unittest.TestCase):
         self.assertIn("Attribute Editor", self.html)
         self.assertIn("Start here", self.html)
         self.assertIn("opens in a new tab", self.html)
-        self.assertIn("t.key === 'attr_editor'", self.html)
-        self.assertIn("?welcome=1", self.html)
+        self.assertIn("firstSession ? '/choose/?welcome=1' : '/choose/'", self.html)   # the welcome moves to the chooser
 
     def test_welcome_can_be_dismissed_and_query_removed(self):
         self.assertIn('id="welcomeDismiss"', self.html)
@@ -185,9 +189,8 @@ class TestPostSetupDashboard(unittest.TestCase):
     def test_github_failure_does_not_block_local_tools(self):
         self.assertIn("The tools remain fully usable.", self.html)
         self.assertIn("const statusTask", self.html)
-        self.assertIn("const toolsTask", self.html)
         self.assertIn("Promise.all", self.html)
-        self.assertIn("t('hub.tools_reload', 'Reload')", self.html)
+        self.assertIn('id="openChooser"', self.html)   # the one tool entry is in the page itself, no request can fail it
 
     def test_the_proposers_list_leads_to_the_issue_and_offers_no_re_run(self):
         # v3: a proposal is its issue; the city's script takes a re-run only from the city's people, and the proposer's
@@ -201,24 +204,22 @@ class TestPostSetupDashboard(unittest.TestCase):
     def test_each_state_of_a_proposal_is_shown_with_what_follows_from_it(self):
         # the row: the issue is the link; taken in, the published copy beside it; to be sent again, what the checks
         # found and the way to open it again
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("Node.js is required")
+        node = require("node")
         common = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
-        body = self.html[self.html.index("function statePill(it, proposal) {"):self.html.index("// Start the editor on the copy of what was sent")]
+        body = self.html[self.html.index("function statePill(it, proposal) {"):self.html.index("// Open the editor on the copy of what was sent")]
         script = ("globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.document = {addEventListener() {}};\n" + common
-                  + "\nconst t = (key, text) => key + '|' + text;\n" + body + """
+                  + "\nconst EN = " + json.dumps(EN) + ";\nconst t = (key) => key + '|' + (EN[key] ?? '(no English)');\n" + body + """
 const row = (extra) => rows([{number: 4, title: 'T', url: 'https://example.invalid/c/issues/4', updated: 'x', status: 'screening', next: 'wait', ...extra}], 'proposal');
 console.log(JSON.stringify({
   waiting: row({}), merged: row({status: 'merged', next: 'done', pull_request: 'https://example.invalid/c/pull/9'}),
   public: row({status: 'public', pull_request: 'https://example.invalid/c/pull/9'}),
-  failed: row({status: 'failed', next: 'again', reason: 'What it found <b>x</b>', open: {tool: 'attr_editor', tile: '53394611', bid: 'bldg-1', copy: 'c0ffee'}}),
+  failed: row({status: 'failed', next: 'again', reason: 'What it found <b>x</b>', open: {url: '/attr/', tile: '53394611', bid: 'bldg-1', copy: 'c0ffee'}}),
   returned: row({status: 'returned', next: 'again', reason: 'a reason', open: null}),
-  closed: row({status: 'closed', next: 'again', reason: 'the fixed line', open: {tool: 'tex_editor', tile: 'T', bid: 'B', copy: 'c1'}}),
+  closed: row({status: 'closed', next: 'again', reason: 'the fixed line', open: {url: '/tex/', tile: 'T', bid: 'B', copy: 'c1'}}),
   stalled: row({status: 'stalled', next: 'again', open: null}),
-  unsent: row({number: null, url: null, title: 'bldg-2 53394611', status: 'may_not_have_arrived', next: 'again', open: {tool: 'attr_editor', tile: 'T', bid: 'B', copy: 'c2'}}),
+  unsent: row({number: null, url: null, title: 'bldg-2 53394611', status: 'may_not_have_arrived', next: 'again', open: {url: '/attr/', tile: 'T', bid: 'B', copy: 'c2'}}),
   stopped: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: null}),
-  stoppedHere: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: {tool: 'attr_editor', tile: 'T', bid: 'B', copy: 'c3'}}),
+  stoppedHere: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: {url: '/attr/', tile: 'T', bid: 'B', copy: 'c3'}}),
   issue: rows([{number: 5, title: 'Q', url: 'u', updated: 'x', state: 'open', comments: 2}], 'issue')}));""")
         run = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -234,9 +235,9 @@ console.log(JSON.stringify({
         self.assertIn("hub.line_stalled|", out["stalled"])
         self.assertIn("hub.line_failed|", out["failed"])
         self.assertIn("What it found &lt;b&gt;x&lt;/b&gt;", out["failed"])         # the run's result, as text
-        # "Open again" starts the editor on the copy: the tool, the building and the copy are on the button
-        self.assertIn('<button class="again" data-tool="attr_editor" data-tile="53394611" data-bid="bldg-1" data-copy="c0ffee">hub.proposal_again|Open again</button>', out["failed"])
-        self.assertIn('data-tool="tex_editor"', out["closed"])
+        # "Open again" opens the editor on the copy: the editor's page, the building and the copy are on the button
+        self.assertIn('<button class="again" data-url="/attr/" data-tile="53394611" data-bid="bldg-1" data-copy="c0ffee">hub.proposal_again|Open again</button>', out["failed"])
+        self.assertIn('data-url="/tex/"', out["closed"])
         self.assertNotIn("hub.line_not_kept", out["failed"] + out["closed"] + out["unsent"])            # a copy that opens says nothing of "not kept"
         self.assertIn("hub.line_not_kept|", out["returned"] + out["stalled"])                           # one this computer cannot open says so, and offers nothing
         self.assertIn("hub.line_may_not_have_arrived|", out["unsent"])                                  # a copy without a row: listed at once
@@ -253,7 +254,7 @@ console.log(JSON.stringify({
         banned = re.compile(r"pull request|\bPR\b|\bissue|\bfork|\bpush|\bbranch|\bcommit|Pull Request|ブランチ|プッシュ"
                             r"|Branch|Commit|Fork|Zweig|Ticket", re.IGNORECASE)
         for lang in ("en", "ja", "de"):
-            catalog = json.loads((REPO_ROOT / "tools/i18n/catalogs/hub" / f"{lang}.json").read_text(encoding="utf-8"))
+            catalog = catalog_file("hub", lang)
             for key in ("hub.pill_wait", "hub.pill_again", "hub.pill_done", "hub.line_sending", "hub.line_checking", "hub.line_screening", "hub.line_public",
                         "hub.line_merged", "hub.line_stalled", "hub.line_failed", "hub.line_returned", "hub.line_closed", "hub.proposal_copy", "hub.proposal_result",
                         "hub.proposal_again", "hub.line_nothing_sent", "hub.line_may_not_have_arrived", "hub.line_not_kept"):
@@ -273,16 +274,17 @@ console.log(JSON.stringify({
         self.assertFalse(hasattr(hub.Hub, "submit_feedback"))
 
 
-class TestAttributeEditorFirstUse(unittest.TestCase):
+class TestChooserFirstUse(unittest.TestCase):
+    """The first session's guide is the chooser's (item 38): the hub opens it with ?welcome=1."""
     @classmethod
     def setUpClass(cls):
-        cls.html = (
-            REPO_ROOT / "tools" / "attr_editor" / "index.html"
-        ).read_text(encoding="utf-8")
+        cls.html = seen((
+            REPO_ROOT / "tools" / "chooser" / "index.html"
+        ).read_text(encoding="utf-8"))
 
     def test_welcome_query_opens_beginner_guide(self):
         self.assertIn('id="firstGuide"', self.html)
-        self.assertIn("query.get('welcome') !== '1'", self.html)
+        self.assertIn("q.get('welcome') !== '1'", self.html)
         self.assertIn("Getting started", self.html)
         self.assertIn("Start with the map", self.html)
 
@@ -290,21 +292,27 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
         self.assertIn("blue square", self.html)
         self.assertIn("light-blue building", self.html)
         self.assertIn("Wait until the buildings finish loading.", self.html)
-        self.assertIn("does not send anything by itself", self.html)
-        self.assertIn('press "Send changes"', self.html)
+        self.assertIn("Opening a building does not send anything.", self.html)
+        self.assertIn("press its send button", self.html)
 
     def test_guide_can_be_closed_without_returning_on_refresh(self):
-        self.assertIn("query.delete('welcome')", self.html)
-        self.assertIn("history.replaceState", self.html)
+        self.assertIn("history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''))", self.html)   # the address keeps tile and bid only
         self.assertIn("guide.hidden = true", self.html)
 
     def test_two_stage_hint_remains_after_guide(self):
-        hint_en = "1. Click a blue square on the map in the top left → 2. Click one of the light-blue buildings that appear"
-        self.assertIn(hint_en, self.html)                    # static display (English base)
-        self.assertIn("t('editor.cards_empty'", self.html)   # dynamic side re-renders with the same key
+        self.assertIn("Select a blue square on the map", self.html)                          # before a tile
+        self.assertIn("t('chooser.hint_pick_building', {code: tile.code})", self.html)      # after it
+        self.assertIn("Choose a building on the map. Then the tools that open it appear here.", self.html)
+
+
+class TestAttributeEditorFirstUse(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = seen((
+            REPO_ROOT / "tools" / "attr_editor" / "index.html"
+        ).read_text(encoding="utf-8"))
 
     def test_each_state_shows_one_next_action(self):
-        self.assertIn("Next: click one light-blue building on the map", self.html)
         self.assertIn("Next: click a value on the right that you want to change", self.html)
         self.assertIn('Next: press "Send changes" at the bottom right', self.html)
 
@@ -336,12 +344,12 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
         self.assertIn("sourceSelections: [...sourceSelections.values()]", self.html)
         self.assertIn("code === '898' || code === '999'", self.html)
 
-    def test_pr_preview_is_server_rendered(self):
-        # The preview is fetched from /api/pr-preview (same code path as the
-        # posted PR body), so the client no longer duplicates the sentences.
+    def test_proposal_preview_is_server_rendered(self):
+        # The preview is fetched from /api/send-preview (same code path as the
+        # proposal text that is sent), so the client no longer duplicates the sentences.
         self.assertIn('id="prPreview"', self.html)
         self.assertIn("loadPrPreview", self.html)
-        self.assertIn("/api/pr-preview", self.html)
+        self.assertIn("/api/send-preview", self.html)
         self.assertNotIn("automaticSummary", self.html)
         self.assertIn("editor.pr_lang_note", self.html)  # repo-language mismatch note
         self.assertIn("Reason and supporting evidence (required)", self.html)
@@ -362,21 +370,19 @@ class TestOneDistribution(unittest.TestCase):
 class TestEditor3DPreviews(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.attr_index = (
+        cls.attr_index = seen((
             REPO_ROOT / "tools" / "attr_editor" / "index.html"
-        ).read_text(encoding="utf-8")
-        cls.viewer = (
+        ).read_text(encoding="utf-8"))
+        cls.viewer = seen((
             REPO_ROOT / "tools" / "attr_editor" / "viewer.html"
-        ).read_text(encoding="utf-8")
+        ).read_text(encoding="utf-8"))
         cls.tex_index = (
             REPO_ROOT / "tools" / "tex_editor" / "index.html"
         ).read_text(encoding="utf-8")
 
-    def test_attribute_editor_labels_3d_preview_and_disables_missing_lod2(self):
-        self.assertIn("3D preview | LOD1 / LOD2", self.attr_index)
-        self.assertIn("b.disabled = !hasLod2", self.viewer)
-        self.assertIn("aria-disabled", self.viewer)
-        self.assertIn("This building has no LOD2 (detailed shape)", self.viewer)
+    def test_attribute_editor_labels_3d_preview_and_skips_missing_lod2(self):
+        self.assertNotIn("pane3dLabel", self.attr_index)          # the view's own label says the level; nothing covers its buttons
+        self.assertIn("...(hasLod2 ? ['lod2', 'tex'] : [])", self.viewer)
         self.assertIn("if (lod === 'lod2' && !hasLod2) return", self.viewer)
 
     def test_texture_comparison_places_3d_above_flat_images(self):
@@ -397,11 +403,11 @@ class TestEditor3DPreviews(unittest.TestCase):
         self.assertIn("function changedFacePreview(f)", self.tex_index)
 
     def test_texture_comparison_flies_to_static_building_bounds(self):
-        self.assertIn("function buildingCartesianPoints()", self.viewer)
-        self.assertIn("Cesium.BoundingSphere.fromPoints(points)", self.viewer)
-        self.assertIn("viewer.camera.flyToBoundingSphere", self.viewer)
+        self.assertIn("function buildingGeoPoints()", self.viewer)
+        self.assertIn("const points = buildingGeoPoints().map(toLocal);", self.viewer)
+        self.assertIn("new THREE.Sphere().setFromPoints(points)", self.viewer)
         self.assertIn("await flyToBuilding(1.0)", self.viewer)
-        self.assertNotIn("viewer.flyTo(viewer.entities", self.viewer)
+        self.assertNotIn("shown.children", self.viewer)   # never the drawn objects, which texture redraws swap out
 
     def test_texture_comparison_renders_before_and_after_flat_canvases(self):
         self.assertIn("function renderFlatComparisons()", self.tex_index)
@@ -412,9 +418,10 @@ class TestEditor3DPreviews(unittest.TestCase):
     def test_flat_comparison_has_independent_display_tone_sliders(self):
         self.assertIn("const flatTones = new Map()", self.tex_index)   # T0: one map per slider (shown, committed, pids)
         self.assertIn("toneInput.type = 'range'", self.tex_index)
-        self.assertIn("? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Tone to send')", self.tex_index)
+        self.assertIn("? t('tex.tone_display') : t('tex.tone_submit')", self.tex_index)
+        self.assertEqual((EN["tex.tone_display"], EN["tex.tone_submit"]), ("Display tone", "Tone to send"))
         self.assertIn("canvas.style.filter = `brightness(", self.tex_index)
-        self.assertIn("the After tone is also applied to the sent data and the 3D preview", self.tex_index)
+        self.assertIn("the After tone is also applied to the sent data and the 3D preview", seen(self.tex_index))
         self.assertIn("function applySubmittedTone(pids, value)", self.tex_index)
         self.assertIn("workCanvas(face.img).getContext('2d').drawImage(adjusted", self.tex_index)
         self.assertIn("syncComparisonViewer('after')", self.tex_index)
@@ -424,21 +431,21 @@ class TestEditor3DPreviews(unittest.TestCase):
     def test_camera_alignment_replays_vertex_mode_and_marks_selection_orange(self):
         self.assertIn("let vertexModeRequested = false", self.viewer)
         self.assertIn("if (vertexModeRequested) setVertexMode(true)", self.viewer)
-        self.assertIn("? Cesium.Color.ORANGE", self.viewer)
-        self.assertIn("marker.point.pixelSize = selected ? 18", self.viewer)
+        self.assertIn("marker.el.classList.toggle('selected', marker === pendingMarker || matchedIndex >= 0)", self.viewer)
+        self.assertIn(".mark.selected { width: 18px; height: 18px; background: #ffa500;", self.viewer)
         self.assertIn("ev.source === $('viewerFrame').contentWindow", self.tex_index)
 
     def test_camera_alignment_numbers_matched_points_in_both_views(self):
         self.assertIn("m.type === 'setMatchedPoints'", self.viewer)
         self.assertIn("function circledPointNumber", self.viewer)
         self.assertIn("`${index + 1}`", self.viewer)
-        self.assertIn("marker.label.text = matchedIndex", self.viewer)
+        self.assertIn("marker.el.firstChild.textContent = matchedIndex >= 0 ? circledPointNumber(matchedIndex)", self.viewer)
         self.assertIn("function syncCameraMarkers()", self.tex_index)
         self.assertIn("pt: camPendingPoint && camPendingPoint.slice()", self.tex_index)
         self.assertIn("syncCameraMarkers();", self.tex_index)
 
 
-class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
+class TestAttributeEditorSourceAndProposalText(_EnglishEnv):
     def setUp(self):
         super().setUp()
         self.changes = [{
@@ -476,27 +483,27 @@ class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
             {"code": "801", "label": "現地調査"},
         )
 
-    def test_pr_body_is_plain_english_and_includes_source_column(self):
-        body = attr.build_pr_body(
+    def test_proposal_text_is_plain_english_and_includes_source_column(self):
+        body = attr.proposal_text(
             "13101-bldg-1",
             "bldg-1",
             self.changes,
             {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}},
         )
         reason = attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}}, [], "写真: https://example.test/evidence")
-        self.assertEqual(reason, 'Checked "現地調査" and corrected "Storeys Above Ground" from "2" to "3".\n\n写真: https://example.test/evidence')
+        self.assertEqual(reason, 'Checked "現地調査" and corrected "Storeys Above Ground" to "3".\n\n写真: https://example.test/evidence')
         self.assertNotIn("Checked", body)             # the sentence stands once, in the reason
         self.assertIn("| Item | Before | After | Confirmed source |", body)
         self.assertIn("現地調査 (801)", body)
         self.assertNotIn("storeysAboveGround", body)
         self.assertNotIn("<!--sec:reason-->", body)   # the reason is a field of the proposal: the kit writes its section
 
-    def test_pr_body_follows_repo_language_not_ui_language(self):
+    def test_proposal_text_follows_repo_language_not_ui_language(self):
         # Repo-facing text follows the repository language (lang param from
         # 4dcitygml.json), NOT the user's UI language: even with an English UI,
         # lang="ja" yields Japanese prose and Japanese attribute labels.
         self.assertEqual(os.environ.get("CITYGML_LANG"), "en")  # UI stays en
-        body = attr.build_pr_body(
+        body = attr.proposal_text(
             "13101-bldg-1",
             "bldg-1",
             self.changes,
@@ -504,12 +511,12 @@ class TestAttributeEditorSourceAndPrBody(_EnglishEnv):
             lang="ja",
         )
         self.assertEqual(attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}}, [], "", "ja"),
-                         "「現地調査」を確認し、「地上階数」を「2」から「3」へ修正しました。")
+                         "「現地調査」を確認し、「地上階数」を「3」へ修正しました。")
         self.assertIn("| 項目 | 変更前 | 変更後 | 確認した出典 |", body)
         self.assertIn("現地調査（801）", body)
         self.assertNotIn("(please fill in)", body)   # no placeholder is written: the editors refuse an empty reason before they send
 
-    def test_pr_body_groups_multiple_changes_using_same_source(self):
+    def test_proposal_text_groups_multiple_changes_using_same_source(self):
         changes = self.changes + [{
             "key": "usage#0", "tag": "usage", "index": 0,
             "old": "401", "new": "402", "label": "用途",
@@ -563,12 +570,9 @@ class TestBothEditorsSendOneWay(unittest.TestCase):
     def test_a_failed_send_is_retryable_in_both_editors(self):
         # S10: both editors send through the attribute editor's send_proposal
         attr_src = (REPO_ROOT / "tools" / "attr_editor" / "app.py").read_text(encoding="utf-8")
-        tex_src = (REPO_ROOT / "tools" / "tex_editor" / "app.py").read_text(encoding="utf-8")
-        send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def create_pr(")]
-        self.assertIn("Your edits remain on this screen", send)
+        send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def send(")]
+        self.assertIn("Your edits remain on this screen", seen(send))
         self.assertNotIn('"branch", "-D"', send)          # the branch is the proposal's copy: it stays after any send (BC6)
-        self.assertIn('return self.send_proposal("attribute", code, gid, rel, apply, body)', attr_src)
-        self.assertIn('return self.send_proposal("texture", code, gid, rel, apply, body)', tex_src)
 
 
 class TestAttributeEditorPretest(_EnglishEnv):
@@ -601,13 +605,9 @@ class TestAttributeEditorPretest(_EnglishEnv):
             '</bldg:Building></core:cityObjectMember></core:CityModel>',
             encoding="utf-8",
         )
-        subprocess.run(["git", "init", "-q", str(root)], check=True)
-        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-        subprocess.run(
-            ["git", "-C", str(root), "-c", "user.name=Test", "-c",
-             "user.email=test@example.com", "commit", "-q", "-m", "initial"],
-            check=True,
-        )
+        self.git = GitRepo(root)
+        self.git.run("add", ".")
+        self.git.commit("initial")
         self.repo = attr.Repo(root)
         self.payload = {
             "tile": "53394611", "gid": "gml-bldg-1",
@@ -653,9 +653,8 @@ class TestAttributeEditorPretest(_EnglishEnv):
             '</bldg:Building></core:cityObjectMember></core:CityModel>',
             encoding="utf-8",
         )
-        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-        subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                        "commit", "-q", "-m", "gen id"], check=True)
+        self.git.run("add", ".")
+        self.git.commit("gen id")
         repo = attr.Repo(root)
         result = repo.pretest(self.payload)
         self.assertTrue(result["passed"], result["checks"])
@@ -736,11 +735,8 @@ class TestTexServerMessagesJapanese(_EnglishEnv):
         )
         # list values in params are filled with the same repr as the original f-string
         self.assertEqual(
-            tex.tr("tex.err_shared_atlas",
-                   "{orig} cannot be replaced because it is shared by multiple"
-                   " buildings (owners: {owners})",
-                   orig="a.jpg", owners=["b1"]),
-            "a.jpg は複数の建物で共有されているため置き換えできません（対象：['b1']）",
+            tex.tr("tex.err_unknown_imageuri", "This imageURI does not exist in this tile: {orig}", orig=["b1"]),
+            "このタイルに存在しない imageURI です：['b1']",
         )
 
 
@@ -794,7 +790,7 @@ class TestWindowsBundle(unittest.TestCase):
         self.assertIn("from i18n import i18n_loader", rt)
         self.assertIn("from themes import theme_loader", rt)
         hub_src = (REPO_ROOT / "tools" / "hub" / "app.py").read_text(encoding="utf-8")
-        self.assertIn("runtime.SHARED_DIR / rel", hub_src)   # the editors are found next to the hub, never in a clone
+        self.assertIn("from attr_editor import app as attr", hub_src)   # the editors are imported from next to the hub, never from a clone
 
     def test_release_uses_pinned_mingit_and_python(self):
         # A5/A7: build-time downloads are pinned by version URL + SHA-256 and verified before
@@ -819,10 +815,10 @@ class TestWindowsBundle(unittest.TestCase):
             bundled.parent.mkdir(parents=True)
             bundled.touch()
             with patch.object(runtime, "SHARED_DIR", root), patch.object(runtime.shutil, "which", lambda _n: None):
-                runtime.reset_caches()
+                reset_git(runtime)
                 self.assertEqual(Path(runtime.git_exe()), bundled)
                 self.assertTrue(runtime.git_bundled())
-            runtime.reset_caches()
+            reset_git(runtime)
 
     def test_bundled_git_is_preferred_when_present(self):
         # hub-v1.2.1 writes the identity into the clone and hands credentials over per command,
@@ -833,19 +829,19 @@ class TestWindowsBundle(unittest.TestCase):
             bundled.touch()
             system = str(Path(d) / "system" / "git")
             with patch.object(runtime, "SHARED_DIR", Path(d)), patch.object(runtime.shutil, "which", lambda _n: system):
-                runtime.reset_caches()
+                reset_git(runtime)
                 self.assertEqual(runtime.git_exe(), str(bundled))
                 self.assertTrue(runtime.git_bundled())
-            runtime.reset_caches()
+            reset_git(runtime)
 
     def test_path_git_is_used_without_a_bundle(self):
         with tempfile.TemporaryDirectory() as d:
             system = str(Path(d) / "system" / "git")
             with patch.object(runtime, "SHARED_DIR", Path(d)), patch.object(runtime.shutil, "which", lambda _n: system):
-                runtime.reset_caches()
+                reset_git(runtime)
                 self.assertEqual(runtime.git_exe(), system)
                 self.assertFalse(runtime.git_bundled())
-            runtime.reset_caches()
+            reset_git(runtime)
 
     def test_without_an_account_the_computers_credentials_are_never_used(self):
         # hub-v1.2.1: no account → helpers reset (anonymous fetch works, a push fails plainly);
@@ -860,12 +856,8 @@ class TestWindowsBundle(unittest.TestCase):
         # v2 cloned from the person's fork and kept origin there; v3 sends to the city and has no
         # fork, so the hub makes origin the city when it opens the clone. Branches, unsent work,
         # the working tree and every other setting stay as they are.
-        git = shutil.which("git")
-        if not git:
-            self.skipTest("git is not installed")
-
         def run(*args):
-            return subprocess.run([git, "-C", d, *args], check=True, capture_output=True, text=True).stdout.strip()
+            return git(d, *args)
 
         def local_config():
             return set(run("config", "--local", "--list").splitlines())
@@ -874,7 +866,7 @@ class TestWindowsBundle(unittest.TestCase):
             (root / "4dcitygml.json").write_text(json.dumps({"repo": "4dcitygml/sample-munich-station", "data_dirs": ["x"]}))
             (root / "x").mkdir(); (root / "x" / "a.gml").write_text("<x/>")
             run("init", "-q", "-b", "main")
-            accounts.apply_clone_identity(root, "tester", 1)          # as the hub of v2 wrote it
+            clone_author(root, "tester", 1)          # as the hub of v2 wrote it
             run("add", "."); run("commit", "-qm", "city")
             run("remote", "add", "origin", "https://github.com/tester/sample-munich-station-1.git")   # a renamed fork
             run("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -1157,20 +1149,6 @@ class TestAuthFlow(_EnglishEnv):
         st = self.mgr.state()
         self.assertEqual(st["machine"], {"login": "mach"})
 
-    def test_disconnect_clears_the_clone_identity(self):
-        git = shutil.which("git")
-        if not git:
-            self.skipTest("git is not installed")
-        with tempfile.TemporaryDirectory() as d:
-            subprocess.run([git, "-C", d, "init", "-q"], check=True)
-            self.acc.save_account("tester", "saved-token", 1)
-            with fake_git(git):
-                self.session.start(d, "4dcitygml/sample-munich-station", sync=False)
-                self.mgr.use_saved("tester")
-                self.assertEqual(self.acc.clone_identity(d)["name"], "tester")
-                self.mgr.disconnect()
-                self.assertEqual(self.acc.clone_identity(d), {"name": "", "email": ""})
-
     def test_legacy_review_removes_only_on_request(self):
         legacy = runtime.legacy_credentials_path()
         legacy.write_text(accounts.store_line("y"))
@@ -1218,7 +1196,7 @@ class TestNoFork(unittest.TestCase):
         # v3: contributors have no fork; nothing in the tools asks GitHub for one or points origin at one
         for folder in ("tools", "scripts", "kit"):
             for path in (REPO_ROOT / folder).rglob("*"):
-                if path.suffix not in (".py", ".js", ".html") or "tests" in path.parts:
+                if path.suffix not in (".py", ".js", ".html") or "tests" in path.parts or "vendor" in path.parts:
                     continue
                 src = path.read_text(encoding="utf-8")
                 for token in ("/forks", "create_fork", "find_fork", "fork_nwo", "ensure_origin", "/api/setup/fork"):
@@ -1234,9 +1212,9 @@ class TestUpstreamAccess(unittest.TestCase):
 
     def setUp(self):
         self._api = runtime.github_api
-        city = patch.dict(os.environ, {"CITYGML_UPSTREAM": "4dcitygml/sample-munich-station"})   # as the launcher names it
-        city.start()
-        self.addCleanup(city.stop)
+        home = TempHome(city="4dcitygml/sample-munich-station")   # the city as the launcher names it; the settings of an empty HOME
+        home.__enter__()
+        self.addCleanup(home.__exit__, None, None, None)
         self.session = hub.Session()
         self.session.account.login = "tester"
 
@@ -1303,9 +1281,9 @@ class TestSetupConsole(_EnglishEnv):
 
 class TestDest(unittest.TestCase):
     def test_default_dest_is_not_asked(self):
-        d = Path(hub.Session().default_dest())
-        self.assertEqual(d.parent.name, "Documents")
-        self.assertTrue(d.name.startswith("CityGML Data"))
+        with TempHome() as home:
+            d = Path(hub.Session().default_dest())
+        self.assertEqual(d, home / "Documents" / "CityGML Data")
 
     def test_partial_clone_is_preserved_and_next_empty_dest_is_selected(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1324,8 +1302,8 @@ class TestDest(unittest.TestCase):
 
 class TestGitConfig(unittest.TestCase):
     def test_hub_has_no_global_git_writer(self):
-        # hub-v1.2.1: the commit identity is written into the clone's own config by
-        # accounts.apply_clone_identity; nothing writes `git config --global` any more.
+        # the commit identity is given to the commit alone (accounts.commit_identity); nothing writes
+        # `git config --global`.
         for name in ("git_config_set", "apply_git_identity", "write_git_credentials", "save_token", "load_token"):
             self.assertFalse(any(hasattr(m, name) for m in (hub, hub.city_screen, hub.session)), name)
         src = "".join((REPO_ROOT / "tools" / "hub" / f).read_text(encoding="utf-8") for f in ("app.py", "city_screen.py", "session.py"))
@@ -1335,13 +1313,20 @@ class TestGitConfig(unittest.TestCase):
     def test_git_choice_ignores_the_computers_git_configuration(self):
         # hub-v1.2.1: identity lives in the clone, credentials are handed over per command,
         # so whether the person configured git globally does not decide which git runs.
-        exe = shutil.which("git")
-        if not exe:
-            self.skipTest("git is not installed")
-        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(Path(d) / "gitconfig")}):
-            runtime.reset_caches()
-            self.assertEqual(runtime.git_exe(), exe)
-        runtime.reset_caches()
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = Path(d, "bin")
+            bin_dir.mkdir()
+            exe = bin_dir / "git"                      # the git on PATH: a stand-in, not this computer's
+            exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            exe.chmod(0o755)
+            config = Path(d, "gitconfig")
+            config.write_text("[user]\n\tname = someone\n[credential]\n\thelper = store\n", encoding="utf-8")
+            try:
+                with patch.dict(os.environ, {"PATH": str(bin_dir), "GIT_CONFIG_GLOBAL": str(config)}):
+                    reset_git(runtime)
+                    self.assertEqual(runtime.git_exe(), str(exe))
+            finally:
+                reset_git(runtime)
 
     def test_attr_config_write_failure_does_not_break_activation(self):
         with TempHome():
@@ -1482,7 +1467,7 @@ class TestContributions(_EnglishEnv):
         self.hub_obj._kept_copies = lambda nwo: copies
         rows = self.hub_obj._fetch_contributions()["proposals"]
         by = {p["number"]: p for p in rows}
-        self.assertEqual(by[failed]["open"], {"tool": "attr_editor", "tile": "T1", "bid": "G1", "copy": "f" * 40})
+        self.assertEqual(by[failed]["open"], {"url": "/attr/", "tile": "T1", "bid": "G1", "copy": "f" * 40})
         self.assertNotIn(replaced, by)                                                  # a later copy names the copy of this row
         self.assertEqual([(p["status"], p["number"], p["next"], p["title"]) for p in rows if p["number"] is None],
                          [("nothing_sent", None, "again", "G4 T4")])                      # the copy with a receipt but no row is not told here
@@ -1492,12 +1477,12 @@ class TestContributions(_EnglishEnv):
         self.hub_obj._kept_copies = lambda nwo: [{**copies[1], "receipt": failed}]
         opens = lambda: next(p for p in self.hub_obj._fetch_contributions()["proposals"] if p["number"] == failed)["open"]      # noqa: E731
         self.assertIsNone(opens())                                                              # a folder that is no clone
-        put = lambda *args, data=b"": subprocess.run(["git", "-C", self._clone.name, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+        put = lambda *args, data=None: git(self._clone.name, *args, input=data)   # noqa: E731
         put("init", "-q")
         who = "A <1+a@users.noreply.github.com> 1764288000 +0000"
-        held = put("hash-object", "-t", "commit", "-w", "--stdin", data=f"tree {put('mktree')}\nauthor {who}\ncommitter {who}\n\nUpdate\n".encode())
+        held = put("hash-object", "-t", "commit", "-w", "--stdin", data=f"tree {put('mktree', data='')}\nauthor {who}\ncommitter {who}\n\nUpdate\n")
         self.hub_obj._kept_copies = lambda nwo: [{**copies[1], "receipt": failed, "commit": held}]
-        self.assertEqual(opens(), {"tool": "tex_editor", "tile": "T2", "bid": "G2", "copy": held})
+        self.assertEqual(opens(), {"url": "/tex/", "tile": "T2", "bid": "G2", "copy": held})
 
     def test_the_copies_this_computer_kept_are_read_from_its_file_of_the_city(self):
         with tempfile.TemporaryDirectory() as home:

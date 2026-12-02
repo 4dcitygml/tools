@@ -10,19 +10,15 @@
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import TempHome, runtime
+from tests.support import TempHome, load_app, runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location(
-    "theme_loader", REPO_ROOT / "tools" / "themes" / "theme_loader.py")
-th = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(th)
+th = load_app("theme_loader", "tools/themes/theme_loader.py")
 
 
 class TestBuiltinPacks(unittest.TestCase):
@@ -98,7 +94,6 @@ class TestCssAndInjection(unittest.TestCase):
     def test_inject_before_head_close(self):
         html = b"<html><head><title>t</title></head><body></body></html>"
         out = th.inject_theme(html, ":root { --bg: #fff; }")
-        self.assertLess(out.find(b"city-theme"), out.find(b"</head>") + len(out))
         self.assertIn(b'<style id="city-theme">', out)
         # inserted before </head>
         self.assertLess(out.find(b"city-theme"), out.find(b"</head>"))
@@ -117,20 +112,14 @@ class TestAppIntegration(unittest.TestCase):
         self._home.__exit__(None, None, None)
 
     def test_attr_editor_applies_theme_to_html(self):
-        spec = importlib.util.spec_from_file_location(
-            "attr_app_theme_test", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-        attr = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(attr)
+        load_app("attr_app_theme_test", "tools/attr_editor/app.py")
         d = Path(tempfile.mkdtemp())
         (d / "theme.json").write_text('{"extends": "us"}', encoding="utf-8")
         out = runtime.themed_html(b"<html><head></head><body></body></html>", d)
         self.assertIn(b"--accent: #0039a6;", out)
 
     def test_attr_editor_ignores_broken_theme(self):
-        spec = importlib.util.spec_from_file_location(
-            "attr_app_theme_test2", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-        attr = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(attr)
+        load_app("attr_app_theme_test2", "tools/attr_editor/app.py")
         d = Path(tempfile.mkdtemp())
         (d / "theme.json").write_text('{"extends": "wa", "tokens": {"accent": "bad"}}',
                                       encoding="utf-8")

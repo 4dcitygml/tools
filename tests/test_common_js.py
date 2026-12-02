@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import unittest
-from pathlib import Path
+from types import SimpleNamespace
 
-from tests.support import TempHome, runtime
+from tests.machine import require
+from tests.support import REPO_ROOT, TempHome, load_app, route, runtime
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 COMMON = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
 SCREENS = ["hub/index.html", "hub/city-screen.html", "hub/setup.html", "hub/settings.html",
            "attr_editor/index.html", "attr_editor/viewer.html", "tex_editor/index.html"]
@@ -48,10 +47,7 @@ CASES = """
 class TestTheHelpers(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        node = shutil.which("node")
-        if not node:
-            raise unittest.SkipTest("Node.js is required")
-        run = subprocess.run([node, "-e", STUBS + COMMON + CASES], capture_output=True, text=True, check=True)
+        run = subprocess.run([require("node"), "-e", STUBS + COMMON + CASES], capture_output=True, text=True, check=True, timeout=60)
         cls.out = json.loads(run.stdout.strip().splitlines()[-1])
 
     def test_esc_is_safe_in_attribute_values(self):
@@ -85,26 +81,75 @@ class TestEveryScreenHasThem(unittest.TestCase):
 
 
 class TestTheEditorsShare(unittest.TestCase):
-    """T0 (#60): the map, tiles, footprints and page address of both editors live in
-    attr_editor/editor.js, put into both editors' screens; no page keeps its own copy."""
+    """T0 (#60): what both editors share (the building the address names, the header's ways out, the send's
+    common parts) lives in attr_editor/editor.js, put into both editors' screens; no page keeps its own copy.
+    Item 38 (2026-12-02): the map, the tiles and the footprints are the chooser's alone, in no editor."""
 
-    EDITOR_SHARED = ("editorMap", "drawTiles", "drawFootprints", "highlightFootprint", "updateUrl", "openFromUrl")
+    EDITOR_SHARED = ("updateUrl", "headerLinks", "openFromUrl")
+    MAP_CODE = ("L.map(", "leaflet", "loadTile", "selectBuilding", "drawTiles", "drawFootprints", "footprint",
+                "/api/tiles", "/api/tile/", "id=\"map\"")
 
-    def test_no_editor_keeps_its_own_copy(self):
-        for rel in ("attr_editor/index.html", "tex_editor/index.html"):
+    def test_no_editor_keeps_its_own_copy_nor_any_map(self):
+        for rel in ("attr_editor/index.html", "tex_editor/index.html", "attr_editor/editor.js"):
             src = (REPO_ROOT / "tools" / rel).read_text(encoding="utf-8")
-            for name in self.EDITOR_SHARED:
+            for name in self.EDITOR_SHARED if rel.endswith(".html") else ():
                 self.assertNotIn(f"function {name}(", src, rel)
-            self.assertNotIn("L.map('map'", src, rel)
+            for code in self.MAP_CODE:
+                self.assertNotIn(code, src, f"{rel} still holds map code: {code}")
 
-    def test_both_editors_serve_it(self):
-        from tests.support import load_app
+    EDITOR_JS = (REPO_ROOT / "tools" / "attr_editor" / "editor.js").read_text(encoding="utf-8")
+    EDITOR_STAND_IN = """
+        const window = {CITYGML: {nav: {chooser: '/choose/', tools: [{url: '/attr/', label: 'A'}, {url: '/tex/', label: 'T'}]}}};
+        const els = {}; const $ = id => (els[id] ||= {children: [], appendChild(c) { this.children.push(c); }});
+        const document = {createElement: () => ({})};
+        const t = (k, o) => k + (o ? ':' + o.tool : '');
+        const moved = [], addresses = [], opened = [];
+        const history = {replaceState: (_s, _t, url) => addresses.push(url)};
+        let discard = true; const confirmDiscard = () => discard;
+        async function openBuilding() { opened.push({...place}); return true; }
+    """
+
+    def run_editor_js(self, search: str, cases: str) -> dict:
+        """editor.js's place, headerLinks, updateUrl and openFromUrl, run in Node on the address `search` of /attr/."""
+        code = "".join(re.search(rf"\n(?:async )?function {name}\(.*?\n}}\n", self.EDITOR_JS, re.S)[0]
+                       for name in ("headerLinks", "updateUrl", "openFromUrl"))
+        start = [line for line in self.EDITOR_JS.splitlines() if line.startswith(("const place = ", "let earlier = "))]
+        location = f"const location = {{search: {json.dumps(search)}, pathname: '/attr/', replace: u => moved.push(u)}};"
+        script = location + self.EDITOR_STAND_IN + "\n".join(start) + code + f"(async () => {{ {cases} }})();"
+        done = subprocess.run([require("node"), "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_without_a_building_the_page_sends_the_person_to_the_chooser(self):
+        got = self.run_editor_js("?tile=5339", "await openFromUrl(); console.log(JSON.stringify({moved, opened, links: (els.header || {children: []}).children.length}));")
+        self.assertEqual(got, {"moved": ["/choose/"], "opened": [], "links": 0})
+
+    def test_the_header_links_to_the_chooser_and_the_other_tools_on_this_building(self):
+        got = self.run_editor_js("?tile=5339&bid=gml%201", """
+            await openFromUrl();
+            const links = els.header.children.map(a => [a.textContent, a.href]);
+            const stopped = [true, false].map(answer => { discard = answer; let held = false;
+              els.header.children[0].onclick({preventDefault: () => { held = true; }}); return held; });
+            console.log(JSON.stringify({moved, opened, addresses, links, stopped}));""")
+        self.assertEqual(got["links"], [["common.choose_other_building", "/choose/?tile=5339&bid=gml%201"],   # back, the tile kept
+                                        ["common.open_in_tool:T", "/tex/?tile=5339&bid=gml%201"]])        # the other tools, not itself
+        self.assertEqual(got["stopped"], [False, True])                     # unsent edits ask first
+        self.assertEqual((got["moved"], got["opened"]), ([], [{"tile": "5339", "bid": "gml 1"}]))
+        self.assertEqual(got["addresses"], ["?tile=5339&bid=gml+1"])        # the address keeps naming the building
+
+    def test_both_editors_serve_it_with_the_chooser_and_the_tools(self):
         attr = load_app("attr_editor_js", "tools/attr_editor/app.py")
         tex = load_app("tex_editor_js", "tools/tex_editor/app.py")
-        for handler in (attr.Handler, tex.TexHandler):
-            page = handler.page_transform(object.__new__(handler), b"<html><head></head><body></body></html>").decode()
-            self.assertIn('<script id="citygml-editor">', page)
-            self.assertIn("function openFromUrl(", page)
+        nav = {"chooser": "/choose/", "tools": [{"url": "/attr/", "label": "A"}, {"url": "/tex/", "label": "T"}]}
+        for routes, page_path in ((attr.routes, "/attr/"), (tex.routes, "/tex/")):
+            served = []
+            stub = SimpleNamespace(root=None, serve_file=lambda path, values, app, transform: served.append((values, transform)))
+            route(routes(lambda: None, lambda: nav), page_path)(stub, None)
+            values, transform = served[0]
+            self.assertEqual(values["nav"], nav, page_path)
+            page = transform(b"<html><head></head><body></body></html>").decode()
+            self.assertIn('<script id="citygml-editor">', page, page_path)
+            self.assertIn("function openFromUrl(", page, page_path)
 
     def test_the_bundle_carries_it(self):
         from scripts import build_bundle
@@ -119,10 +164,9 @@ class TestTheSharedLook(unittest.TestCase):
     PALETTE = ("--bg:", "--card:", "--border:", "--text:", "--muted:", "--accent:")
 
     def test_the_order_base_editor_page_theme(self):
-        from tests.support import load_app
         attr = load_app("attr_editor_css", "tools/attr_editor/app.py")
         src = b"<html><head><style>/*page*/</style></head><body></body></html>"
-        page = attr.Handler.page_transform(object.__new__(attr.Handler), src)
+        page = attr.page_transform(src)
         with TempHome() as home:
             (home / "theme.json").write_text(json.dumps({"extends": "wa"}), encoding="utf-8")
             html = runtime.page(page, "attr_editor", home).decode("utf-8")
@@ -163,7 +207,6 @@ class TestTheBackground(unittest.TestCase):
     3D view (before: three copies in the pages, the 3D view's GSI credit worded differently)."""
 
     def test_the_city_declares_its_layers(self):
-        from tests.support import load_app
         attr = load_app("attr_common_js", "tools/attr_editor/app.py")
         osm, gsi = attr.basemaps(None), attr.basemaps("gsi")
         self.assertIsNone(osm["photo"])

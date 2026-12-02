@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +18,7 @@ import dialects
 from scripts import building_compare as A, building_identity as BI, identity_manifest, provenance_manifest
 from scripts.commit_building_scope import inspect_range
 from tests import alkis_skeleton
+from tests.repos import GitRepo
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "alkis"
 TILE = FIXTURES / "690_5335_1.gml"
@@ -39,22 +39,16 @@ class City:
     def __init__(self, case: unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         case.addCleanup(shutil.rmtree, self.root)
-        self.git("init", "-q")
-        self.git("config", "user.name", "Test")
-        self.git("config", "user.email", "test@example.com")
+        self.repo = GitRepo(self.root)
         (self.root / "4dcitygml.json").write_text(json.dumps(
             {"repo": "o/r", "lang": "de", "dialect": "alkis", "data_dirs": ["lod2_citygml"]}), encoding="utf-8")
         (self.root / "lod2_citygml").mkdir()
         shutil.copyfile(TILE, self.root / "lod2_citygml" / TILE.name)
         self.base = self.commit("Declare the city with its data")
 
-    def git(self, *args) -> str:
-        return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
-
     def commit(self, message: str) -> str:
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", message)
-        return self.git("rev-parse", "HEAD")
+        self.repo.run("add", "-A")
+        return self.repo.commit(message)
 
 
 class TestTheInterface(unittest.TestCase):
@@ -169,7 +163,7 @@ class TestEditor(unittest.TestCase):
         from tests.support import load_app
         attr = load_app("attr_skeleton_app", "tools/attr_editor/app.py")
         with alkis():
-            groups = attr.Repo(city.root).tile("690_5335_1")["buildings"]["DEBY_LOD2_1001"]["items"]
+            groups = attr.Repo(city.root).building("690_5335_1", "DEBY_LOD2_1001")["items"]
         return {leaf["tag"]: leaf for group in groups for leaf in group["leaves"]}
 
     def test_a_carried_list_is_its_editions(self):

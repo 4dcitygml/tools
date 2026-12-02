@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
+from tests.machine import require
+from tests.support import english_t
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
+# common.js after the English language pack the hub injects into its pages (the pages name catalog keys only)
+COMMON = english_t("hub") + (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
 SETUP = re.search(r"<script>\n(.*?)</script>", (REPO_ROOT / "tools" / "hub" / "setup.html").read_text(encoding="utf-8"),
                   re.S)[1]
 
@@ -47,11 +50,15 @@ const settle = () => new Promise(r => setTimeout(r, 20));
 
 
 def run(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        raise unittest.SkipTest("Node.js is required")
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=60)
+    out = subprocess.run([require("node"), "-e", script], capture_output=True, text=True, check=True, timeout=60)
     return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def page_part(page: str, start: str, end: str) -> str:
+    """A page's script from `start` up to `end` (the page relative to the repository), to run its functions in Node."""
+    text = (REPO_ROOT / page).read_text(encoding="utf-8")
+    at = text.index(start)
+    return text[at:text.index(end, at)]
 
 
 class TestStopBannerAndHubLink(unittest.TestCase):
@@ -79,12 +86,12 @@ class TestStopBannerAndHubLink(unittest.TestCase):
 els.header = element('header');
 hubBackLink();
 const none = els.header.children.length;
-window.CITYGML = {hub: 'http://localhost:8762/'};    // a hub on another port than 8760
+window.CITYGML = {hub: '/'};    // the editors' pages name the hub's page of the same server (one origin)
 hubBackLink();
 console.log(JSON.stringify({none, href: els.header.children[0].href, text: els.header.children[0].textContent}));
 """)
         self.assertEqual(out["none"], 0)
-        self.assertEqual(out["href"], "http://localhost:8762/")
+        self.assertEqual(out["href"], "/")
         self.assertEqual(out["text"], "← Back to the hub")
 
 
@@ -122,6 +129,39 @@ answers['/api/setup/status'] = reply(%s);
         self.assertEqual(out["offline"], out["changed"])                   # no answer: the screen stays as it was
         self.assertIn("https://github.com/signup", out["screen"])         # a new person can make an account
         self.assertNotIn('class="ghost" id="go"', out["screen"])           # the new sign-in looks like a button
+
+
+CITY_SCREEN = (REPO_ROOT / "tools" / "hub" / "city-screen.html").read_text(encoding="utf-8")
+ACT = re.search(r"\nlet acting = false;\n.*?\n(?=// The published copies)", CITY_SCREEN, re.S)[0]
+ACT_STAGE = """
+globalThis.document = {querySelectorAll: () => []};
+globalThis.confirm = () => true;
+const calls = {toast: [], load: 0, select: 0};
+let current = {number: 7}, selected = 7, api;
+const t = key => key;
+function toast(m) { calls.toast.push(m); }
+async function load() { calls.load++; }
+async function select() { calls.select++; }
+const listed = () => true, empty = () => {}, syncAnswers = () => {}, nextAfter = () => '';
+"""
+
+
+class TestCityScreenActionOutcome(unittest.TestCase):
+    def act(self, answer: str) -> dict:
+        return run(ACT_STAGE + ACT + "api = " + answer + """;
+(async () => { await act('ok', 'ask', {}); console.log(JSON.stringify(calls)); })();""")
+
+    def test_a_lost_answer_says_the_outcome_is_unknown_and_reads_the_proposal_again(self):
+        out = self.act("async () => { throw new Error('Failed to fetch'); }")
+        self.assertEqual(out, {"toast": ["screen.act_unknown"], "load": 1, "select": 1})
+
+    def test_a_refusal_says_not_done_and_reads_nothing_again(self):
+        out = self.act("async () => { const e = new Error('no'); e.data = {ok: false, error: 'no'}; throw e; }")
+        self.assertEqual(out, {"toast": ["screen.act_errorno"], "load": 0, "select": 0})
+
+    def test_an_answer_is_said_and_the_proposal_read_again(self):
+        out = self.act("async () => ({text: 'Done.', outcome: 'ok'})")
+        self.assertEqual(out, {"toast": ["Done."], "load": 1, "select": 1})
 
 
 if __name__ == "__main__":

@@ -9,14 +9,10 @@ operations (#119).
 
 ## Launch
 
-```bash
-python3 tools/tex_editor/app.py        # → opens http://localhost:8766
-```
+The editor is a page of the hub's local server (`/tex/`), beside the attribute
+editor (`/attr/`): start the hub and press "Open".
 
-- The only dependency is Python 3.9+ (shared mechanisms are reused by loading
-  attr_editor/app.py).
-- When launched from inside the clone, `--repo` is auto-detected. It can run alongside
-  the attribute editor (different ports).
+- Shared mechanisms are reused by loading attr_editor/app.py.
 - `?tile=&bid=&copy=<commit>` opens the editor on the copy of an earlier send (see the attribute editor): the sent
   images are read from the commit and drawn onto the faces that were changed and still belong to the atlas they were
   changed in; the photo and its tone settings are not kept. A copy whose commit can no longer be read cannot be opened.
@@ -120,24 +116,11 @@ buildings, that face is shown as non-editable (a safety net).
   matches **each photo** to the standard (absorbing differences in shooting
   conditions)
 
-### Comparing tones as a team (the play-off script)
-
-```bash
-python3 tools/tex_editor/tone_battle.py                 # opens 4 tabs: original / lift=100 / 115 / 130
-python3 tools/tex_editor/tone_battle.py --lifts 105,120       # change the candidates
-```
-
 The 3D check revealed that "the darkness is not underexposure but **baked-in shade**
 (sunlit faces are correctly exposed)", so the default is the **shadow-lift method** (a
 tone curve that lifts only the dark parts; sunlit areas unchanged).
 It works correctly even when sunlit and shaded faces coexist in one atlas. Once
 decided, fix the standard with `python3 scripts/retone_textures.py --set-lift <value>`.
-
-Converted textures for the candidate tones are generated automatically (a few minutes
-the first time; Pillow required), and tabs opening the same building are lined up per
-tone (the tone name is shown in the header and the header color changes too, so no
-mix-ups). Press LOD2 → texture in the 3D panel to compare; use the `--set-lift` command
-above to record the chosen value.
 
 ### Shooting tips
 

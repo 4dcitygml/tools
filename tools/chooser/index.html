@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 4dcitygml -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title data-i18n="chooser.title">Choose a building</title>
+<link rel="stylesheet" href="/vendor/leaflet-1.9.4/dist/leaflet.css">
+<script src="/vendor/leaflet-1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  #app { display: grid; grid-template-columns: 1fr 320px; grid-template-rows: 44px 1fr; height: 100vh; }
+  #header { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; padding: 0 14px; }
+  #header h1 { font-size: 14px; margin: 0; font-weight: 600; white-space: nowrap; }
+  #headerInfo { font-size: 12px; color: #c9d1d9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  #mapPane { position: relative; min-height: 0; }
+  #map { width: 100%; height: 100%; }
+  #loading { position: absolute; inset: 0; z-index: 2000; display: none; align-items: center; justify-content: center;
+             background: rgba(255,255,255,.6); font-weight: 600; }
+  #side { border-left: 1px solid var(--border); background: var(--card); padding: 14px; overflow: auto; }
+  #chosenTitle { font-size: 15px; font-weight: 600; }
+  #chosenSub { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; margin-bottom: 12px; }
+  .tool { display: flex; gap: 10px; align-items: center; width: 100%; margin: 0 0 8px; padding: 10px; text-align: left; }
+  .tool .ic { font-size: 22px; }
+  .tool .d { display: block; color: var(--muted); font-size: 11px; font-weight: 400; white-space: normal; }
+  #firstGuide { position: fixed; inset: 0; z-index: 4000; display: flex; align-items: center;
+                justify-content: center; padding: 20px; background: rgba(0,0,0,.52); }
+  #firstGuide[hidden] { display: none; }
+  #firstGuideCard { width: min(520px, 100%); padding: 22px 24px; border-radius: 12px;
+                    background: #fff; box-shadow: 0 12px 36px rgba(0,0,0,.28); }
+  #firstGuideCard h2 { margin: 0 0 6px; font-size: 19px; }
+  #firstGuideCard .lead { margin: 0 0 14px; color: var(--muted); line-height: 1.6; }
+  #firstGuideCard ol { margin: 0 0 18px; padding-left: 24px; line-height: 1.7; }
+  #firstGuideCard li + li { margin-top: 5px; }
+  #firstGuideCard .guideNote { margin: 0 0 18px; padding: 9px 11px; border-radius: 7px;
+                               background: #eef6ff; color: #174e87; line-height: 1.5; }
+  #firstGuideClose { width: 100%; padding: 9px 14px; background: var(--accent);
+                     border-color: var(--accent); color: #fff; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="header">
+    <img id="cityLogo" src="/city-logo" alt="" style="display:none" onload="this.style.display=''">
+    <h1 data-i18n="chooser.title">Choose a building</h1>
+    <span id="headerInfo" data-i18n="chooser.hint_pick_tile">Select a blue square on the map</span>
+  </div>
+  <div id="mapPane">
+    <div id="map"></div>
+    <div id="loading"><span class="spinner"></span>&nbsp;<span data-i18n="chooser.loading_tile">Loading tile…</span></div>
+  </div>
+  <div id="side">
+    <div id="chosenTitle"></div>
+    <div id="chosenSub"></div>
+    <div id="toolList"></div>
+  </div>
+</div>
+
+<div id="firstGuide" hidden>
+  <div id="firstGuideCard" role="dialog" aria-modal="true" aria-labelledby="firstGuideTitle">
+    <h2 id="firstGuideTitle" data-i18n="chooser.guide_title">Getting started</h2>
+    <p class="lead" data-i18n="chooser.guide_lead">First, pick one building on the map.</p>
+    <ol>
+      <li data-i18n="chooser.guide_step1">Click a blue square on the map.</li>
+      <li data-i18n="chooser.guide_step2">Wait until the buildings finish loading.</li>
+      <li data-i18n="chooser.guide_step3">Click one of the light-blue buildings shown inside the square.</li>
+      <li data-i18n="chooser.guide_step4">On the right, press the tool you want to open the building in.</li>
+    </ol>
+    <p class="guideNote" data-i18n="chooser.guide_note">Opening a building does not send anything. A proposal goes to the city only when you press its send button in the tool.</p>
+    <button id="firstGuideClose" type="button" data-i18n="chooser.guide_close">Start with the map</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+// The chooser knows no tool: the hub hands it the tools (window.CITYGML.tools) and the city's map (window.CITYGML.map).
+// Its one output is the building reference a tool opens on: `<tool url>?tile=<code>&bid=<gml:id>`.
+const FOOTPRINT = { color: '#555', weight: 1, fillColor: '#4fc3f7', fillOpacity: 0.35 };
+const FOOTPRINT_CHOSEN = { color: '#d97706', weight: 2.5, fillColor: '#fbbf24', fillOpacity: 0.55 };
+const footprints = new Map();   // gml:id -> L.polygon
+let tile = null;                // the open tile (/api/tile/<code>)
+
+const map = (() => {
+  const cfg = window.CITYGML.map;
+  const m = L.map('map').setView(cfg.center || [20, 0], cfg.zoom || 2);
+  const plan = cfg.basemaps.plan;
+  L.tileLayer(plan.url, { maxZoom: plan.maxZoom, attribution: plan.attribution }).addTo(m);
+  return m;
+})();
+
+// The address names the open tile and the chosen building, so coming back (a tool's header link, a reload) keeps them
+function remember(bid) {
+  const q = new URLSearchParams();
+  if (tile) q.set('tile', tile.code);
+  if (bid) q.set('bid', bid);
+  history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''));
+}
+
+// The first session's guide (the hub opens the chooser with ?welcome=1); the address forgets it at once (remember)
+function showFirstGuideIfNeeded(q) {
+  if (q.get('welcome') !== '1') return;
+  const guide = $('firstGuide');
+  guide.hidden = false;
+  $('firstGuideClose').onclick = () => { guide.hidden = true; };
+  $('firstGuideClose').focus();
+}
+
+async function loadTile(code) {
+  $('loading').style.display = 'flex';
+  try {
+    tile = (await api(`/api/tile/${encodeURIComponent(code)}`)).tile;
+  } catch (e) {
+    alert(t('chooser.load_error') + e.message);
+    return;
+  } finally {
+    $('loading').style.display = 'none';
+  }
+  footprints.forEach(l => map.removeLayer(l));
+  footprints.clear();
+  for (const b of tile.buildings) {
+    if (!b.footprint || b.footprint.length < 3) continue;
+    const poly = L.polygon(b.footprint, FOOTPRINT).addTo(map);
+    poly.on('click', () => choose(b));
+    poly.bindTooltip(b.buildingID || b.gid, { sticky: true });
+    footprints.set(b.gid, poly);
+  }
+  if (tile.bounds) map.fitBounds([[tile.bounds[0], tile.bounds[1]], [tile.bounds[2], tile.bounds[3]]]);
+  $('headerInfo').textContent = t('chooser.hint_pick_building', {code: tile.code});
+  choose(null);
+}
+
+// The chosen building and the tools that open it
+function choose(b) {
+  footprints.forEach((poly, gid) => poly.setStyle(b && gid === b.gid ? FOOTPRINT_CHOSEN : FOOTPRINT));
+  remember(b ? b.gid : '');
+  $('chosenTitle').textContent = b ? (b.buildingID || t('chooser.no_building_id')) : '';
+  $('chosenSub').textContent = b ? b.gid : '';
+  $('toolList').textContent = b ? '' : t('chooser.side_empty');
+  if (!b) return;
+  for (const tool of window.CITYGML.tools) {
+    const btn = document.createElement('button');
+    btn.className = 'tool';
+    btn.innerHTML = `<span class="ic">${tool.icon}</span><span><b>${esc(tool.label)}</b><span class="d">${esc(tool.desc)}</span></span>`;
+    btn.onclick = () => { location.href = `${tool.url}?tile=${encodeURIComponent(tile.code)}&bid=${encodeURIComponent(b.gid)}`; };
+    $('toolList').appendChild(btn);
+  }
+}
+
+async function init() {
+  const q = new URLSearchParams(location.search);
+  showFirstGuideIfNeeded(q);
+  choose(null);
+  const tiles = (await api('/api/tiles')).tiles;
+  for (const x of tiles) {
+    if (!x.bounds) continue;
+    L.rectangle([[x.bounds[0], x.bounds[1]], [x.bounds[2], x.bounds[3]]], { color: '#0969da', weight: 1, fillOpacity: 0.04 })
+      .addTo(map).bindTooltip(t('chooser.tile_tooltip', { code: x.code, size: (x.size / 1048576).toFixed(1) }), { sticky: true })
+      .on('click', () => loadTile(x.code));
+  }
+  if (q.get('tile')) {
+    await loadTile(q.get('tile'));
+    const b = tile && tile.buildings.find(x => x.gid === q.get('bid'));
+    if (b) choose(b);
+  } else {
+    const bs = tiles.map(x => x.bounds).filter(Boolean);
+    if (bs.length) map.fitBounds(bs.map(b => [[b[0], b[1]], [b[2], b[3]]]).flat());
+  }
+}
+
+init();
+</script>
+</body>
+</html>

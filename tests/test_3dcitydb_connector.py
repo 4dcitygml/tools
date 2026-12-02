@@ -4,11 +4,9 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import os
 import io
 import subprocess
-import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -16,16 +14,11 @@ from pathlib import Path
 
 from lxml import etree
 
-TOOLS_ROOT = Path(__file__).resolve().parents[1]
-MODULE_PATH = TOOLS_ROOT / "connectors" / "3dcitydb" / "connector.py"
-SPEC = importlib.util.spec_from_file_location("citydb_sync_connector", MODULE_PATH)
-assert SPEC and SPEC.loader
-connector = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = connector
-SPEC.loader.exec_module(connector)
-GH_ACCOUNT = connector.gh_account   # the real one; the send tests put a fixed account in its place
+from tests.repos import GitRepo, git
+from tests.support import REPO_ROOT as TOOLS_ROOT, clone_author, github, load_app
 
-from tests.support import accounts  # noqa: E402  (the hub's helper that gives a clone an account's identity)
+connector = load_app("citydb_sync_connector", "connectors/3dcitydb/connector.py", register=True)
+GH_ACCOUNT = connector.gh_account   # the real one; the send tests put a fixed account in its place
 
 
 class _RepoFixture(unittest.TestCase):
@@ -40,14 +33,9 @@ class _RepoFixture(unittest.TestCase):
         os.environ["GH_CONFIG_DIR"] = str(self.repo / ".gh-config")
         os.environ.pop("GH_TOKEN", None)
         os.environ.pop("GITHUB_TOKEN", None)
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, check=True)
-        subprocess.run(["git", "config", "user.name", "Test"], cwd=self.repo, check=True)
-        subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=self.repo, check=True)
         self.base = TOOLS_ROOT / "tests" / "fixtures" / "base.gml"
         self.head = TOOLS_ROOT / "tests" / "fixtures" / "prA_attr.gml"
-        (self.repo / "city.gml").write_bytes(self.base.read_bytes())
-        subprocess.run(["git", "add", "city.gml"], cwd=self.repo, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=self.repo, check=True)
+        GitRepo(self.repo).commit("base", {"city.gml": self.base.read_bytes()})
 
     def tearDown(self) -> None:
         for key, value in self._gh_env.items():
@@ -86,15 +74,8 @@ class ConnectorTests(_RepoFixture):
             connector.plan_sync(self.config(self.base))
 
     def test_stale_local_base_fails_closed(self) -> None:
-        old_head = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, text=True, capture_output=True
-        ).stdout.strip()
-        subprocess.run(
-            ["git", "update-ref", "refs/remotes/origin/main", old_head], cwd=self.repo, check=True
-        )
-        subprocess.run(
-            ["git", "commit", "-q", "--allow-empty", "-m", "local only"], cwd=self.repo, check=True
-        )
+        git(self.repo, "update-ref", "refs/remotes/origin/main", git(self.repo, "rev-parse", "HEAD"))
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "local only")
         with self.assertRaises(connector.SyncError):
             connector.plan_sync(self.config(self.base))
 
@@ -210,29 +191,21 @@ class ConnectorTests(_RepoFixture):
     def test_prepare_fetches_official_and_detects_same_building_conflict(self) -> None:
         with tempfile.TemporaryDirectory() as remote_temp, tempfile.TemporaryDirectory() as checkout_temp:
             remote = Path(remote_temp) / "official.git"
-            subprocess.run(["git", "init", "-q", "--bare", remote], check=True)
-            subprocess.run(["git", "remote", "add", "origin", remote], cwd=self.repo, check=True)
-            subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=self.repo, check=True)
+            git(self.repo, "init", "-q", "--bare", str(remote))
+            git(self.repo, "remote", "add", "origin", str(remote))
+            git(self.repo, "push", "-q", "-u", "origin", "main")
 
             plan = connector.plan_sync(self.config(self.head))
             building_id = plan.modified[0]
             ready = connector.check_pr_readiness(self.config(self.head), plan, building_id)
             self.assertTrue(ready.ready)
 
-            official = Path(checkout_temp) / "official"
-            subprocess.run(["git", "clone", "-q", "-b", "main", remote, official], check=True)
-            subprocess.run(["git", "config", "user.name", "Official"], cwd=official, check=True)
-            subprocess.run(
-                ["git", "config", "user.email", "official@example.invalid"],
-                cwd=official,
-                check=True,
-            )
-            (official / "city.gml").write_bytes(
-                (TOOLS_ROOT / "tests" / "fixtures" / "prB_geom.gml").read_bytes()
-            )
-            subprocess.run(["git", "add", "city.gml"], cwd=official, check=True)
-            subprocess.run(["git", "commit", "-q", "-m", "official update"], cwd=official, check=True)
-            subprocess.run(["git", "push", "-q", "origin", "main"], cwd=official, check=True)
+            official = GitRepo(Path(checkout_temp) / "official")   # another checkout of the official repository
+            official.run("remote", "add", "origin", str(remote))
+            official.run("fetch", "-q", "origin")
+            official.run("checkout", "-q", "-B", "main", "origin/main")
+            official.commit("official update", {"city.gml": (TOOLS_ROOT / "tests" / "fixtures" / "prB_geom.gml").read_bytes()})
+            official.run("push", "-q", "origin", "main")
 
             conflict = connector.check_pr_readiness(self.config(self.head), plan, building_id)
             self.assertFalse(conflict.ready)
@@ -266,31 +239,26 @@ class SendThroughTheKitTests(_RepoFixture):
 
     def setUp(self) -> None:
         super().setUp()
-        for folder in (TOOLS_ROOT / "kit", TOOLS_ROOT / "kit" / "tests"):
-            if str(folder) not in sys.path:
-                sys.path.insert(0, str(folder))
-        from fake_github import FakeGitHub
+        self.hub = github(CITY, users=(("tok-a", "alice", 1),))
+        self.hub.waits = []
         from shared.gh_client import GitHub
         (self.repo / "4dcitygml.json").write_text('{"repo": "%s", "min_hub": "hub-v3.0.0"}\n' % CITY, encoding="utf-8")
         (self.repo / "docs").mkdir()
         (self.repo / "docs/data-contribution-policy.md").write_text("# Policy\n\nversion: 2026-11-29\n", encoding="utf-8")   # names the version the commit records
-        subprocess.run(["git", "add", "4dcitygml.json", "docs"], cwd=self.repo, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "declaration"], cwd=self.repo, check=True)
+        git(self.repo, "add", "4dcitygml.json", "docs")
+        git(self.repo, "commit", "-q", "-m", "declaration")
         self.remote = tempfile.TemporaryDirectory()
         official = Path(self.remote.name) / "official.git"
-        subprocess.run(["git", "init", "-q", "--bare", official], check=True)
-        subprocess.run(["git", "remote", "add", "origin", official], cwd=self.repo, check=True)
-        subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=self.repo, check=True)
-        self.hub = FakeGitHub(CITY)
-        self.hub.waits = []
-        self.hub.add_user("tok-a", "alice", 1)
+        git(self.repo, "init", "-q", "--bare", str(official))
+        git(self.repo, "remote", "add", "origin", str(official))
+        git(self.repo, "push", "-q", "-u", "origin", "main")
 
         def kit_send(request, token, say):
             connector.propose.run(request, GitHub(token, call=self.hub.call, pause=0, sleep=lambda _s: None), say,
                                   sleep=self.hub.waits.append)
         # the account that sends (alice, id 1) and the repository's identity agree (#99, B11): the
-        # scratch repository gets the account's noreply address by the hub's own helper
-        self.assertTrue(accounts.apply_clone_identity(self.repo, "alice", 1))
+        # scratch repository gets the account's noreply address in its own config
+        self.assertTrue(clone_author(self.repo, "alice", 1))
         for name, value in (("kit_send", kit_send), ("gh_token", lambda _config: "tok-a"),
                             ("gh_account", lambda _config: ("alice", 1))):
             patcher = unittest.mock.patch.object(connector, name, value)
@@ -306,7 +274,7 @@ class SendThroughTheKitTests(_RepoFixture):
         super().tearDown()
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=self.repo, check=True, text=True, capture_output=True).stdout.strip()
+        return git(self.repo, *args)
 
     def send(self) -> dict:
         return connector.create_proposal(self.config(self.head), self.plan, self.proposal)
@@ -404,8 +372,8 @@ class SendThroughTheKitTests(_RepoFixture):
 
     def test_a_repository_that_names_no_city_sends_nothing(self) -> None:
         (self.repo / "4dcitygml.json").write_text("{}\n", encoding="utf-8")
-        subprocess.run(["git", "commit", "-q", "-am", "no city"], cwd=self.repo, check=True)
-        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=self.repo, check=True)
+        git(self.repo, "commit", "-q", "-am", "no city")
+        git(self.repo, "push", "-q", "origin", "main")
         self.head_before = self.git("rev-parse", "HEAD")
         self.plan = connector.plan_sync(self.config(self.head))
         with self.assertRaises(connector.SyncError) as ctx:
@@ -417,8 +385,8 @@ class SendThroughTheKitTests(_RepoFixture):
     def declare(self, text: str) -> None:
         """The city's declaration as `text`, committed and published, and Sync run again."""
         (self.repo / "4dcitygml.json").write_text(text, encoding="utf-8")
-        subprocess.run(["git", "commit", "-q", "-am", "declaration"], cwd=self.repo, check=True)
-        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=self.repo, check=True)
+        git(self.repo, "commit", "-q", "-am", "declaration")
+        git(self.repo, "push", "-q", "origin", "main")
         self.head_before = self.git("rev-parse", "HEAD")
         self.plan = connector.plan_sync(self.config(self.head))
 
@@ -457,7 +425,8 @@ class SendThroughTheKitTests(_RepoFixture):
                          "1+alice@users.noreply.github.com; then try again.")
         self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))
         self.as_before(branches=0)
-        self.assertEqual(accounts.clone_identity(self.repo)["email"], "1+alice@users.noreply.github.com")   # read, not written
+        self.assertEqual(git(self.repo, "config", "--local", "--get", "user.email"),
+                         "1+alice@users.noreply.github.com")   # read, not written
 
     def test_the_identity_is_what_git_will_use_author_and_committer(self) -> None:
         # read with git var (the repository's configuration and the environment, as git commits);

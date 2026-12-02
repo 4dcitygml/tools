@@ -10,12 +10,12 @@ Run: python -m unittest tests.test_suggest_commit
 from __future__ import annotations
 
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.suggest_commit import MARKER, build_message, main, render_comment
+from tests.repos import GitRepo
 
 
 class TestBuildMessage(unittest.TestCase):
@@ -72,9 +72,7 @@ class TestAnyCity(unittest.TestCase):
         import contextlib, io
         from scripts.commit_building_scope import _scope_or_error
         with tempfile.TemporaryDirectory() as tmp:
-            run = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                                             *a], check=True, capture_output=True, text=True).stdout.strip()
-            run("init", "-q")
+            run = GitRepo(Path(tmp)).run
             Path(tmp, "4dcitygml.json").write_text(json.dumps({"building_id": {"type": "gen:BIN"}}), encoding="utf-8")
             Path(tmp, "tile.gml").write_text(_bin_tile({"gml_A": "1036448", "gml_B": "1036449"}), encoding="utf-8")
             run("add", ".")

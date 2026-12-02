@@ -49,7 +49,7 @@ class RangeServer:
             def log_message(self, *a):
                 pass
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/a.zip"
 
     def close(self):
@@ -97,7 +97,7 @@ class TestRangeZip(unittest.TestCase):
             def log_message(self, *a):
                 pass
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), NoRange)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
         with self.assertRaises(OSError):
             range_zip.open_zip(f"http://127.0.0.1:{httpd.server_address[1]}/a.zip")

@@ -9,7 +9,8 @@ import unittest
 
 from scripts.lifecycle_manifest import validate
 from scripts.commit_building_scope import inspect_range
-from tests.test_commit_building_scope import GitRepo, _gml_members
+from tests.citygml import PLATEAU_CITY, plateau_tile
+from tests.repos import GitRepo
 
 
 def event(kind='merge', old=('A', 'B'), new=('C',)):
@@ -39,11 +40,11 @@ class ManifestTest(unittest.TestCase):
 class LifecycleGitTest(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
-        self.repo=GitRepo(Path(self.tmp.name))
+        self.repo=GitRepo(Path(self.tmp.name), city=PLATEAU_CITY)
         self.base=self.repo.commit_text(self.gml(['A','B','U']), 'baseline\n\nChange-Type: source-baseline')
     def tearDown(self):self.tmp.cleanup()
     def gml(self, ids, changed=()):
-        return _gml_members([(bid,'13101',2 if bid in changed else 1) for bid in ids])
+        return plateau_tile([(bid,'13101',2 if bid in changed else 1) for bid in ids])
     def propose(self, data=None, new=('C','U'), changed=(), trailers=None, bad_hash=False):
         data=data or event()
         path=self.repo.root/'provenance/lifecycle/event.json';path.parent.mkdir(parents=True,exist_ok=True)

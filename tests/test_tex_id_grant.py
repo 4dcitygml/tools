@@ -11,7 +11,6 @@ materialized and appearance target/ring references resolve, and (3) the result i
 from __future__ import annotations
 
 import base64
-import importlib.util
 import io
 import json
 import struct
@@ -21,17 +20,11 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location(
-    "tex_app_idgrant", REPO_ROOT / "tools" / "tex_editor" / "app.py")
-tex = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(tex)
+from tests.citygml import header, pos_list as _ring
+from tests.repos import git
+from tests.support import load_app
 
-
-def _ring(pts) -> str:
-    """Sequence of (lat, lon, z) -> posList string of a closed ring."""
-    closed = list(pts) + [pts[0]]
-    return " ".join(f"{a} {b} {c}" for a, b, c in closed)
+tex = load_app("tex_app_idgrant", "tools/tex_editor/app.py")
 
 
 def _wall(p1, p2, z0, z1) -> str:
@@ -58,9 +51,7 @@ def _idless_gml(gid: str = "gml_TESTBLDG1") -> str:
         + _wall((n, w), (s, w), 0.0, 10.0)
     )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
-<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"
- xmlns:bldg="http://www.opengis.net/citygml/building/2.0"
- xmlns:gml="http://www.opengis.net/gml">
+{header()}
 <gml:boundedBy><gml:Envelope srsDimension="3">
 <gml:lowerCorner>{s} {w} 0</gml:lowerCorner>
 <gml:upperCorner>{n} {e} 10</gml:upperCorner>
@@ -107,7 +98,7 @@ class TestIdGrantNewTexture(unittest.TestCase):
         self.assertIsNotNone(res["newAtlas"])
         for f in res["faces"]:
             self.assertRegex(f["pid"], r"^gml_TESTBLDG1_p\d+$")
-            self.assertTrue(f["editable"])
+            self.assertIsNone(f["was"])
 
     def test_apply_grants_ids_and_inserts_consistent_appearance(self):
         res = self.repo.faces_json("box", "gml_TESTBLDG1")
@@ -200,14 +191,28 @@ class TestTheImageAsTheRuleAsks(unittest.TestCase):
 
     def test_a_replacement_keeps_the_replaced_images_size_and_quality(self):
         img = self._textured(_jpeg(87, 300, 200))
+        size = (self.repo.bldg_dir / img).stat().st_size
         self.assertEqual(self.repo.faces_json("box", "gml_TESTBLDG1")["atlases"],
-                         {img: {"width": 300, "height": 200, "quality": 87}})
+                         {img: {"width": 300, "height": 200, "quality": 87, "size": size, "bytes": tex.image_room(0)}})
+
+    def test_a_replacement_names_its_images_size_beside_what_a_proposal_carries(self):
+        # NOTES-v3.2.0 19 (4): a replacement keeps the size of the image it replaces, so the page refuses a photo
+        # on an atlas whose image is larger than a proposal carries when the photo is put on, not at the send
+        img = self._textured(_jpeg(87, 300, 200))
+        size = (self.repo.bldg_dir / img).stat().st_size
+        with patch.object(tex, "image_room", lambda faces: size - 1):
+            target = self.repo.faces_json("box", "gml_TESTBLDG1")["atlases"][img]
+        self.assertGreater(target["size"], target["bytes"])
+        page = (Path(tex.__file__).parent / "index.html").read_text(encoding="utf-8")
+        self.assertIn("at.size > at.bytes", page)
+        self.assertIn("tex.err_replacement_too_large", page)
 
     def test_an_image_without_a_quality_is_replaced_at_the_citys(self):
         img = self._textured(_JPEG_1PX)
         (self.repo.bldg_dir / img).write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 40, 30) + bytes(9))
         self.assertEqual(self.repo.faces_json("box", "gml_TESTBLDG1")["atlases"][img],
-                         {"width": 40, "height": 30, "quality": tex.image_head.NEW_QUALITY})
+                         {"width": 40, "height": 30, "quality": tex.image_head.NEW_QUALITY,
+                          "size": (self.repo.bldg_dir / img).stat().st_size, "bytes": tex.image_room(0)})
         (self.repo.bldg_dir / img).write_bytes(b"not an image")
         self.assertEqual(self.repo.faces_json("box", "gml_TESTBLDG1")["atlases"][img],
                          {"width": None, "height": None, "quality": tex.image_head.NEW_QUALITY})
@@ -219,9 +224,11 @@ class TestTheImageAsTheRuleAsks(unittest.TestCase):
         self.assertEqual(out["replaced"][0]["asked"], res["atlases"][res["newAtlas"]["img"]])
         self.assertEqual(out["replaced"][0]["made"], {"width": 120, "height": 90, "quality": 80, "exact": True})
         img = out["replaced"][0]["new"]
+        size = (self.repo.bldg_dir / img).stat().st_size
         out = self.repo.apply_textures("box", "gml_TESTBLDG1", [
             {"orig": img, "data": base64.b64encode(_jpeg(92, 640, 480)).decode()}])     # not what was asked
-        self.assertEqual(out["replaced"][0]["asked"], {"width": 120, "height": 90, "quality": 80})
+        self.assertEqual(out["replaced"][0]["asked"], {"width": 120, "height": 90, "quality": 80,
+                                                       "size": size, "bytes": tex.image_room(0)})
         self.assertEqual(out["replaced"][0]["made"], {"width": 640, "height": 480, "quality": 92, "exact": True})
         self.assertTrue((self.repo.bldg_dir / out["replaced"][0]["new"]).is_file())
 
@@ -250,7 +257,6 @@ class TestAReplacementRemovesTheImageItReplaces(unittest.TestCase):
     .gml of the image folder still names stays. New texturing has no old image."""
 
     def setUp(self):
-        import subprocess
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         (self.root / "citygml").mkdir()
@@ -263,7 +269,7 @@ class TestAReplacementRemovesTheImageItReplaces(unittest.TestCase):
         self.assertEqual(self.old["removed"], [])                   # new texturing: no old image
         self.old = self.old["added"][0]
         for args in (("init", "-q", "-b", "main"), ("add", "-A")):
-            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+            git(self.root, *args)
         self.repo = tex.TexRepo(self.root)
 
     def tearDown(self):
@@ -288,7 +294,6 @@ class TestAReplacementRemovesTheImageItReplaces(unittest.TestCase):
         self.assertEqual(self.repo._nothing_refers_to(self.old, self.root / "citygml" / "box.gml"), False)
 
     def test_an_image_that_is_not_in_the_repository_is_not_removed(self):
-        import subprocess
-        subprocess.run(["git", "-C", str(self.root), "rm", "-q", "--cached", str(self.repo.bldg_dir / self.old)], check=True, capture_output=True)
+        git(self.root, "rm", "-q", "--cached", str(self.repo.bldg_dir / self.old))
         self.assertEqual(self.replace()["removed"], [])
         self.assertTrue((self.repo.bldg_dir / self.old).is_file())

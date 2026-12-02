@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.machine import require
 from tests.support import TempHome, runtime, accounts
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -95,12 +96,12 @@ class TestCredentialStoreLineEndings(_Tmp):
 
     def _fill(self, store) -> subprocess.CompletedProcess:
         """What git would get for github.com with this store, through runtime.git_args."""
-        if not runtime.git_exe():
-            self.skipTest("git is not installed")
+        require("git")
         return subprocess.run(
             [*runtime.git_args(net=True, store=store), "credential", "fill"],
             input="protocol=https\nhost=github.com\n\n", capture_output=True, text=True,
-            env=accounts.scrub_git_env(os.environ), timeout=30)
+            env={**runtime.scrub_git_env(os.environ), **{k: v for k, v in os.environ.items() if k.startswith("GIT_CONFIG")}},
+            timeout=30)   # the scrub's environment, the tests' own configuration files kept in force
 
     def test_save_account_writes_lf_bytes_that_git_accepts(self):
         self.acc.save_account("tester", "tok-1", 42)
@@ -169,30 +170,6 @@ class TestIdentity(_Tmp):
     def test_noreply_address(self):
         self.assertEqual(self.acc.noreply_email("tester", 42), "42+tester@users.noreply.github.com")
 
-    def test_identity_goes_into_the_clone_not_the_global_config(self):
-        git = shutil.which("git")
-        if not git:
-            self.skipTest("git is not installed")
-        clone = self.tmp / "clone"
-        clone.mkdir()
-        subprocess.run([git, "-C", str(clone), "init", "-q"], check=True)
-        gc = self.tmp / "gitconfig"
-        old = os.environ.get("GIT_CONFIG_GLOBAL")
-        os.environ["GIT_CONFIG_GLOBAL"] = str(gc)
-        try:
-            self.assertTrue(self.acc.apply_clone_identity(clone, "tester", 42))
-            self.assertEqual(self.acc.clone_identity(clone),
-                             {"name": "tester", "email": "42+tester@users.noreply.github.com"})
-            self.assertFalse(gc.exists())   # nothing global was written
-            self.assertEqual(self.acc.machine_identity(), {"name": "", "email": ""})
-        finally:
-            if old is None:
-                os.environ.pop("GIT_CONFIG_GLOBAL", None)
-            else:
-                os.environ["GIT_CONFIG_GLOBAL"] = old
-
-
-class TestCityBinding(_Tmp):
     def test_bind_and_lookup_survive_other_keys(self):
         runtime.save_config({"lang": "ja", "cities": {"4dcitygml/sample-tokyo-station": {"repo": "/x"}}})
         self.acc.save_account("tester", "tok", 1)
@@ -216,9 +193,7 @@ class TestCityBinding(_Tmp):
 
 class TestLegacy(_Tmp):
     def _with_global(self, fn):
-        git = shutil.which("git")
-        if not git:
-            self.skipTest("git is not installed")
+        git = require("git")
         gc = self.tmp / "gitconfig"
         old = os.environ.get("GIT_CONFIG_GLOBAL")
         os.environ["GIT_CONFIG_GLOBAL"] = str(gc)
@@ -333,8 +308,9 @@ class TestMachineAndErrors(_Tmp):
     def test_shell_git_overrides_are_scrubbed(self):
         env = {"PATH": "/usr/bin", "GIT_AUTHOR_EMAIL": "other@example.com", "GIT_COMMITTER_NAME": "Other",
                "EMAIL": "x@y", "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/x", "GIT_DIR": "/elsewhere",
-               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "z@z", "HOME": "/h"}
-        out = self.acc.scrub_git_env(env)
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "z@z", "HOME": "/h",
+               "GIT_CONFIG_GLOBAL": "/g", "GIT_CONFIG_SYSTEM": "/s", "GIT_CONFIG_NOSYSTEM": "1"}   # no half-cleared config: all go
+        out = runtime.scrub_git_env(env)
         self.assertEqual(sorted(out), ["GIT_TERMINAL_PROMPT", "HOME", "PATH"])
         self.assertEqual(out["GIT_TERMINAL_PROMPT"], "0")
         self.assertIn("GIT_ASKPASS", env)   # a copy was scrubbed, the input is untouched
@@ -378,18 +354,15 @@ class TestMachineAndErrors(_Tmp):
         self.assertEqual(sorted(cfg), ["k0", "k1", "k2", "k3"])
         self.assertEqual([cfg[k] for k in sorted(cfg)], [19, 19, 19, 19])
 
-    def test_clear_clone_identity(self):
-        git = shutil.which("git")
-        if not git:
-            self.skipTest("git is not installed")
-        clone = self.tmp / "c"; clone.mkdir()
-        subprocess.run([git, "-C", str(clone), "init", "-q"], check=True)
-        self.acc.apply_clone_identity(clone, "tester", 1)
-        self.acc.clear_clone_identity(clone)
-        self.assertEqual(self.acc.clone_identity(clone), {"name": "", "email": ""})
-
+    def test_the_commit_identity_is_the_accounts_noreply_address(self):
+        # NOTES-v3.2.0 24 (6): given to the commit alone; nothing is written into a configuration
+        self.acc.save_account("tester", "tok", 42)
+        self.assertEqual(self.acc.commit_identity("tester"), {"name": "tester", "email": "42+tester@users.noreply.github.com"})
+        self.assertEqual(self.acc.commit_identity(None), {"name": "", "email": ""})
+        for gone in ("apply_clone_identity", "clear_clone_identity", "clone_identity"):
+            self.assertFalse(hasattr(self.acc, gone), gone)
     def test_ssh_transport_overrides_are_scrubbed_too(self):
-        out = self.acc.scrub_git_env({"GIT_SSH_COMMAND": "ssh -i ~/.ssh/other", "GIT_SSH": "/x", "GIT_PROXY_COMMAND": "/p"})
+        out = runtime.scrub_git_env({"GIT_SSH_COMMAND": "ssh -i ~/.ssh/other", "GIT_SSH": "/x", "GIT_PROXY_COMMAND": "/p"})
         self.assertEqual(sorted(out), ["GIT_TERMINAL_PROMPT"])
 
 

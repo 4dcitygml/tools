@@ -68,7 +68,7 @@ class TestCloneLock(unittest.TestCase):
         self.assertTrue((self.clone / ".git" / "citygml.lock").exists())
 
     def test_the_holding_thread_may_take_it_again(self):
-        # send_proposal holds it and _fresh_pr_base may sync main inside the same send
+        # send_proposal holds it and _fresh_base may sync main inside the same send
         with git_sync.clone_lock(self.clone):
             with git_sync.clone_lock(self.clone):
                 pass
@@ -78,7 +78,7 @@ class TestCloneLock(unittest.TestCase):
     def test_every_writer_takes_it(self):
         attr_src = (REPO_ROOT / "tools/attr_editor/app.py").read_text(encoding="utf-8")
         self.assertNotIn("_git_lock", attr_src)
-        send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def create_pr(")]
+        send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def send(")]
         # the lock first, then the one-account pin (D-3c6, B04)
         self.assertIn("with git_sync.clone_lock(self.root), self._one_account():", send)
         sync = (REPO_ROOT / "tools/git_sync.py").read_text(encoding="utf-8")

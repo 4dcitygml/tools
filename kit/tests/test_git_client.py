@@ -6,20 +6,23 @@ bytes); what a whole proposal does in git is run by test_issue_receiving_git.py.
 """
 from __future__ import annotations
 
+import errno
 import os
-import subprocess
 import sys
+from functools import partial
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
 from shared.git_client import blob, changes, commit, git, measure  # noqa: E402
+from kit_machine import needs, only_on  # noqa: E402
+from plumbing import literal_tree, put as git_out, repository  # noqa: E402
 from test_handover import refused  # noqa: E402
 
 
-def test_what_goes_wrong_in_git_ends_as_a_sentence_and_bytes_that_are_no_text_can_be_shown(tmp_path, monkeypatch):
+def test_what_goes_wrong_in_git_ends_as_a_sentence_and_bytes_that_are_no_text_can_be_shown(tmp_path):
     repo = str(tmp_path / "r.git")
-    git(str(tmp_path), "init", "-q", "--bare", repo)
-    put = lambda *args, data: subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+    repository(repo, bare=True)
+    put = partial(git_out, repo)
     file = put("hash-object", "-w", "--stdin", data=b"x")
     tree = lambda *entries: put("mktree", "-z", data=b"".join(entry + b"\0" for entry in entries))   # noqa: E731
     empty = tree()
@@ -40,17 +43,12 @@ def test_what_goes_wrong_in_git_ends_as_a_sentence_and_bytes_that_are_no_text_ca
     assert "Mr X" not in git(repo, "log", "-1", "--format=%B", made).stdout      # git's own showing stops at the NUL
     refused(lambda: commit(repo, file), "git cat-file")                 # a file is no commit
     refused(lambda: git(str(tmp_path / "nowhere"), "status"), "git status")
-    from shared import git_client
-    monkeypatch.setattr(git_client, "EXE", "git")                       # the bare name (a host may have named another program)
-    monkeypatch.setenv("PATH", str(tmp_path))                           # no git program at all
-    refused(lambda: git(repo, "status"), "git could not be started")
-    refused(lambda: blob(repo, file), "git could not be started")
 
 
 def test_the_sizes_are_asked_without_reading_and_the_changes_are_read_only_as_far_as_they_are_asked_for(tmp_path):
     repo = str(tmp_path / "r.git")
-    git(str(tmp_path), "init", "-q", "--bare", repo)
-    put = lambda *args, data: subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+    repository(repo, bare=True)
+    put = partial(git_out, repo)
     zeros, small = put("hash-object", "-w", "--stdin", data=b"\0" * 3000000), put("hash-object", "-w", "--stdin", data=b"x")
     tree = lambda *entries: put("mktree", "-z", data=b"".join(entry + b"\0" for entry in entries))   # noqa: E731
     empty = tree()
@@ -78,8 +76,10 @@ def test_a_network_call_gets_the_providers_arguments_and_every_other_call_none_a
     assert git_client._prefix("r", True)[1:3] == ["-c", "credential.helper="]
 
 
+@only_on("not-windows", "a shell script stands in for git")
 def test_the_program_is_named_in_one_place(tmp_path):
     from shared import git_client
+    needs("git")
     script = tmp_path / "mygit"
     script.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path / "calls"}\nexec git "$@"\n', encoding="utf-8")
     script.chmod(0o755)
@@ -91,10 +91,13 @@ def test_the_program_is_named_in_one_place(tmp_path):
     assert "init" in (tmp_path / "calls").read_text() and git_client.EXE == "git"
 
 
+@only_on("not-windows", "a shell script stands in for git")
 def test_a_git_that_does_not_answer_or_starts_not_is_a_fault_not_a_finding(tmp_path, monkeypatch):
     from shared import git_client
+    never = tmp_path / "never"                          # a pipe nobody writes to: whoever opens it to read waits until stopped
+    os.mkfifo(never)
     slow = tmp_path / "slow"
-    slow.write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
+    slow.write_text(f'#!/bin/sh\nexec cat "{never}"\n', encoding="utf-8")    # exec: the waiting program is the one stopped
     slow.chmod(0o755)
     monkeypatch.setattr(git_client, "TIMEOUT", 0.3)
     monkeypatch.setattr(git_client, "EXE", str(slow))
@@ -104,6 +107,11 @@ def test_a_git_that_does_not_answer_or_starts_not_is_a_fault_not_a_finding(tmp_p
             raise AssertionError("answered")
         except git_client.GitFault as fault:
             assert "no answer" in str(fault)
+        try:                                            # nothing is left waiting on the pipe: the stand-in was stopped
+            os.close(os.open(never, os.O_WRONLY | os.O_NONBLOCK))
+            raise AssertionError("the stand-in git outlived the call")
+        except OSError as exc:
+            assert exc.errno == errno.ENXIO, exc
     monkeypatch.setattr(git_client, "EXE", str(tmp_path / "nowhere"))
     try:
         git(str(tmp_path), "status")
@@ -114,18 +122,11 @@ def test_a_git_that_does_not_answer_or_starts_not_is_a_fault_not_a_finding(tmp_p
 
 
 # ---- a commit's files written from its objects: the bytes as committed, and what is refused before anything is written ----
-def _literal_tree(repo: str, entries: list) -> str:
-    """A tree object written as given ([(mode, name as bytes, object id)]), in the order given: git itself would not make most of these."""
-    put = lambda *args, data=None: subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
-    return put("hash-object", "-t", "tree", "-w", "--stdin", "--literally",
-               data=b"".join(mode.encode() + b" " + name + b"\0" + bytes.fromhex(oid) for mode, name, oid in entries))
-
-
 def test_a_trees_files_are_written_as_git_holds_them_whatever_the_computers_settings_and_the_trees_own_attributes_say(tmp_path):
     from shared.git_client import materialise
     repo = str(tmp_path / "r.git")
-    git(str(tmp_path), "init", "-q", "--bare", repo)
-    put = lambda *args, data=None: subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+    repository(repo, bare=True)
+    put = partial(git_out, repo)
     put("config", "core.autocrlf", "true")                               # a Windows installation's default
     put("config", "filter.up.smudge", "tr a-z A-Z")                      # a filter a computer has configured
     put("config", "filter.up.clean", "cat")
@@ -144,11 +145,11 @@ def test_a_trees_files_are_written_as_git_holds_them_whatever_the_computers_sett
 def test_what_is_no_plain_file_or_no_plain_name_is_refused_before_anything_is_written(tmp_path):
     from shared.git_client import materialise
     repo = str(tmp_path / "r.git")
-    git(str(tmp_path), "init", "-q", "--bare", repo)
-    put = lambda *args, data=None: subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True).stdout.decode().strip()   # noqa: E731
+    repository(repo, bare=True)
+    put = partial(git_out, repo)
     good = put("hash-object", "-w", "--stdin", data=b"x")
     first = ("100644", b"a-first.gml", good)                              # a good file BEFORE the bad one: it must not be written either
-    folder = _literal_tree(repo, [("100644", b"inner.gml", good)])
+    folder = literal_tree(repo, [("100644", b"inner.gml", good)])
     cases = {
         "a link": [("120000", b"link.gml", good)],
         "a link to another repository": [("160000", b"sub", "1" * 40)],
@@ -170,11 +171,11 @@ def test_what_is_no_plain_file_or_no_plain_name_is_refused_before_anything_is_wr
     for name, entries in cases.items():
         into = tmp_path / "out"
         into.mkdir()
-        refused(lambda: materialise(repo, _literal_tree(repo, [first, *entries]), str(into)), "git materialise")
+        refused(lambda: materialise(repo, literal_tree(repo, [first, *entries]), str(into)), "git materialise")
         assert os.listdir(into) == [], name
         into.rmdir()
     into = tmp_path / "taken"
     into.mkdir()
     (into / "a-first.gml").write_bytes(b"mine")
-    refused(lambda: materialise(repo, _literal_tree(repo, [first]), str(into)), "not empty")        # never over another file
+    refused(lambda: materialise(repo, literal_tree(repo, [first]), str(into)), "not empty")        # never over another file
     assert (into / "a-first.gml").read_bytes() == b"mine"

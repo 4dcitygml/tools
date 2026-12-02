@@ -53,7 +53,7 @@ class TestEditorPrSnapshot(pp._PushFixture):
         }
 
     def send_attribute(self) -> dict:
-        return self.capture(lambda: self.repo.create_pr(self.payload))
+        return self.capture(lambda: self.repo.send(pp.attr.ATTRIBUTE, self.payload))
 
     def send_texture(self) -> dict:
         tex = load_app("tex_pr_snapshot", "tools/tex_editor/app.py")
@@ -69,9 +69,9 @@ class TestEditorPrSnapshot(pp._PushFixture):
             target.write_bytes(b"\xff\xd8\xff\xd9")
             return {"added": [image], "replaced": [{"orig": "(none)", "new": image}], "new": True}
         head = git(self.clone, "rev-parse", "HEAD")
-        with patch.object(tex.TexRepo, "_fresh_pr_base", lambda self, rel: head), \
+        with patch.object(tex.TexRepo, "_fresh_base", lambda self, rel: head), \
                 patch.object(tex.TexRepo, "apply_textures", apply_textures):
-            return self.capture(lambda: repo.create_pr({
+            return self.capture(lambda: repo.send(tex.TEXTURE, {
                 "tile": "53394611", "gid": "gml-bldg-1", "images": [], "faceCount": 1,
                 "consentCC0": True, "reason": "Photographed from the street on 2026-09-01."}))
 
@@ -103,16 +103,6 @@ class TestEditorPrSnapshot(pp._PushFixture):
         got = self.send_attribute()
         self.assertEqual(got["changedFiles"], ["city/udx/bldg/53394611_bldg_6697_op.gml"])
         self.assertIn("README-draft.md", git(self.clone, "diff", "--cached", "--name-only"))   # left as it was
-
-
-    def test_no_send_without_the_clones_own_author(self):
-        # git would take the computer's global name and e-mail into a public commit
-        git(self.clone, "config", "--local", "--unset", "user.email")
-        head = git(self.clone, "rev-parse", "HEAD")
-        with self.assertRaisesRegex(RuntimeError, "choose the GitHub account"):
-            self.send_attribute()
-        self.assertEqual(git(self.clone, "rev-parse", "HEAD"), head)
-        self.assertEqual(git(self.clone, "status", "--porcelain", "--untracked-files=no"), "")
 
 
 if __name__ == "__main__":

@@ -5,20 +5,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="editor.title">Attribute Editor</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
   :root { --edit: #fff3bf; }
   /* ---- Header ---- */
   #gitStatus { font-size: 11px; color: #8b949e; white-space: nowrap; }
-  /* ---- Left column: map + 3D ---- */
-  #left { display: grid; grid-template-rows: 55% 45%; border-right: 1px solid var(--border); min-width: 0; }
-  #pane3dLabel { position: absolute; top: 8px; right: 8px; z-index: 12; pointer-events: none;
-                 padding: 4px 8px; border-radius: 5px; background: rgba(0,0,0,.68);
-                 color: #fff; font-size: 11px; font-weight: 600; }
-  #pane3dEmpty { position: absolute; inset: 0; display: flex; align-items: center;
-                 justify-content: center; color: #8b949e; font-size: 12px; }
-  #open3d { position: absolute; top: 8px; right: 8px; z-index: 10; font-size: 11px;
+  /* ---- Left column: 3D ---- */
+  #open3d { position: absolute; bottom: 8px; left: 8px; z-index: 10; font-size: 11px;
             background: rgba(0,0,0,.65); color: #fff; padding: 4px 10px; border-radius: 4px;
             text-decoration: none; display: none; }
   /* ---- Right column: attribute panel ---- */
@@ -29,7 +21,6 @@
   #cards { flex: 1; overflow: auto; padding: 10px; display: grid;
            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
            gap: 10px; align-content: start; }
-  #cardsEmpty { color: var(--muted); padding: 30px; text-align: center; grid-column: 1 / -1; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px;
           padding: 8px 10px; }
   .card h2 { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600;
@@ -89,23 +80,6 @@
   #changeCount { font-size: 12px; }
   #sourceStatus { font-size: 12px; color: var(--danger); font-weight: 600; }
   #sourceStatus.ready { color: #1f6f35; }
-  /* ---- On the map ---- */
-  .meshLabel { background: rgba(255,255,255,.85); border: 1px solid #888; border-radius: 3px;
-               padding: 1px 4px; font-size: 11px; font-family: ui-monospace, monospace; white-space: nowrap; }
-  /* ---- First-time guide ---- */
-  #firstGuide { position: fixed; inset: 0; z-index: 4000; display: flex; align-items: center;
-                justify-content: center; padding: 20px; background: rgba(0,0,0,.52); }
-  #firstGuide[hidden] { display: none; }
-  #firstGuideCard { width: min(520px, 100%); padding: 22px 24px; border-radius: 12px;
-                    background: #fff; box-shadow: 0 12px 36px rgba(0,0,0,.28); }
-  #firstGuideCard h2 { margin: 0 0 6px; font-size: 19px; }
-  #firstGuideCard .lead { margin: 0 0 14px; color: var(--muted); line-height: 1.6; }
-  #firstGuideCard ol { margin: 0 0 18px; padding-left: 24px; line-height: 1.7; }
-  #firstGuideCard li + li { margin-top: 5px; }
-  #firstGuideCard .guideNote { margin: 0 0 18px; padding: 9px 11px; border-radius: 7px;
-                               background: #eef6ff; color: #174e87; line-height: 1.5; }
-  #firstGuideClose { width: 100%; padding: 9px 14px; background: var(--accent);
-                     border-color: var(--accent); color: #fff; font-weight: 600; }
   /* ---- Modal ---- */
   #modal table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
   #modal th, #modal td { border: 1px solid var(--border); padding: 5px 8px; text-align: left;
@@ -135,17 +109,11 @@
   <div id="header">
     <img id="cityLogo" src="/city-logo" alt="" style="display:none" onload="this.style.display=''">
     <h1 data-i18n="editor.title">Attribute Editor</h1>
-    <span id="headerInfo" data-i18n="editor.hint_pick_mesh">Select a blue square on the map in the top left</span>
+    <span id="headerInfo"></span>
     <span id="gitStatus"></span>
   </div>
   <div id="left">
-    <div style="position:relative; min-height:0;">
-      <div id="map"></div>
-      <div id="loading"><span class="spinner"></span>&nbsp;<span data-i18n="editor.loading_mesh">Loading tile…</span></div>
-    </div>
     <div id="pane3d">
-      <div id="pane3dLabel" data-i18n="editor.pane3d_label">3D preview | LOD1 / LOD2</div>
-      <div id="pane3dEmpty" data-i18n="editor.pane3d_empty">Select a building to see it in 3D</div>
       <a id="open3d" href="#" target="_blank" rel="noopener" data-i18n="editor.open3d">⧉ Open in a new tab</a>
       <iframe id="viewerFrame" style="display:none"></iframe>
     </div>
@@ -156,7 +124,7 @@
       <span id="attrSub"></span>
     </div>
     <div id="attrSrc"></div>
-    <div id="cards"><div id="cardsEmpty" data-i18n="editor.cards_empty">1. Click a blue square on the map in the top left → 2. Click one of the light-blue buildings that appear</div></div>
+    <div id="cards"></div>
     <div id="changeBar">
       <span id="changeCount" data-i18n="editor.changed_attrs_zero">Changed attributes: 0</span>
       <span id="sourceStatus"></span>
@@ -164,21 +132,6 @@
       <button id="btnDiscard" disabled data-i18n="editor.btn_discard">Discard changes</button>
       <button id="btnPr" class="primary" disabled data-i18n="editor.btn_submit_changes">Send changes</button>
     </div>
-  </div>
-</div>
-
-<div id="firstGuide" hidden>
-  <div id="firstGuideCard" role="dialog" aria-modal="true" aria-labelledby="firstGuideTitle">
-    <h2 id="firstGuideTitle" data-i18n="editor.guide_title">Getting started</h2>
-    <p class="lead" data-i18n="editor.guide_lead">First, pick one building to edit on the map.</p>
-    <ol>
-      <li data-i18n="editor.guide_step1">Click a blue square on the map in the top left.</li>
-      <li data-i18n="editor.guide_step2">Wait until the buildings finish loading.</li>
-      <li data-i18n="editor.guide_step3">Click one of the light-blue buildings shown inside the square.</li>
-      <li data-i18n="editor.guide_step4">Attributes appear on the right. Click an editable value to change it.</li>
-    </ol>
-    <p class="guideNote" data-i18n="editor.guide_note">Changing a value does not send anything by itself. When you change a value, a source selector opens right below it. Only after you choose a source and press "Send changes" is your proposal sent to the city.</p>
-    <button id="firstGuideClose" type="button" data-i18n="editor.guide_close">Start with the map</button>
   </div>
 </div>
 
@@ -207,50 +160,26 @@
 <script>
 'use strict';
 
-function showFirstGuideIfNeeded() {
-  const query = new URLSearchParams(location.search);
-  if (query.get('welcome') !== '1') return;
-  const guide = $('firstGuide');
-  guide.hidden = false;
-  $('firstGuideClose').onclick = () => {
-    guide.hidden = true;
-    query.delete('welcome');
-    const rest = query.toString();
-    history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : ''));
-  };
-  $('firstGuideClose').focus();
-}
-
-showFirstGuideIfNeeded();
-
 // ---- State ----
 let codelists = {};          // filename -> {code: label}
-let tiles = [];              // /api/tiles
 let resources = [];          // primary-source links
-let currentTile = null;      // tile object from /api/tile/<code>
-let selected = null;         // currently selected building object
+let selected = null;         // the building (/api/building/<tile>/<gid>)
 let changes = new Map();     // "tag#index" -> {key,tag,index,old,new,label}
 let srcChanges = new Map();  // qname -> {kind:'src',qname,old,new,label} (item-source-note changes)
 let sourceSelections = new Map(); // changed attribute key -> {key,code} (required to send)
-let qnameCount = new Map();  // qname -> occurrence count (duplicated names are excluded from item notes = R2-2)
+let qnameCount = new Map();  // qname -> occurrence count (duplicated names are excluded from item notes)
 let sourceFocusKey = null;   // source field to focus next, right after a value is committed
-let footprintLayers = new Map();  // gid -> L.polygon
 
 const GROUP_DEFS = [
-  ['basic',   t('editor.group_basic', 'Basic')],
-  ['detail',  t('editor.group_detail', 'Building details')],
-  ['ident',   t('editor.group_ident', 'Identification 🔒')],
-  ['addr',    t('editor.group_addr', 'Address / district')],
-  ['risk',    t('editor.group_risk', 'Disaster risk')],
-  ['kv',      t('editor.group_kv', 'Additional KV')],
-  ['other',   t('editor.group_other', 'Other')],
-  ['quality', t('editor.group_quality', 'Source documents 🔒')],
+  ['basic',   t('editor.group_basic')],
+  ['detail',  t('editor.group_detail')],
+  ['ident',   t('editor.group_ident')],
+  ['addr',    t('editor.group_addr')],
+  ['risk',    t('editor.group_risk')],
+  ['kv',      t('editor.group_kv')],
+  ['other',   t('editor.group_other')],
+  ['quality', t('editor.group_quality')],
 ];
-
-// ---- Map ----
-// Position and background follow the clone's 4dcitygml.json (the server's map values).
-// Without a position: a world view, then fitBounds after the tile list is fetched.
-const map = editorMap();   // editor.js
 
 function codeLabel(codelist, code) {
   const t = codelists[codelist];
@@ -260,65 +189,46 @@ function codeLabel(codelist, code) {
 
 // ---- Initialization ----
 async function init() {
-  const [tilesRes, cl] = await Promise.all([
-    api('/api/tiles'),
-    api('/api/codelists'),
-  ]);
-  tiles = tilesRes.tiles; resources = tilesRes.resources || [];
-  codelists = cl;
-  drawTiles(tile => t('editor.mesh_tooltip', '{code} ({size} MiB)',
-    { code: tile.code, size: (tile.size / 1048576).toFixed(1) }));
+  codelists = await api('/api/codelists');
   refreshGitStatus();
-  await openFromUrl();
+  await openFromUrl();   // editor.js
 }
 
 async function refreshGitStatus() {
   try {
     const s = await api('/api/status');
     $('gitStatus').textContent =
-      `branch: ${s.branch}${s.dirty.length ? ` / ${t('editor.git_dirty', 'changes not sent yet: {n}', {n: s.dirty.length})}` : ''}`;
+      `branch: ${s.branch}${s.dirty.length ? ` / ${t('editor.git_dirty', {n: s.dirty.length})}` : ''}`;
   } catch (e) { $('gitStatus').textContent = ''; }
 }
 
-// ---- Tile loading ----
-async function loadTile(code) {
-  if (!confirmDiscard()) return;
-  $('loading').style.display = 'flex';
-  try {
-    const res = await api(`/api/tile/${code}`);
-    currentTile = res.tile;
-    Object.assign(codelists, currentTile.codelists);
-    clearSelection();
-    drawFootprints();
-    updateActionHint();
-    updateUrl();
-  } catch (e) {
-    alert(t('editor.load_error', 'Load error: ') + e.message);
-  } finally {
-    $('loading').style.display = 'none';
-  }
-}
-
-// ---- Building selection ----
+// ---- The building ----
 function confirmDiscard() {
   if (changes.size + srcChanges.size === 0) return true;
-  return confirm(t('editor.confirm_discard_move', 'You have edits in progress. Discard them and move on? (one proposal covers one building)'));
+  return confirm(t('editor.confirm_discard_move'));
 }
 
-function clearSelection() {
-  selected = null;
-  changes.clear();
-  srcChanges.clear();
-  sourceSelections.clear();
+// The building the address names (editor.js openFromUrl), anew after a send; true when it is shown
+async function openBuilding() {
+  try {
+    const res = await api(`/api/building/${encodeURIComponent(place.tile)}/${encodeURIComponent(place.bid)}`);
+    selected = res.building;
+    resources = res.resources || [];
+    Object.assign(codelists, selected.codelists);
+  } catch (e) {
+    alert(t('editor.load_error') + e.message);
+    return false;
+  }
+  $('attrTitle').textContent = selected.buildingID || t('editor.no_building_id');
+  $('attrSub').textContent = selected.gid;
+  renderCards();
   renderChangeBar();
-  $('cards').innerHTML = '<div id="cardsEmpty">' +
-    t('editor.cards_empty', '1. Click a blue square on the map in the top left → 2. Click one of the light-blue buildings that appear') + '</div>';
-  $('attrTitle').textContent = t('editor.attr_title', 'Attributes');
-  $('attrSub').textContent = '';
-  $('attrSrc').className = ''; $('attrSrc').textContent = '';
-  $('viewerFrame').style.display = 'none';
-  $('open3d').style.display = 'none';
-  $('pane3dEmpty').style.display = 'flex';
+  const url = `/viewer.html?v=2&click=cycle&tile=${encodeURIComponent(place.tile)}&bid=${encodeURIComponent(selected.gid)}`;
+  $('viewerFrame').src = url;
+  $('viewerFrame').style.display = 'block';
+  $('open3d').href = url;
+  $('open3d').style.display = 'block';
+  return true;
 }
 
 function missingSourceKeys() {
@@ -330,38 +240,12 @@ function updateActionHint() {
   const n = changes.size + srcChanges.size;
   const missing = missingSourceKeys().length;
   if (missing > 0) {
-    $('headerInfo').textContent = t('editor.hint_pick_source', 'Next: choose a source under each changed value ({n} left)', {n: missing});
+    $('headerInfo').textContent = t('editor.hint_pick_source', {n: missing});
   } else if (n > 0) {
-    $('headerInfo').textContent = t('editor.hint_send', 'Next: press "Send changes" at the bottom right ({n} changes)', {n: n});
+    $('headerInfo').textContent = t('editor.hint_send', {n: n});
   } else if (selected) {
-    $('headerInfo').textContent = t('editor.hint_click_value', 'Next: click a value on the right that you want to change');
-  } else if (currentTile) {
-    $('headerInfo').textContent = t('editor.hint_pick_building', 'Next: click one light-blue building on the map (tile {code})', {code: currentTile.code});
-  } else {
-    $('headerInfo').textContent = t('editor.hint_pick_mesh', 'Select a blue square on the map in the top left');
+    $('headerInfo').textContent = t('editor.hint_click_value');
   }
-}
-
-function selectBuilding(b, keepChanges) {
-  if (!keepChanges && selected && selected.gid !== b.gid && !confirmDiscard()) return;
-  if (!selected || selected.gid !== b.gid) {
-    changes.clear(); srcChanges.clear(); sourceSelections.clear();
-  }
-  highlightFootprint(b.gid);
-  selected = b;
-  $('attrTitle').textContent = b.buildingID || t('editor.no_building_id', '(no building ID)');
-  $('attrSub').textContent = b.gid;
-  renderCards();
-  renderChangeBar();
-  updateUrl();
-  // 3D panel
-  const url = `/viewer.html?v=2&tile=${currentTile.code}&bid=${encodeURIComponent(b.gid)}`;
-  $('viewerFrame').src = url;
-  $('viewerFrame').style.display = 'block';
-  $('pane3dEmpty').style.display = 'none';
-  $('open3d').href = url;
-  $('open3d').style.display = 'block';
-  if (b.center) map.panTo(b.center);
 }
 
 // ---- Attribute card rendering ----
@@ -372,7 +256,7 @@ function displayValue(leaf) {
   const val = pend ? pend.new : leaf.value;
   let html = '';
   if (pend) html += `<span class="oldval">${esc(leaf.value)}</span>`;
-  html += esc(val === '' ? t('editor.empty_value', '(empty)') : val);
+  html += esc(val === '' ? t('editor.empty_value') : val);
   if (leaf.codelist) {
     const lb = codeLabel(leaf.codelist, val);
     if (lb !== null) html += ` <span class="code">${esc(lb)}</span>`;
@@ -426,7 +310,7 @@ function renderCards() {
       const links = document.createElement('div');
       links.className = 'links';
       links.innerHTML = '<h2 style="margin:8px 0 2px;font-size:12px;color:var(--muted)">' +
-        t('editor.primary_sources', 'Primary sources') + '</h2>' +
+        t('editor.primary_sources') + '</h2>' +
         resources.map(r => `<a href="${r.path}" target="_blank" rel="noopener">📄 ${esc(r.name)}</a>`).join('');
       card.appendChild(links);
     }
@@ -463,7 +347,7 @@ function renderKvRow(table, item) {
   const tr = table.insertRow();
   const tdK = tr.insertCell(); tdK.className = 'k';
   const kLabel = keyLeaf && keyLeaf.codelist ? codeLabel(keyLeaf.codelist, keyLeaf.value) : null;
-  tdK.textContent = kLabel || (keyLeaf ? `key ${keyLeaf.value}` : t('editor.value_label', 'Value'));
+  tdK.textContent = kLabel || (keyLeaf ? `key ${keyLeaf.value}` : t('editor.value_label'));
   const tdV = tr.insertCell(); tdV.className = 'v';
   if (valLeaf) { paintValueCell(tdV, valLeaf); srcControl(tdV, valLeaf, 'kv'); }
 }
@@ -473,31 +357,31 @@ const SRC_GROUPS = new Set(['basic', 'detail', 'addr', 'risk', 'kv', 'other']);
 
 // Code + name for tooltips, the building default, and the dropdown
 function srcUpperLong(info) {
-  if (!info.upper.length) return t('editor.src_unknown', '898 Unknown');
+  if (!info.upper.length) return t('editor.src_unknown');
   return info.upper.map(c => {
     const lb = codeLabel(info.codelist, c);
     return lb ? `${c} ${lb}` : c;
-  }).join(t('editor.src_sep', ', '));
+  }).join(t('editor.src_sep'));
 }
 function codeLong(info, code) {
   const lb = codeLabel(info.codelist, code);
   return lb ? `${code} ${lb}` : code;
 }
 
-// Show the building's default source once at the top (plus planned thematicSrcDesc additions from item notes = R2-8)
+// Show the building's default source once at the top (plus planned thematicSrcDesc additions from item notes)
 function renderBuildingSrc() {
   const el = $('attrSrc');
   if (!selected || !selected.src) { el.className = ''; el.textContent = ''; return; }
   const info = selected.src;
-  let html = t('editor.src_default_label', 'Source (default for this building): ') + '<b>' + esc(srcUpperLong(info)) + '</b>';
+  let html = t('editor.src_default_label') + '<b>' + esc(srcUpperLong(info)) + '</b>';
   const added = [...new Set([
     ...[...srcChanges.values()].map(c => c.new),
     ...[...sourceSelections.values()].map(c => c.code),
   ]
     .filter(v => v && !info.upper.includes(v)))];
   if (added.length) {
-    html += ' <span class="plus">' + t('editor.src_appended', '+ {list} (to be added along with the item notes)',
-      {list: added.map(c => esc(codeLong(info, c))).join(t('editor.src_sep', ', '))}) + '</span>';
+    html += ' <span class="plus">' + t('editor.src_appended',
+      {list: added.map(c => esc(codeLong(info, c))).join(t('editor.src_sep'))}) + '</span>';
   }
   el.innerHTML = html;
   el.className = 'on';
@@ -519,22 +403,22 @@ function srcControl(td, leaf, group) {
     box.className = 'sourceRequired' + (chosen ? ' done' : '');
     const label = document.createElement('label');
     label.textContent = chosen
-      ? t('editor.source_done_label', '✓ Source you checked for this change')
-      : t('editor.source_required_label', 'Next, choose the source you checked for this change (required)');
+      ? t('editor.source_done_label')
+      : t('editor.source_required_label');
     box.appendChild(label);
 
     const select = document.createElement('select');
     select.dataset.sourceKey = key;
-    select.setAttribute('aria-label', t('editor.source_aria', 'Source for {label} (required)', {label: leaf.label}));
+    select.setAttribute('aria-label', t('editor.source_aria', {label: leaf.label}));
     const prompt = document.createElement('option');
     prompt.value = '';
-    prompt.textContent = t('editor.source_prompt', 'Choose a source');
+    prompt.textContent = t('editor.source_prompt');
     select.appendChild(prompt);
     for (const [code, name] of Object.entries(table)) {
       if (code === '898' || code === '999') continue;
       const option = document.createElement('option');
       option.value = code;
-      option.textContent = t('editor.source_option', '{name} (code {code})', {name: name, code: code});
+      option.textContent = t('editor.source_option', {name: name, code: code});
       select.appendChild(option);
     }
     select.value = chosen ? chosen.code : '';
@@ -547,7 +431,7 @@ function srcControl(td, leaf, group) {
 
       // For a unique QName, update the item note at the same time. For duplicated
       // attributes the server syncs the building-level source and records the
-      // attribute mapping in the PR body.
+      // attribute mapping in the proposal text.
       if ((qnameCount.get(leaf.qname) || 0) === 1) {
         srcChanges.delete(leaf.qname);
         if (code && code !== orig) {
@@ -578,12 +462,12 @@ function srcControl(td, leaf, group) {
   const chip = document.createElement('span');
   if (cur) {
     chip.className = 'srcchip tokki' + (pend ? ' edited' : '');
-    chip.textContent = t('editor.src_chip', 'Source {code}', {code: cur});
-    chip.title = t('editor.src_chip_title', 'Item-specific source: {src} — click to change', {src: codeLong(info, cur)});
+    chip.textContent = t('editor.src_chip', {code: cur});
+    chip.title = t('editor.src_chip_title', {src: codeLong(info, cur)});
   } else {
     chip.className = 'srcchip add';
-    chip.textContent = t('editor.src_add_chip', '+ Source');
-    chip.title = t('editor.src_add_title', 'Inherits the default ({src}). Click to add an item-specific source', {src: srcUpperLong(info)});
+    chip.textContent = t('editor.src_add_chip');
+    chip.title = t('editor.src_add_title', {src: srcUpperLong(info)});
   }
   wrap.appendChild(chip);
 
@@ -591,17 +475,17 @@ function srcControl(td, leaf, group) {
   const sel = document.createElement('select');
   const o0 = document.createElement('option');
   o0.value = '';
-  o0.textContent = t('editor.src_inherit_option', '(no item note — inherit the default: {src})', {src: srcUpperLong(info)});
+  o0.textContent = t('editor.src_inherit_option', {src: srcUpperLong(info)});
   sel.appendChild(o0);
   if (cur && !(cur in table)) {
     const ox = document.createElement('option');
-    ox.value = cur; ox.textContent = t('editor.src_out_of_list', '{code} (not in the list)', {code: cur});
+    ox.value = cur; ox.textContent = t('editor.src_out_of_list', {code: cur});
     sel.appendChild(ox);
   }
   for (const [code, label] of Object.entries(table)) {
     const o = document.createElement('option');
     o.value = code;
-    o.textContent = `${code}　${label}`;
+    o.textContent = `${code} ${label}`;
     sel.appendChild(o);
   }
   sel.value = cur;
@@ -612,7 +496,7 @@ function srcControl(td, leaf, group) {
     if (v === orig) {
       srcChanges.delete(leaf.qname);
     } else if (v === '') {
-      alert(t('editor.src_delete_unsupported', 'Removing an existing item-specific source is not supported yet (changes you have not sent yet can be undone with "Discard changes")'));
+      alert(t('editor.src_delete_unsupported'));
       sel.value = cur;
       return;
     } else {
@@ -633,7 +517,7 @@ function paintValueCell(td, leaf) {
   if (leaf.readonly) { td.classList.add('ro'); return; }
   td.classList.add('editable');
   if (changes.has(leafKey(leaf))) td.classList.add('edited');
-  td.title = t('editor.click_to_edit', 'Click to edit');
+  td.title = t('editor.click_to_edit');
   td.onclick = () => beginEdit(td, leaf);
 }
 
@@ -651,11 +535,11 @@ function beginEdit(td, leaf) {
     const table = codelists[leaf.codelist];
     if (!(cur in table)) {
       const o = document.createElement('option');
-      o.value = cur; o.textContent = t('editor.current_out_of_list', '{code} (current value, not in the list)', {code: cur}); box.appendChild(o);
+      o.value = cur; o.textContent = t('editor.current_out_of_list', {code: cur}); box.appendChild(o);
     }
     for (const [code, label] of Object.entries(table)) {
       const o = document.createElement('option');
-      o.value = code; o.textContent = `${code}　${label}`;
+      o.value = code; o.textContent = `${code} ${label}`;
       box.appendChild(o);
     }
     box.value = cur;
@@ -672,9 +556,9 @@ function beginEdit(td, leaf) {
   const finish = commit => {
     let v = box.value;
     if (commit && v !== cur) {
-      if (/[<>]/.test(v)) { alert(t('editor.err_no_angle_brackets', 'The characters < and > cannot be used in values')); v = cur; }
+      if (/[<>]/.test(v)) { alert(t('editor.err_no_angle_brackets')); v = cur; }
       else if (leaf.uom && v.trim() !== '' && isNaN(Number(v))) {
-        alert(t('editor.err_numeric', '"{label}" must be a number (unit: {uom})', {label: leaf.label, uom: leaf.uom})); v = cur;
+        alert(t('editor.err_numeric', {label: leaf.label, uom: leaf.uom})); v = cur;
       }
     }
     if (commit && v !== leaf.value) {
@@ -703,13 +587,13 @@ function beginEdit(td, leaf) {
   if (box.tagName === 'SELECT') box.onchange = () => { box.onblur = null; finish(true); };
 }
 
-// ---- Change bar / PR ----
+// ---- Change bar / send ----
 function allChanges() { return [...changes.values(), ...srcChanges.values()]; }
 let pretestPassed = false;
 
 function proposalPayload() {
   return {
-    tile: currentTile.code,
+    tile: place.tile,
     gid: selected.gid,
     buildingID: selected.buildingID,
     reason: $('prReason').value,
@@ -728,42 +612,40 @@ function showCopy(copy) {
   $('prReason').value = copy.reason;
   renderCards();
   renderChangeBar();
-  copyNote([t('common.copy_note', 'This is the copy of a proposal you sent earlier. Nothing is sent until you send it again; it then becomes a new proposal.'),
+  copyNote([t('common.copy_note'),
     ...copy.left.map(c => c.now === null
-      ? t('editor.copy_left_gone', 'Not carried over: {label} (you changed "{old}" to "{new}"); this value is no longer in the data.', c)
-      : t('editor.copy_left', 'Not carried over: {label} (you changed "{old}" to "{new}"); the data now says "{now}".', c))]);
+      ? t('editor.copy_left_gone', c)
+      : t('editor.copy_left', c))]);
 }
 
 function sourceLabelFor(key) {
   const selectedSource = sourceSelections.get(key);
   if (!selectedSource || !selected || !selected.src) return '';
   const name = codeLabel(selected.src.codelist, selectedSource.code);
-  return name ? t('editor.source_name_code', '{name} ({code})', {name: name, code: selectedSource.code}) : selectedSource.code;
+  return name ? t('editor.source_name_code', {name: name, code: selectedSource.code}) : selectedSource.code;
 }
 
-// The preview text is rendered by the server (/api/pr-preview) through the
-// same code that builds the real PR body, so it cannot drift from what is
+// The preview text is rendered by the server (/api/send-preview) through the
+// same code that builds the proposal text that is sent, so it cannot drift from what is
 // posted and it speaks the repository's working language.
 let previewShown = null;   // [the preview's text element, its container]: what the notes below it are added to
 function loadPrPreview(previewText, container) {
   previewShown = [previewText, container];
   previewText.style.whiteSpace = 'pre-wrap';
-  api('/api/pr-preview', proposalPayload()).then(res => {
+  api('/api/send-preview', proposalPayload()).then(res => {
     previewText.textContent = res.summary ||
-      t('editor.preview_none', 'Nothing is generated for this change: the reason you write below is the reason.');
+      t('editor.preview_none');
     container.querySelectorAll('.pretestNote').forEach(old => old.remove());
     if (res.repoLang && window.LANG && res.repoLang !== window.LANG) {
       const note = document.createElement('div');
       note.className = 'pretestNote';
       note.textContent = t('editor.pr_lang_note',
-        "This proposal will be written in {lang} — the working language of {city}'s people. Your screen language is not affected.",
         {lang: t('lang.' + res.repoLang, res.repoLang),
-         city: res.city || t('editor.this_city', 'this city')});
+         city: res.city || t('editor.this_city')});
       container.appendChild(note);
     }
   }).catch(() => {
-    previewText.textContent = t('editor.preview_unavailable',
-      'The description will be generated when you send.');
+    previewText.textContent = t('editor.preview_unavailable');
   });
 }
 
@@ -771,21 +653,21 @@ function renderChangeBar() {
   const n = changes.size + srcChanges.size;
   const missing = missingSourceKeys().length;
   $('changeCount').innerHTML = changes.size
-    ? t('editor.changed_attrs', 'Changed attributes: <b>{n}</b>', {n: changes.size})
-    : (srcChanges.size ? t('editor.changed_sources', 'Source-info changes: <b>{n}</b>', {n: srcChanges.size})
-                       : t('editor.changed_attrs', 'Changed attributes: <b>{n}</b>', {n: 0}));
+    ? t('editor.changed_attrs', {n: changes.size})
+    : (srcChanges.size ? t('editor.changed_sources', {n: srcChanges.size})
+                       : t('editor.changed_attrs', {n: 0}));
   $('sourceStatus').textContent = missing
-    ? t('editor.status_pick_source', 'Choose a source ({n} left)', {n: missing})
-    : (changes.size ? t('editor.status_sources_done', '✓ Sources selected') : '');
+    ? t('editor.status_pick_source', {n: missing})
+    : (changes.size ? t('editor.status_sources_done') : '');
   $('sourceStatus').className = missing ? '' : 'ready';
   $('btnDiscard').disabled = n === 0;
   $('btnPr').disabled = n === 0 || missing > 0;
-  $('btnPr').title = missing ? t('editor.btn_pr_needs_sources', 'You can send once a source is chosen for every changed attribute') : '';
+  $('btnPr').title = missing ? t('editor.btn_pr_needs_sources') : '';
   updateActionHint();
 }
 
 $('btnDiscard').onclick = () => {
-  if (changes.size + srcChanges.size && confirm(t('editor.confirm_discard_all', 'Discard all edits in progress?'))) {
+  if (changes.size + srcChanges.size && confirm(t('editor.confirm_discard_all'))) {
     changes.clear(); srcChanges.clear(); sourceSelections.clear(); renderCards(); renderChangeBar();
   }
 };
@@ -794,7 +676,7 @@ $('btnPr').onclick = () => {
   if (!selected || changes.size + srcChanges.size === 0) return;
   const missing = missingSourceKeys();
   if (missing.length) {
-    alert(t('editor.alert_pick_all_sources', 'Choose a source for every changed attribute'));
+    alert(t('editor.alert_pick_all_sources'));
     sourceFocusKey = missing[0];
     renderCards();
     return;
@@ -804,7 +686,7 @@ $('btnPr').onclick = () => {
   for (const c of changes.values()) {
     const tr = tbody.insertRow();
     tr.insertCell().textContent = c.label;
-    tr.insertCell().textContent = c.old || t('editor.blank_value', '(blank)');
+    tr.insertCell().textContent = c.old || t('editor.blank_value');
     tr.insertCell().textContent = c.new;
     tr.insertCell().textContent = sourceLabelFor(c.key);
   }
@@ -812,7 +694,7 @@ $('btnPr').onclick = () => {
     for (const c of srcChanges.values()) {
       const tr = tbody.insertRow();
       tr.insertCell().textContent = c.label;
-      tr.insertCell().textContent = c.old || t('editor.no_tokki_value', '(no item note)');
+      tr.insertCell().textContent = c.old || t('editor.no_tokki_value');
       tr.insertCell().textContent = c.new;
       tr.insertCell().textContent = '—';
     }
@@ -820,31 +702,31 @@ $('btnPr').onclick = () => {
   // the reason is written from the sources the proposer chose, and what the proposer writes is optional notes; a city whose data
   // records no source per attribute has nothing to write it from, so the reason is asked (the server decides the same: _pretest)
   const reasonAsked = !selected.src;
-  $('prReasonLabel').textContent = reasonAsked ? t('editor.reason_label', 'Reason and evidence (required)')
-                                               : t('editor.notes_label', 'Notes for the city\'s people (optional)');
-  $('prReason').placeholder = reasonAsked ? t('editor.reason_placeholder', 'e.g. survey date, URLs of documents you checked, anything the city\'s people should know')
-                                          : t('editor.notes_placeholder', 'e.g. survey date, a link to a document, anything the city\'s people should know. The reason itself is written from the sources you chose.');
-  $('prPreview').innerHTML = '<b>' + t('editor.preview_title', 'Automatically generated description') + '</b>';
+  $('prReasonLabel').textContent = reasonAsked ? t('editor.reason_label')
+                                               : t('editor.notes_label');
+  $('prReason').placeholder = reasonAsked ? t('editor.reason_placeholder')
+                                          : t('editor.notes_placeholder');
+  $('prPreview').innerHTML = '<b>' + t('editor.preview_title') + '</b>';
   const previewText = document.createElement('span');
-  previewText.textContent = t('editor.preview_loading', 'Generating the description…');
+  previewText.textContent = t('editor.preview_loading');
   $('prPreview').appendChild(previewText);
   loadPrPreview(previewText, $('prPreview'));
   $('modalTarget').textContent =
-    t('editor.modal_target', 'Target: {id} (tile {code} / one building only)',
-      {id: selected.buildingID || selected.gid, code: currentTile.code});
+    t('editor.modal_target',
+      {id: selected.buildingID || selected.gid, code: place.tile});
   $('modalResult').innerHTML = '';
   $('btnCancel').style.display = '';
   $('btnPretest').style.display = '';
   $('btnDoneClose').style.display = 'none';
   $('pretestResult').innerHTML = '<div class="pretestNote">' +
-    t('editor.pretest_note_initial', 'Before sending, your changes are checked on this computer.') + '</div>';
+    t('editor.pretest_note_initial') + '</div>';
   pretestPassed = false;
   $('btnPretest').disabled = false;
   resetConfirm();
   $('modalBack').style.display = 'flex';
 };
 
-// ---- Confirmation before commit / push / PR (hub-v1.2.1) ----
+// ---- Confirmation before the send ----
 // The send is one action (commit → push → proposal). Before it runs, the person sees
 // with which account and name it will be made, where it goes, and confirms explicitly.
 function resetConfirm() {
@@ -859,7 +741,7 @@ async function showConfirm() {
   const box = $('submitConfirm');
   box.style.display = '';
   box.innerHTML = '<div class="pretestNote"><span class="spinner"></span> ' +
-    t('common.confirm_loading', 'Collecting what this send will do…') + '</div>';
+    t('common.confirm_loading') + '</div>';
   let s;
   try { s = await api('/api/submission'); } catch (e) {
     box.innerHTML = `<div class="pretestLead fail">❌ ${esc(e.message)}</div>`;
@@ -867,11 +749,11 @@ async function showConfirm() {
   }
   const n = changes.size + srcChanges.size;
   const rows = submissionRows(s, [
-    [t('editor.confirm_changes', 'Changes'), t('editor.confirm_changes_n', '{n} item(s) of one building', {n})],
+    [t('editor.confirm_changes'), t('editor.confirm_changes_n', {n})],
   ]).map(row => confirmRow(row)).join('');
   const blocked = Boolean(s.blocked);   // the server says why nothing can be sent yet
   box.innerHTML = `<div class="pretestLead ${blocked ? 'fail' : 'pass'}">${blocked ? esc(s.blocked)
-      : t('common.confirm_lead', 'This is what will happen when you press "Send as shown":')}</div>` +
+      : t('common.confirm_lead')}</div>` +
     `<table class="confirmTable">${rows}</table>` + (blocked ? '' : policyHtml(s));
   $('btnReview').style.display = 'none';
   $('btnSubmit').style.display = '';
@@ -892,7 +774,7 @@ $('prReason').oninput = () => {
   pretestPassed = false;
   resetConfirm();
   $('pretestResult').innerHTML = '<div class="pretestNote">' +
-    t('editor.pretest_note_rerun', 'Because the description changed, the check before sending runs again.') + '</div>';
+    t('editor.pretest_note_rerun') + '</div>';
 };
 
 $('btnPretest').onclick = async () => {
@@ -900,13 +782,13 @@ $('btnPretest').onclick = async () => {
   btn.disabled = true;
   resetConfirm();
   $('pretestResult').innerHTML = '<div class="pretestNote"><span class="spinner"></span> ' +
-    t('editor.pretest_running', 'Checking on this computer…') + '</div>';
+    t('editor.pretest_running') + '</div>';
   try {
     const res = await api('/api/pretest', proposalPayload());
     pretestPassed = Boolean(res.passed);
     const lead = pretestPassed
-      ? t('editor.pretest_pass', '✅ Passed the check before sending. You can send this.')
-      : t('editor.pretest_fail', '❌ Some items need attention. Please fix the items shown in red.');
+      ? t('editor.pretest_pass')
+      : t('editor.pretest_fail');
     const items = (res.checks || []).map(c => {
       const icon = c.status === 'pass' ? '✓' : c.status === 'na' ? '−' : '✕';
       return `<span class="pretestItem ${esc(c.status)}" title="${esc(c.detail || '')}">${icon} ${esc(c.label)}</span>`;
@@ -931,7 +813,7 @@ $('btnSubmit').onclick = async () => {
   $('modalResult').innerHTML = sendingHtml();
   whileSending(true);
   try {
-    const res = await api('/api/pr', {...proposalPayload(), earlier, policyVersion: shownPolicy}).catch(unanswered);
+    const res = await api('/api/send/attr', {...proposalPayload(), earlier, policyVersion: shownPolicy}).catch(unanswered);
     whileSending(false);
     $('modalResult').innerHTML = sentHtml(res);
     pretestPassed = false;
@@ -948,17 +830,9 @@ $('btnSubmit').onclick = async () => {
     $('prReason').value = '';
     renderChangeBar();
     refreshGitStatus();
-    // Reload the tile after editing to refresh the display (modal stays open); a failure here must not
-    // overwrite the message that the proposal was received
-    try {
-      const code = currentTile.code, gid = selected.gid;
-      const r2 = await api(`/api/tile/${code}`);
-      currentTile = r2.tile;
-      Object.assign(codelists, currentTile.codelists);
-      drawFootprints();
-      const b = currentTile.buildings.find(x => x.gid === gid);
-      if (b) selectBuilding(b, true);
-    } catch (_) { /* the display stays as it is */ }
+    updateUrl();   // the copy is no longer named
+    // Load the building again to refresh the display (modal stays open)
+    await openBuilding();
   } catch (e) {
     whileSending(false);
     earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it

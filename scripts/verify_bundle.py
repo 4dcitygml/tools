@@ -20,7 +20,6 @@ import pathlib
 import subprocess
 import sys
 import tempfile
-import types
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -50,18 +49,13 @@ def smoke(program: pathlib.Path, flavor: str, git_smoke=None) -> None:
     spec = importlib.util.spec_from_file_location("hub_smoke", program / "hub.py")
     hub = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hub)
-    fake = types.SimpleNamespace(root=program.parent / "no-clone")
-    for key in ("attr_editor", "tex_editor"):
-        found = hub.Hub._tool_app(fake, hub.TOOLS[key])
-        if not found or program not in found.resolve().parents:
-            raise RuntimeError(f"{key} does not resolve inside program/: {found}")
-    for pack, mod in (("i18n", hub.runtime.i18n_loader), ("themes", hub.runtime.theme_loader)):
+    for name, mod in (("chooser", hub.chooser), ("attr_editor", hub.attr), ("tex_editor", hub.tex), ("i18n", hub.runtime.i18n_loader), ("themes", hub.runtime.theme_loader)):
         if program not in pathlib.Path(mod.__file__).resolve().parents:
-            raise RuntimeError(f"{pack} pack not loaded from program/: {mod.__file__}")
+            raise RuntimeError(f"{name} not loaded from program/: {mod.__file__}")
     if pathlib.Path(hub.runtime.SHARED_DIR).resolve() != program:
         raise RuntimeError(f"runtime.SHARED_DIR is {hub.runtime.SHARED_DIR}, not program/")
-    languages = sorted(f"{lang}.json" for lang in hub.runtime.i18n_loader.SUPPORTED)   # the program's own list (V8)
-    for app in ("common", "hub", "attr_editor", "tex_editor"):
+    languages = sorted(f"{lang}.json" for lang in hub.runtime.i18n_loader.SUPPORTED)   # the program's own list
+    for app in ("common", "hub", "chooser", "attr_editor", "tex_editor"):
         catalogs = sorted(p.name for p in (program / "i18n" / "catalogs" / app).glob("*.json"))
         if catalogs != languages:
             raise RuntimeError(f"{app} catalogs incomplete: {catalogs}")

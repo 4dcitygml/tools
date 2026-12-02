@@ -19,6 +19,7 @@ from scripts.texture_check import (
     referenced_image_uris,
 )
 from scripts.gc_textures import orphans
+from tests.support import on_path
 
 NS = (
     'xmlns:core="http://www.opengis.net/citygml/2.0" '
@@ -219,14 +220,9 @@ class TestAnyPrefix(unittest.TestCase):
 
     def test_the_kits_list_of_images_is_this_one(self):
         """#115: what an image is has one owner here; the kit (which ships without scripts/) holds a copy, equal by this test."""
-        import sys
         from scripts import texture_check
-        kit = Path(__file__).resolve().parents[1] / "kit"
-        sys.path.insert(0, str(kit))
-        try:
-            from shared import image_head
-        finally:
-            sys.path.remove(str(kit))
+        on_path("kit")
+        from shared import image_head
         self.assertEqual(set(image_head.BEGINS), set(texture_check.IMAGE_SUFFIXES))
         for suffix, begins in image_head.BEGINS.items():     # the kit's first bytes are the owner's
             self.assertIn(begins, texture_check._IMAGE_MAGIC[suffix], suffix)

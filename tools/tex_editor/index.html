@@ -5,13 +5,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="tex.title">Texture Editor</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-  :root { --edit: #fff3bf; }
-  #left { display: grid; grid-template-rows: 45% 55%; border-right: 1px solid var(--border); min-width: 0; }
-  #pane3dEmpty { position: absolute; inset: 0; display: flex; align-items: center;
-                 justify-content: center; color: #8b949e; font-size: 12px; text-align: center; }
+  :root { --edit: #dcfce7; }   /* edited (pale green); the chosen card is yellow, as the face in 3D */
   #texHead { padding: 8px 14px 6px; border-bottom: 1px solid var(--border); background: var(--card);
              display: flex; align-items: baseline; gap: 10px; }
   #texTitle { font-size: 15px; font-weight: 600; }
@@ -24,9 +19,11 @@
   .faceCard { background: var(--card); border: 2px solid var(--border); border-radius: 8px;
               padding: 5px; cursor: pointer; text-align: center; position: relative; }
   .faceCard:hover { border-color: #b6d4fe; }
-  .faceCard.selected { border-color: #d97706; box-shadow: 0 0 0 2px #fbbf2455; }
+  .faceCard.selected { border-color: #d97706; box-shadow: 0 0 0 2px #fbbf2455; background: #ffe58f; }   /* yellow like the face in 3D */
+  #looseFaces { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+  #looseFaces summary { cursor: pointer; padding: 4px 0; }
+  #looseFaces > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
   .faceCard.changed { background: var(--edit); }
-  .faceCard.disabled { opacity: .45; cursor: not-allowed; }
   .faceCard canvas { width: 100%; height: 72px; object-fit: contain; background: #eee; border-radius: 4px; }
   .wallCard { grid-column: span 2; }
   .wallCard canvas { height: 120px; }
@@ -34,6 +31,7 @@
                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .faceCard .badge { position: absolute; top: 2px; right: 4px; font-size: 10px;
                      background: #b8860b; color: #fff; border-radius: 8px; padding: 0 6px; }
+  .faceCard .badge.shared { right: auto; left: 4px; background: #5a6b7d; }
   /* Before/after comparison: 3D fixed on top, flat images below */
   #comparisonPanel { display: none; margin-bottom: 14px; padding: 10px;
                      border: 2px solid #9ec5fe; border-radius: 9px; background: #f4f8ff; }
@@ -71,9 +69,6 @@
   .warpHint { font-size: 11px; color: var(--muted); margin: 6px 0; }
   #editorBtns { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
   button.comparing { background: #b45309; border-color: #b45309; color: #fff; }
-  /* Change bar */
-  .meshLabel { background: rgba(255,255,255,.85); border: 1px solid #888; border-radius: 3px;
-               padding: 1px 4px; font-size: 11px; font-family: ui-monospace, monospace; }
   /* Modal */
   #modalFaces { font-size: 12px; margin-bottom: 10px; }
 </style>
@@ -83,15 +78,11 @@
   <div id="header">
     <img id="cityLogo" src="/city-logo" alt="" style="display:none" onload="this.style.display=''">
     <h1 data-i18n="tex.title">Texture Editor</h1>
-    <span id="headerInfo" data-i18n="tex.hint_pick_mesh">Select a tile</span>
+    <span id="headerInfo"></span>
   </div>
   <div id="left">
-    <div style="position:relative; min-height:0;">
-      <div id="map"></div>
-      <div id="loading"><span class="spinner"></span>&nbsp;<span data-i18n="tex.loading">Loading…</span></div>
-    </div>
     <div id="pane3d">
-      <div id="pane3dEmpty" data-i18n="tex.pane3d_empty">Select a building to see it in 3D (click a LOD2 face to select that face)</div>
+      <div id="loading"><span class="spinner"></span>&nbsp;<span data-i18n="tex.loading">Loading…</span></div>
       <iframe id="viewerFrame" style="display:none"></iframe>
     </div>
   </div>
@@ -101,7 +92,7 @@
       <span id="texSub"></span>
     </div>
     <div id="texBody">
-      <div id="facesEmpty" data-i18n="tex.faces_empty">On the 2D map, select a building that has LOD2 (detailed shape)</div>
+      <div id="facesEmpty" style="display:none"></div>
       <div id="newAssignNote" data-i18n="tex.new_assign_note" style="display:none; background:#e7f5ff; border:1px solid #74c0fc;
            border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:12px;">
         🆕 This building has no textures yet. Pasting a photo assigns new textures (a new atlas image is created for this one building; walls without a photo stay blank)</div>
@@ -227,20 +218,17 @@
 'use strict';
 
 // ---- State ----
-let tiles = [];
-let currentTile = null;          // {code, buildings:[...]} lightweight version (/api/tile)
-let selected = null;             // selected building {gid, buildingID}
+let selected = null;             // the building {gid, buildingID} (/api/faces)
 let faces = [];                  // faces from /api/faces
 let walls = [];                  // walls from /api/faces (normal-direction clusters = facades)
 let faceByPid = new Map();
 let selectedFace = null;         // target of single-face editing (roofs etc.)
 let selectedWall = null;         // target of wall editing
 let atlases = new Map();         // img -> {image: HTMLImage, work: canvas|null}
-let atlasTargets = {};           // img -> {width, height, quality}: the image to write (/api/faces, the rule)
+let atlasTargets = {};           // img -> {width, height, quality, size, bytes}: the image to write (/api/faces, the rule)
 let changedFaces = new Set();    // changed pids (the one record of them; an atlas's are atlasFaces(img))
 let newAtlas = null;             // new-assignment mode (#119): {img} (untextured buildings only;
                                  // set = the mode is on: no automatic tone correction etc.)
-let footprintLayers = new Map();
 let photo = null;                // uploaded photo Image
 let corners = [];                // 4 corners on the photo [ [x,y]×4 ] (photo pixel coordinates)
 let dragIdx = -1;
@@ -250,85 +238,37 @@ let comparisonCameraTimer = null;
 const flatTones = new Map();      // `${comparison}|${label}|${side}` -> {pids, shown, committed} (slider values)
 const flatToneBases = new Map();  // pid -> the face's box before a submitted tone
 
-const map = editorMap();   // editor.js
-
-
-// ---- Initialization / map (same shape as the attribute editor) ----
+// ---- Initialization (same shape as the attribute editor) ----
 async function init() {
-  const res = await api('/api/tiles');
-  tiles = res.tiles;
-  drawTiles(tile => `${tile.code}`);
   const q = new URLSearchParams(location.search);
   const toneLabel = q.get('label');
   if (toneLabel) {
     window._toneLabel = toneLabel;
     document.querySelector('#header h1').textContent +=
-      t('tex.h1_tone_label', '｜{label}', { label: toneLabel });
+      t('tex.h1_tone_label', { label: toneLabel });
     document.querySelector('#header').style.background = '#1a3a5c';  // also change the color to avoid mixing up tabs
   }
   await openFromUrl();
 }
 
-async function loadTile(code) {
-  if (!confirmDiscard()) return;
-  $('loading').style.display = 'flex';
-  try {
-    const res = await api(`/api/tile/${code}`);
-    currentTile = res.tile;
-    clearSelection();
-    drawFootprints();
-    $('headerInfo').textContent = t('tex.header_tile_info', 'Tile {code} ({n} buildings)',
-      { code: currentTile.code, n: currentTile.buildings.length });
-    updateUrl();
-  } catch (e) {
-    alert(t('tex.load_error', 'Load error: ') + e.message);
-  } finally {
-    $('loading').style.display = 'none';
-  }
-}
-
 function confirmDiscard() {
   if (changedFaces.size === 0) return true;
-  return confirm(t('tex.confirm_discard_move', 'You have unsent edits. Discard them and move on? (one proposal covers one building)'));
+  return confirm(t('tex.confirm_discard_move'));
 }
 
-function clearSelection() {
-  selected = null; faces = []; walls = []; faceByPid.clear();
-  selectedFace = null; selectedWall = null;
-  atlases.clear(); changedFaces.clear(); photo = null;
-  newAtlas = null;
-  $('newAssignNote').style.display = 'none';
-  if (typeof camReset === 'function') camReset();
-  $('camLaunch').style.display = 'none';
-  renderFaces(); renderChangeBar(); hideEditor();
-  $('texTitle').textContent = t('tex.tex_title', 'Texture');
-  $('texSub').textContent = '';
-  $('facesEmpty').style.display = 'block';
-  $('viewerFrame').style.display = 'none';
-  $('pane3dEmpty').style.display = 'flex';
-  resetComparison();
-}
-
-async function selectBuilding(b, keep) {
-  if (!keep && selected && selected.gid !== b.gid && !confirmDiscard()) return;
-  if (!selected || selected.gid !== b.gid) {
-    atlases.clear(); changedFaces.clear(); resetComparison();
-  }
-  highlightFootprint(b.gid);
-  selected = b;
-  $('texTitle').textContent = b.buildingID || b.gid;
-  $('texSub').textContent = b.gid;
-  updateUrl();
+// The building the address names (editor.js openFromUrl), anew after a send; true when it is shown
+async function openBuilding() {
+  atlases.clear(); changedFaces.clear(); resetComparison();
   // 3D (starts in LOD2 view; face-pick integration)
-  const url = `/viewer.html?v=3&tile=${currentTile.code}&bid=${encodeURIComponent(b.gid)}`;
-  $('viewerFrame').src = url;
+  $('viewerFrame').src = `/viewer.html?v=3&start=highest&tile=${encodeURIComponent(place.tile)}&bid=${encodeURIComponent(place.bid)}`;
   $('viewerFrame').style.display = 'block';
-  $('pane3dEmpty').style.display = 'none';
-  if (b.center) map.panTo(b.center);
   // Face list
   $('loading').style.display = 'flex';
   try {
-    const res = await api(`/api/faces/${currentTile.code}/${encodeURIComponent(b.gid)}`);
+    const res = await api(`/api/faces/${encodeURIComponent(place.tile)}/${encodeURIComponent(place.bid)}`);
+    selected = { gid: res.gid, buildingID: res.buildingID };
+    $('texTitle').textContent = selected.buildingID || selected.gid;
+    $('texSub').textContent = selected.gid;
     faces = res.faces;
     newAtlas = res.newAtlas || null;
     atlasTargets = res.atlases;
@@ -338,13 +278,15 @@ async function selectBuilding(b, keep) {
     faceByPid = new Map(faces.map(f => [f.pid, f]));
     $('facesEmpty').style.display = faces.length ? 'none' : 'block';
     $('facesEmpty').textContent = faces.length ? '' :
-      t('tex.no_lod2_walls', 'This building has no LOD2 (detailed shape) wall faces');
+      t('tex.no_lod2_walls');
     camReset();
     $('camLaunch').style.display = faces.length ? 'block' : 'none';
     await loadAtlases();
     renderFaces();
+    return true;
   } catch (e) {
-    alert(t('tex.faces_error', 'Error loading the face list: ') + e.message);
+    alert(t('tex.faces_error') + e.message);
+    return false;
   } finally {
     $('loading').style.display = 'none';
   }
@@ -355,26 +297,54 @@ function loadImage(url) {
   return new Promise((res, rej) => {
     const img = new Image();
     img.onload = () => res(img);
-    img.onerror = () => rej(new Error(t('tex.image_load_error', 'Could not load the image (if it is an iPhone HEIC file, convert it to JPEG)')));
+    img.onerror = () => rej(new Error(t('tex.image_load_error')));
     img.src = url;
   });
 }
 async function loadAtlases() {
   const imgs = [...new Set(faces.map(f => f.img))];
+  const moved = faces.filter(f => f.was);   // faces laid out afresh off an image another building shares
+  const fresh = newAtlas ? newAtlas.img : moved.length ? moved[0].img : null;
   for (const img of imgs) {
     if (atlases.has(img)) continue;
-    if (newAtlas && img === newAtlas.img) {
-      // New-assignment mode: locally generate a blank atlas at the server-planned size (no original image exists)
+    if (img === fresh) {
+      // A new atlas (an untextured building, or the faces moved off a shared image): generated locally at the
+      // server-planned size (no original image exists); a moved face first shows what it shows today
       const c = document.createElement('canvas');
       c.width = atlasTargets[img].width; c.height = atlasTargets[img].height;
       const ctx = c.getContext('2d');
       ctx.fillStyle = '#b7bcc3'; ctx.fillRect(0, 0, c.width, c.height);
+      await fillMoved(c, moved);
       const image = await loadImage(c.toDataURL('image/png'));
       atlases.set(img, { image, work: null });
     } else {
       const image = await loadImage(`/textures/${img}`);
       atlases.set(img, { image, work: null });
     }
+  }
+}
+// Each moved face's region of the shared image, resampled into its place on the new atlas `c` (the affine that
+// takes its former texture coordinates to its new ones, clipped to the face, as wallPainter bakes a photo)
+async function fillMoved(c, moved) {
+  const ctx = c.getContext('2d'), shared = new Map();
+  for (const f of moved) {
+    if (!shared.has(f.was.img)) shared.set(f.was.img, await loadImage(`/textures/${f.was.img}`));
+    const src = shared.get(f.was.img), n = Math.min(f.uv.length, f.was.uv.length);
+    const from = [], to = [];
+    for (let i = 0; i < n; i++) {
+      from.push([f.was.uv[i][0] * src.naturalWidth, (1 - f.was.uv[i][1]) * src.naturalHeight]);
+      to.push([f.uv[i][0] * c.width, (1 - f.uv[i][1]) * c.height]);
+    }
+    const T = affineLSQ(from, to);
+    if (!T) continue;   // a degenerate face keeps the blank
+    ctx.save();
+    ctx.beginPath();
+    to.forEach(([u, v], i) => i ? ctx.lineTo(u, v) : ctx.moveTo(u, v));
+    ctx.closePath();
+    ctx.clip();
+    ctx.setTransform(T.a, T.b, T.c, T.d, T.e, T.f);
+    ctx.drawImage(src, 0, 0);
+    ctx.restore();
   }
 }
 // The changed faces painted into one atlas
@@ -448,7 +418,7 @@ function wallThumb(w, maxW, maxH, version = 'current') {
 }
 
 function comparisonUrl(role) {
-  return `/viewer.html?v=4&tile=${currentTile.code}&bid=${encodeURIComponent(selected.gid)}` +
+  return `/viewer.html?v=4&tile=${encodeURIComponent(place.tile)}&bid=${encodeURIComponent(selected.gid)}` +
     `&compare=${role}`;
 }
 
@@ -560,7 +530,7 @@ function appendFlatComparison(label, pids, beforeFactory, afterFactory) {
     const figure = document.createElement('figure');
     figure.className = `flatSide ${version}`;
     const caption = document.createElement('figcaption');
-    caption.textContent = version === 'before' ? t('tex.before', 'Before') : t('tex.after', 'After');
+    caption.textContent = version === 'before' ? t('tex.before') : t('tex.after');
     figure.appendChild(caption);
     figure.appendChild(canvas);
 
@@ -574,7 +544,7 @@ function appendFlatComparison(label, pids, beforeFactory, afterFactory) {
     toneControl.className = 'flatToneControl';
     const toneText = document.createElement('span');
     toneText.textContent = version === 'before'
-      ? t('tex.tone_display', 'Display tone') : t('tex.tone_submit', 'Tone to send');
+      ? t('tex.tone_display') : t('tex.tone_submit');
     const toneInput = document.createElement('input');
     toneInput.type = 'range';
     toneInput.min = '-50';
@@ -582,9 +552,9 @@ function appendFlatComparison(label, pids, beforeFactory, afterFactory) {
     toneInput.step = '1';
     toneInput.value = String(toneValue);
     toneInput.setAttribute('aria-label', version === 'before'
-      ? t('tex.tone_aria_display', 'Display tone for {label} {version}',
+      ? t('tex.tone_aria_display',
           { label, version: caption.textContent })
-      : t('tex.tone_aria_submit', 'Tone to send for {label} {version}',
+      : t('tex.tone_aria_submit',
           { label, version: caption.textContent }));
     const toneOutput = document.createElement('output');
     const showToneValue = value => {
@@ -630,7 +600,7 @@ function renderFlatComparisons() {
     if (!wall.faces.some(pid => changedFaces.has(pid))) return;
     wall.faces.forEach(pid => grouped.add(pid));
     appendFlatComparison(
-      t('tex.wall_name', 'Wall {id}', { id: String.fromCharCode(65 + index) }),
+      t('tex.wall_name', { id: String.fromCharCode(65 + index) }),
       wall.faces.filter(pid => changedFaces.has(pid)),
       () => wallThumb(wall, 260, 130, 'before'),
       () => wallThumb(wall, 260, 130, 'after'),
@@ -641,7 +611,7 @@ function renderFlatComparisons() {
     const face = faceByPid.get(pid);
     if (!face) continue;
     appendFlatComparison(
-      t('tex.roof_name', 'Roof etc. {n}', { n: faces.indexOf(face) + 1 }),
+      t('tex.roof_name', { n: faces.indexOf(face) + 1 }),
       [pid],
       () => faceThumb(face, 180, 120, 'before'),
       () => faceThumb(face, 180, 120, 'after'),
@@ -655,7 +625,7 @@ function renderComparison() {
     return;
   }
   $('comparisonPanel').style.display = 'block';
-  const key = `${currentTile.code}/${selected.gid}`;
+  const key = `${place.tile}/${selected.gid}`;
   if (comparisonKey !== key) {
     comparisonKey = key;
     $('viewerBefore').src = comparisonUrl('before');
@@ -677,99 +647,105 @@ function renderFaces() {
     if (!members.length) return;
     const card = document.createElement('div');
     card.className = 'faceCard wallCard';
-    const editable = members.every(f => f.editable);
-    if (!editable) card.classList.add('disabled');
     if (members.some(f => changedFaces.has(f.pid))) card.classList.add('changed');
     if (selectedWall && selectedWall.id === w.id) card.classList.add('selected');
     card.appendChild(wallThumb(w, 220, 130));
     const lbl = document.createElement('div');
     lbl.className = 'lbl';
-    lbl.textContent = t('tex.wall_card_label', 'Wall {id} ({n} faces, {w}×{h} m)', {
+    lbl.textContent = t('tex.wall_card_label', {
       id: String.fromCharCode(65 + wi), n: members.length,
       w: (w.s1 - w.s0).toFixed(1), h: (w.h1 - w.h0).toFixed(1),
     });
     card.appendChild(lbl);
     if (members.some(f => changedFaces.has(f.pid))) {
-      const b = document.createElement('span'); b.className = 'badge'; b.textContent = t('tex.badge_changed', 'Changed');
+      const b = document.createElement('span'); b.className = 'badge'; b.textContent = t('tex.badge_changed');
       card.appendChild(b);
     }
-    card.onclick = () => { if (editable) selectWall(w); };
+    sharedBadge(card, members);
+    card.onclick = () => select({ wall: w });
     card.onmouseenter = () => postToViewer({ type: 'highlightFace', pids: w.faces });
-    card.onmouseleave = () => restoreHighlight();
+    card.onmouseleave = () => showSelectionIn3D();
     grid.appendChild(card);
   });
-  // --- Faces not belonging to a wall (roofs etc.): largest first ---
+  // --- Faces not belonging to a wall (roofs etc.): largest first, folded under one line (open while one of them is chosen) ---
   const loose = faces.filter(f => f.wall === null || f.wall === undefined)
     .slice().sort((a, b2) => {
       const ra = uvRect(a), rb = uvRect(b2);
       return rb.w * rb.h - ra.w * ra.h;
     });
+  const fold = document.createElement('details'), folded = document.createElement('div');
+  fold.id = 'looseFaces';
+  fold.open = looseOpen || !!(selectedFace && loose.includes(selectedFace));
+  fold.ontoggle = () => { looseOpen = fold.open; };
+  fold.innerHTML = `<summary>${esc(t('tex.loose_faces_summary', { n: loose.length }))}</summary>`;
+  fold.appendChild(folded);
+  if (loose.length) grid.appendChild(fold);
   loose.forEach(f => {
     const card = document.createElement('div');
     card.className = 'faceCard';
-    if (!f.editable) card.classList.add('disabled');
     if (changedFaces.has(f.pid)) card.classList.add('changed');
     if (selectedFace && selectedFace.pid === f.pid) card.classList.add('selected');
     const r = uvRect(f);
     card.appendChild(faceThumb(f, 140, 100));
     const lbl = document.createElement('div');
     lbl.className = 'lbl';
-    lbl.textContent = t('tex.roof_card_label', 'Roof etc. ({w}×{h}px{shared})', {
+    lbl.textContent = t('tex.roof_card_label', {
       w: r.w, h: r.h,
-      shared: f.shared > 1 ? t('tex.roof_card_shared', ', shared by {n}', { n: f.shared }) : '',
+      shared: f.shared > 1 ? t('tex.roof_card_shared', { n: f.shared }) : '',
     });
     card.appendChild(lbl);
     if (changedFaces.has(f.pid)) {
-      const b = document.createElement('span'); b.className = 'badge'; b.textContent = t('tex.badge_changed', 'Changed');
+      const b = document.createElement('span'); b.className = 'badge'; b.textContent = t('tex.badge_changed');
       card.appendChild(b);
     }
-    card.title = f.editable ? f.pid : t('tex.shared_uneditable', 'Cannot edit: this face is shared by multiple buildings');
-    card.onclick = () => { if (f.editable) selectFace(f.pid); };
+    card.title = f.pid;
+    sharedBadge(card, [f]);
+    card.onclick = () => select({ face: f });
     card.onmouseenter = () => postToViewer({ type: 'highlightFace', pids: [f.pid] });
-    card.onmouseleave = () => restoreHighlight();
-    grid.appendChild(card);
+    card.onmouseleave = () => showSelectionIn3D();
+    folded.appendChild(card);
   });
+  grid.querySelector('.faceCard.selected')?.scrollIntoView({ block: 'nearest' });   // the card of the face chosen (also in 3D) is in sight
 }
-
-function restoreHighlight() {
-  if (selectedWall) postToViewer({ type: 'highlightFace', pids: selectedWall.faces });
-  else if (selectedFace) postToViewer({ type: 'highlightFace', pids: [selectedFace.pid] });
-  else postToViewer({ type: 'highlightFace', pids: [] });
+// a face moved off an image another building shares: it is on a new image of this building's own (the shared one stays)
+function sharedBadge(card, members) {
+  if (!members.some(f => f.was)) return;
+  const b = document.createElement('span'); b.className = 'badge shared'; b.textContent = t('tex.badge_shared');
+  card.appendChild(b);
+  card.title = t('tex.shared_becomes_own');
 }
+let looseOpen = false;   // the folded faces stay open once the person opened them
 
-function selectFace(pid) {
-  selectedFace = faceByPid.get(pid) || null;
-  selectedWall = null;
+// ONE selection (selectedWall or selectedFace) for both sides: every way of choosing (a card, a face picked in 3D,
+// the camera tool clearing it) goes through select(), which shows it on the cards, in 3D and in the editor.
+function selectionPids() {
+  return selectedWall ? selectedWall.faces : selectedFace ? [selectedFace.pid] : [];
+}
+function showSelectionIn3D(front = false) { postToViewer({ type: 'highlightFace', pids: selectionPids(), front }); }
+function targetOf(pid) {   // a face picked in 3D chooses its wall when it has one
+  const f = faceByPid.get(pid);
+  if (!f) return null;
+  const w = f.wall !== null && f.wall !== undefined ? walls.find(x => x.id === f.wall) : null;
+  return w ? { wall: w } : { face: f };
+}
+function select(target) {   // { wall } | { face } | null
+  selectedWall = (target && target.wall) || null;
+  selectedFace = (target && target.face) || null;
   renderFaces();
-  postToViewer({ type: 'highlightFace', pids: selectedFace ? [pid] : [] });
-  if (selectedFace) {
-    $('editor').style.display = 'block';
-    $('editorTitle').textContent = t('tex.editor_title_single', 'Replace the face photo (roof etc., single face)');
-    resetPhoto();
-    $('editor').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  showSelectionIn3D(true);   // the chosen faces are turned to the front
+  if (!selectedWall && !selectedFace) { hideEditor(); return; }
+  if (selectedWall) {
+    const wi = walls.indexOf(selectedWall), w = selectedWall;
+    const wallParams = {
+      id: String.fromCharCode(65 + wi), n: w.faces.length,
+      w: (w.s1 - w.s0).toFixed(1), h: (w.h1 - w.h0).toFixed(1),
+    };
+    $('editorTitle').textContent = newAtlas ? t('tex.wall_editor_title_new', wallParams)
+                                            : t('tex.wall_editor_title_replace', wallParams);
   } else {
-    hideEditor();
+    $('editorTitle').textContent = t('tex.editor_title_single');
   }
-}
-
-function selectWall(w) {
-  selectedWall = w;
-  selectedFace = null;
-  renderFaces();
-  postToViewer({ type: 'highlightFace', pids: w.faces });
   $('editor').style.display = 'block';
-  const wi = walls.indexOf(w);
-  const wallParams = {
-    id: String.fromCharCode(65 + wi), n: w.faces.length,
-    w: (w.s1 - w.s0).toFixed(1), h: (w.h1 - w.h0).toFixed(1),
-  };
-  $('editorTitle').textContent = newAtlas
-    ? t('tex.wall_editor_title_new',
-        'Assign new photos to wall {id} (auto-split across {n} faces; whole wall {w}×{h} m)',
-        wallParams)
-    : t('tex.wall_editor_title_replace',
-        'Replace the photos of wall {id} (auto-split across {n} faces; whole wall {w}×{h} m)',
-        wallParams);
   resetPhoto();
   $('editor').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -782,12 +758,7 @@ function postToViewer(msg) {
 window.addEventListener('message', ev => {
   const m = ev.data || {};
   if (m.type === 'facePick' && faceByPid.has(m.pid)) {
-    const f = faceByPid.get(m.pid);
-    if (f.wall !== null && f.wall !== undefined) {
-      const w = walls.find(x => x.id === f.wall);
-      if (w) { selectWall(w); return; }
-    }
-    if (f.editable) selectFace(m.pid);
+    select(targetOf(m.pid));
   } else if (m.type === 'viewerReady' && (m.role === 'before' || m.role === 'after')) {
     syncComparisonViewer(m.role);
   } else if (m.type === 'viewerReady' && !m.role &&
@@ -866,8 +837,8 @@ function drawWarpCanvas() {
     i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
   });
   ctx.closePath(); ctx.stroke();
-  const names = [t('tex.corner_tl', 'top left'), t('tex.corner_tr', 'top right'),
-                 t('tex.corner_br', 'bottom right'), t('tex.corner_bl', 'bottom left')];
+  const names = [t('tex.corner_tl'), t('tex.corner_tr'),
+                 t('tex.corner_br'), t('tex.corner_bl')];
   corners.forEach(([x, y], i) => {
     const px = x * s, py = y * s;
     ctx.fillStyle = i === dragIdx ? '#ff6b6b' : '#ffd54f';
@@ -920,7 +891,7 @@ function solveHomography(src, dst) {
     A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
   }
   const h = gaussSolve(A, b);
-  if (!h) throw new Error(t('tex.invalid_corners', 'Invalid corner positions (e.g. all on one line)'));
+  if (!h) throw new Error(t('tex.invalid_corners'));
   return (x, y) => {
     const d = h[6] * x + h[7] * y + 1;
     return [(h[0] * x + h[1] * y + h[2]) / d, (h[3] * x + h[4] * y + h[5]) / d];
@@ -1010,6 +981,13 @@ function affineLSQ(srcPts, dstPts) {
 // paint(face, work) draws into the face's atlas copy and may return the 3D preview (else the face's
 // new box), the faces count as changed, and committed submitted tones are applied again.
 function commitFaces(pids, prepare) {
+  const big = [...new Set(pids.map(pid => faceByPid.get(pid).img))].map(img => atlasTargets[img])
+    .find(at => at && at.size && at.bytes && at.size > at.bytes);   // a replacement keeps its image's size: too large to be sent
+  if (big) {
+    showErrBanner(t('tex.err_replacement_too_large',
+      {size: Math.ceil(big.size / 1000), limit: Math.floor(big.bytes / 1000)}));
+    return;
+  }
   restoreFlatToneBases(pids);
   const paint = prepare();
   for (const pid of pids) {
@@ -1106,7 +1084,7 @@ $('btnApply').onclick = () => {
 
 function renderChangeBar() {
   $('changeCount').innerHTML =
-    t('tex.changed_faces', 'Changed faces: {n}', { n: `<b>${changedFaces.size}</b>` });
+    t('tex.changed_faces', { n: `<b>${changedFaces.size}</b>` });
   $('btnDiscard').disabled = changedFaces.size === 0;
   $('btnPr').disabled = changedFaces.size === 0;
   $('btnCompare').disabled = changedFaces.size === 0;
@@ -1120,13 +1098,13 @@ function setCompare(on) {
   comparing = on;
   $('btnCompare').classList.toggle('comparing', on);
   $('btnCompare').textContent = on
-    ? t('tex.btn_compare_after', 'Switch editing 3D back to after')
-    : t('tex.btn_compare_before', 'Switch editing 3D to before');
+    ? t('tex.btn_compare_after')
+    : t('tex.btn_compare_before');
   postToViewer({ type: 'setPreviewsOn', on: !on });
 }
 $('btnCompare').onclick = () => setCompare(!comparing);
 $('btnDiscard').onclick = () => {
-  if (changedFaces.size && confirm(t('tex.confirm_discard_all', 'Discard all pending edits?'))) {
+  if (changedFaces.size && confirm(t('tex.confirm_discard_all'))) {
     for (const a of atlases.values()) a.work = null;
     changedFaces.clear();
     postToViewer({ type: 'clearPreviews' });
@@ -1138,21 +1116,21 @@ $('btnDiscard').onclick = () => {
 $('btnPr').onclick = () => {
   if (!selected || changedFaces.size === 0) return;
   document.querySelector('#modal h2').textContent =
-    newAtlas ? t('tex.modal_title_new', 'Send proposal (new textures)')
-               : t('tex.modal_title_update', 'Send proposal (texture update)');
+    newAtlas ? t('tex.modal_title_new')
+               : t('tex.modal_title_update');
   $('modalTarget').textContent =
-    t('tex.modal_target', 'Target: {name} (tile {code} / this one building only)',
-      { name: selected.buildingID || selected.gid, code: currentTile.code });
+    t('tex.modal_target',
+      { name: selected.buildingID || selected.gid, code: place.tile });
   const imgs = [...atlases.entries()].filter(([img, a]) => a.work && atlasFaces(img).length);
   $('modalFaces').innerHTML =
     (newAtlas
-      ? t('tex.modal_faces_new', 'Changed faces: {n} / new images added: {m}:',
+      ? t('tex.modal_faces_new',
           { n: changedFaces.size, m: imgs.length })
-      : t('tex.modal_faces_update', 'Changed faces: {n} / images updated: {m}:',
+      : t('tex.modal_faces_update',
           { n: changedFaces.size, m: imgs.length })) + '<br>' +
-    imgs.map(([img, a]) => t('tex.modal_faces_item', '- {img} ({n} faces)', {
+    imgs.map(([img, a]) => t('tex.modal_faces_item', {
       img: newAtlas
-        ? t('tex.modal_faces_new_atlas', '(new atlas, one image per building)') : esc(img),
+        ? t('tex.modal_faces_new_atlas') : esc(img),
       n: atlasFaces(img).length,
     })).join('<br>');
   $('modalResult').innerHTML = '';
@@ -1162,21 +1140,21 @@ $('btnPr').onclick = () => {
   loadConfirm();
   $('modalBack').style.display = 'flex';
 };
-// Confirmation before the send (hub-v1.2.1): account, name, destination — shown
+// Confirmation before the send: account, name, destination — shown
 // before the consent box; the send button stays off until both are in order.
 let submitBlocked = true;
 async function loadConfirm() {
   const box = $('submitConfirm');
   box.innerHTML = '<div style="color:var(--muted);font-size:12px"><span class="spinner"></span> ' +
-    t('common.confirm_loading', 'Collecting what this send will do…') + '</div>';
+    t('common.confirm_loading') + '</div>';
   let s;
   try { s = await api('/api/submission'); } catch (e) { box.innerHTML = `<span style="color:var(--danger)">❌ ${esc(e.message)}</span>`; return; }
   submitBlocked = Boolean(s.blocked);   // the server says why nothing can be sent yet
   box.innerHTML = `<div style="font-size:12px;margin-top:8px;${submitBlocked ? 'color:var(--danger)' : ''}"><b>${submitBlocked
       ? esc(s.blocked)
-      : t('common.confirm_lead', 'This is what will happen when you press "Send as shown":')}</b></div>` +
+      : t('common.confirm_lead')}</b></div>` +
     `<table style="border-collapse:collapse;font-size:12px;margin:4px 0">` +
-    submissionRows(s, [[t('tex.confirm_faces', 'Faces changed'), String(changedFaces.size)]]).map(row => confirmRow(row,
+    submissionRows(s, [[t('tex.confirm_faces'), String(changedFaces.size)]]).map(row => confirmRow(row,
       '<th style="text-align:left;padding:2px 10px 2px 0;white-space:nowrap">', '<td style="padding:2px 0;word-break:break-all">')).join('') +
     `</table>` + (submitBlocked ? '' : policyHtml(s));
   $('btnSubmit').disabled = submitBlocked || !$('ccAgree').checked;
@@ -1227,7 +1205,7 @@ async function showCopy(copy) {
   for (const sent of copy.images) {
     const pids = copy.faces.filter(pid => faceByPid.get(pid).img === sent.orig);
     if (!pids.length) continue;
-    const image = await loadImage(`/api/copy-image/${encodeURIComponent(earlier)}?path=${encodeURIComponent(sent.path)}`);
+    const image = await loadImage(`/api/copy/tex/${encodeURIComponent(earlier)}/image?path=${encodeURIComponent(sent.path)}`);
     commitFaces(pids, () => (f, work) => {
       const from = uvBox(f.uv, image.naturalWidth, image.naturalHeight), to = uvRect(f);
       work.getContext('2d').drawImage(image, from.x, from.y, from.w, from.h, to.x, to.y, to.w, to.h);
@@ -1236,8 +1214,8 @@ async function showCopy(copy) {
   $('prReason').value = copy.reason;
   renderFaces();
   renderChangeBar();
-  copyNote([t('common.copy_note', 'This is the copy of a proposal you sent earlier. Nothing is sent until you send it again; it then becomes a new proposal.'),
-    ...copy.left.map(pid => t('tex.copy_left', 'Not taken over: face {pid} (it is no longer in the atlas it was changed in).', {pid}))]);
+  copyNote([t('common.copy_note'),
+    ...copy.left.map(pid => t('tex.copy_left', {pid}))]);
 }
 
 $('btnSubmit').onclick = async () => {
@@ -1254,8 +1232,8 @@ $('btnSubmit').onclick = async () => {
         smaller = smaller || written.smaller;
       }
     }
-    const res = await api('/api/pr', {
-      tile: currentTile.code,
+    const res = await api('/api/send/tex', {
+      tile: place.tile,
       gid: selected.gid,
       faceCount: changedFaces.size,
       faces: [...changedFaces],   // kept with the copy: the images alone do not say which faces were changed
@@ -1268,24 +1246,19 @@ $('btnSubmit').onclick = async () => {
     whileSending(false);
     submitBlocked = true;   // received: ticking the consent box again cannot send it a second time
     $('modalResult').innerHTML = sentHtml(res) + (smaller
-      ? '<br>' + t('tex.image_fitted', 'The image was adjusted to a size that can be sent.') : '');
+      ? '<br>' + t('tex.image_fitted') : '');
     for (const a of atlases.values()) a.work = null;
     changedFaces.clear();
     postToViewer({ type: 'clearPreviews' });
     renderChangeBar();
-    // Reload (after the send the clone is back where it was, so the original textures are shown)
-    try {   // a failure here must not overwrite the message that the proposal was received
-      const code = currentTile.code, gid = selected.gid;
-      const r2 = await api(`/api/tile/${code}`);
-      currentTile = r2.tile;
-      const b = currentTile.buildings.find(x => x.gid === gid);
-      if (b) selectBuilding(b, true);
-    } catch (_) { /* the display stays as it is */ }
+    updateUrl();   // the copy is no longer named
+    // Load the building again (after the send the clone is back where it was, so the original textures are shown)
+    await openBuilding();
   } catch (e) {
     whileSending(false);
     earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
     $('modalResult').innerHTML = '<span style="color:var(--danger)">' +
-      t('tex.pr_error', '❌ {msg}', { msg: esc(e.message) }) + '</span>';
+      t('tex.pr_error', { msg: esc(e.message) }) + '</span>';
     if (e.noAnswer) submitBlocked = true;   // the consent box cannot turn Send on again; a newly opened dialog can
     $('btnSubmit').disabled = submitBlocked;
   }
@@ -1621,8 +1594,7 @@ function camReset() {
 }
 
 $('btnCamera').onclick = async () => {
-  selectedFace = null; selectedWall = null;
-  hideEditor(); renderFaces();
+  select(null);
   $('camEditor').style.display = 'block';
   postToViewer({ type: 'vertexMode', on: true });
   syncCameraMarkers();
@@ -1631,7 +1603,7 @@ $('btnCamera').onclick = async () => {
   if (f0) camOrigin = [f0.ring3d[0][0], f0.ring3d[0][1]];
   // Fetch full-face geometry for occlusion computation
   try {
-    const res = await api(`/api/building/${currentTile.code}/${encodeURIComponent(selected.gid)}`);
+    const res = await api(`/api/building/${encodeURIComponent(place.tile)}/${encodeURIComponent(selected.gid)}`);
     camGeom = (res.building.lod2 || []).map(f => ({
       pid: f.id, ptsm: f.pts.map(camLL2m),
     }));
@@ -1639,7 +1611,7 @@ $('btnCamera').onclick = async () => {
     for (const f of camGeom) for (const p of f.ptsm) {
       if (camZmin === null || p[2] < camZmin) camZmin = p[2];
     }
-  } catch (e) { alert(t('tex.geom_error', 'Failed to load geometry: ') + e.message); camReset(); }
+  } catch (e) { alert(t('tex.geom_error') + e.message); camReset(); }
 };
 $('btnCamClose').onclick = camReset;
 
@@ -1682,7 +1654,7 @@ window.addEventListener('message', ev => {
   if (m.type === 'vertexPick' && $('camEditor').style.display !== 'none') {
     camPending3D = camLL2m(m.pt);
     camPendingPoint = m.pt.slice();
-    camPendingKind = m.kind === 'center' ? t('tex.face_center', 'face center') : t('tex.corner_vertex', 'corner (vertex)');
+    camPendingKind = m.kind === 'center' ? t('tex.face_center') : t('tex.corner_vertex');
     // Warn prominently for bottom vertices (the model's wall bottom = directly below the eave corner; with overhanging eaves it differs from the real wall base)
     $('camBaseWarn').style.display =
       (m.kind !== 'center' && camZmin !== null && camPending3D[2] <= camZmin + 0.75)
@@ -1728,16 +1700,14 @@ function camDraw() {
   // Status display
   const st = camPending3D
     ? '<b style="color:#d97706">' + t('tex.cam_click_pending',
-        '→ In the photo, click the {kind} shown large and orange in the 3D view',
         { kind: camPendingKind }) + '</b>'
-    : t('tex.cam_pick_marker', 'Click a marker in the 3D view (<b style="color:#b8860b">yellow = corner</b>, <b style="color:#d97706">orange = face center</b>; matched points keep the same number in the photo and the 3D view)');
+    : t('tex.cam_pick_marker');
   $('camPairs').innerHTML =
-    t('tex.cam_pairs_count', 'Matched points: {n} pairs (6 or more enable alignment) ',
+    t('tex.cam_pairs_count',
       { n: camPairs.length }) +
     camPairs.map((_, i) => `<a href="#" data-i="${i}" class="delPair">✕${i + 1}</a>`).join(' ') +
     `<br>${st}` +
     (camP ? '<br>' + t('tex.cam_solved',
-        'Aligned: reprojection error {err}px (fine if the cyan wireframe overlaps the building; add matched points if it is off)',
         { err: camReprojError(camP, camPairs).toFixed(1) }) : '');
   document.querySelectorAll('.delPair').forEach(a => a.onclick = e => {
     e.preventDefault();
@@ -1769,11 +1739,10 @@ $('camCanvas').addEventListener('pointerdown', ev => {
 
 $('btnCamSolve').onclick = () => {
   const P = dltSolve(camPairs);
-  if (!P) { alert(t('tex.solve_failed', 'Alignment failed (check that the points are not all on one line or in one plane)')); return; }
+  if (!P) { alert(t('tex.solve_failed')); return; }
   const err = camReprojError(P, camPairs);
   camP = P;
   if (err > 20) alert(t('tex.reproj_error_large',
-    'The reprojection error is rather large ({err}px). Add or re-check matched points',
     { err: err.toFixed(1) }));
   camDraw();
 };
@@ -1787,10 +1756,10 @@ $('btnCamCandidates').onclick = () => {
   const camSrc = document.createElement('canvas');
   camSrc.width = pw; camSrc.height = ph;
   camSrc.getContext('2d').drawImage(camPhoto, 0, 0);
-  toneCorrect(camSrc, 'B', replacedTarget(faces.filter(f => f.editable)));
+  toneCorrect(camSrc, 'B', replacedTarget(faces));
   camCandidates = [];
   for (const f of faces) {
-    if (!f.editable || !f.ring3d) continue;
+    if (!f.ring3d) continue;
     const ptsm = f.ring3d.map(camLL2m);
     const proj = ptsm.map(p => camProject(camP, p));
     if (proj.some(q => q[2] <= 0)) continue;  // behind the camera
@@ -1865,17 +1834,17 @@ function camRenderCandidates() {
   const box = $('camFaces');
   if (!camCandidates.length) {
     box.innerHTML = '<span style="color:var(--muted)">' +
-      t('tex.no_visible_faces', 'No editable faces visible in the photo were found') + '</span>';
+      t('tex.no_visible_faces') + '</span>';
     $('camApplyBar').style.display = 'none';
     return;
   }
   camCandidates.sort((a, b) => b.coverage - a.coverage);
   box.innerHTML = '<b style="font-size:12px">' +
-    t('tex.candidates_title', 'Paste candidates (visible share; check the preview in the 3D view)') + '</b><br>' +
+    t('tex.candidates_title') + '</b><br>' +
     camCandidates.map((c, i) =>
       `<label style="display:inline-block; margin:3px 10px 3px 0; font-size:12px;">
          <input type="checkbox" data-i="${i}" ${c.checked ? 'checked' : ''}>
-         ${t('tex.candidate_face', 'Face {n} ({p}%)',
+         ${t('tex.candidate_face',
              { n: faces.indexOf(faceByPid.get(c.pid)) + 1, p: Math.round(c.coverage * 100) })}
        </label>`).join('');
   box.querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => {
@@ -1902,7 +1871,6 @@ $('btnCamApply').onclick = () => {
   renderFaces();
   renderChangeBar();
   if (applied) alert(t('tex.applied_n_faces',
-    'Applied to {n} faces (before sending the proposal you can add more from another photo)',
     { n: applied }));
 };
 

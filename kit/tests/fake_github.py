@@ -116,6 +116,7 @@ class FakeGitHub:
         self._held = None            # events of a request that is still being carried out
         self.following: list = []    # while the workflow runs for an event: the events of the same request that come after it
         self.out_of_order = ""       # a part of a path: calls to it are answered 502
+        self.calls: list = []        # every request as (method, path), answered or not
         self.add_user("bot-token", "github-actions[bot]", 41898282, role="bot", type="Bot")
 
     def add_user(self, token: str, login: str, user_id: int, role: str = "none", type: str = "User",
@@ -125,6 +126,7 @@ class FakeGitHub:
 
     # ---- the transport -------------------------------------------------------
     def call(self, path: str, token: str, method: str = "GET", payload=None):
+        self.calls.append((method, path))
         if method != "GET" and (path != "/graphql" or "mutation" in (payload or {}).get("query", "")):
             if self.writes_left is not None:
                 if self.writes_left <= 0:
@@ -399,6 +401,7 @@ class FakeGitHub:
             return 404, {"message": "Not Found"}
         if user["role"] not in MAY_WRITE:
             return 403, {"message": "Resource not accessible by personal access token"}
+        node.update({key: payload[key] for key in ("title", "body") if key in payload})
         if payload.get("state") == "closed" and node["state"] == "open":
             self.close_pull(node["number"], merged=False)
         return 200, self._view(node)

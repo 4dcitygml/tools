@@ -5,9 +5,12 @@ is not sent a second time.
 """
 from __future__ import annotations
 
+import email.utils
 import http.client
 import os
 import sys
+
+import pytest
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
@@ -47,8 +50,8 @@ def test_whatever_breaks_on_the_way_is_this_clients_error():
     import http.client
     w = Intake()
     calls: list = []
-    unlucky = w.client("t-ann")
     for broken in (http.client.IncompleteRead(b""), http.client.BadStatusLine("x"), http.client.RemoteDisconnected("closed")):
+        unlucky = w.client("t-ann")                     # one client is one action: its waits add up
         def lost(path, token, method="GET", payload=None, broken=broken):
             calls.append(method)
             raise broken
@@ -59,6 +62,8 @@ def test_whatever_breaks_on_the_way_is_this_clients_error():
             raise AssertionError("no error")
         except gh_client.GitHubError as told:
             assert "connection failed" in str(told) and told.unanswered and calls == ["POST"]     # not known whether it arrived
+        unlucky = w.client("t-ann")
+        unlucky.call = lost
         refused(lambda: unlucky.rest("GET", "/user"), "connection")
         assert calls == ["POST"] + ["GET"] * 5
 
@@ -168,6 +173,8 @@ def test_an_answer_that_is_not_json_is_an_error_with_a_sentence_and_ends_no_list
     cut = w.client("t-ann")
     cut.call = _scripted([(200, gh_client.NOT_JSON, {})] * 15, seen)
     refused(lambda: cut.rest("GET", "/user"), "not JSON")
+    cut = w.client("t-ann")                             # one client is one action: its waits add up
+    cut.call = _scripted([(200, gh_client.NOT_JSON, {})] * 15, seen)
     refused(lambda: list(cut.pages("/repos/a/b/issues/1/comments")), "not JSON")        # a listing is never ended as if whole
     cut.call = _scripted([(200, gh_client.NOT_JSON, {})], seen)
     refused(lambda: cut.rest("PATCH", "/repos/a/b/issues/1", {"state": "closed"}), "not JSON")    # a write: done, and not retried
@@ -212,3 +219,94 @@ def test_a_read_is_tried_again_after_a_bad_gateway_or_a_reset_and_a_write_never(
     always.call = _scripted([(502, {"message": "Bad Gateway"}, {})] * 9, seen)
     refused(lambda: always.rest("GET", "/user"), "502 Bad Gateway")
     assert len(seen) == 5                                          # bounded
+
+
+class _Clock:
+    """The tests' clock and sleep: a sleep moves the clock on and is written down; nothing really waits."""
+    def __init__(self):
+        self.now, self.slept = 1_800_000_000.0, []
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def time(self):
+        return self.now
+
+
+def _answering(*answers, **options):
+    """A client whose requests get `answers` (status, headers) in turn; (client, clock, the methods asked). A client of
+    the tools (LONGEST_WAIT) unless `longest` is given (None: a workflow's)."""
+    options.setdefault("longest", gh_client.LONGEST_WAIT)
+    clock, asked, left = _Clock(), [], list(answers)
+
+    def call(path, token, method="GET", payload=None):
+        asked.append(method)
+        status, heads = left.pop(0)
+        return status, ({"login": "ann", "number": 1} if status < 300 else {"message": "slow down"}), heads
+    return gh_client.GitHub("t", call=call, sleep=clock.sleep, clock=clock.time, **options), clock, asked
+
+
+def test_a_pause_asked_in_seconds_as_a_date_or_until_the_reset_is_kept():
+    gh, clock, _ = _answering((429, {"retry-after": "7"}), (200, {}))
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [7.0]
+    gh, clock, _ = _answering((429, {"retry-after": email.utils.formatdate(_Clock().now + 30, usegmt=True)}), (200, {}))
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [30.0]
+    gh, clock, _ = _answering((403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(_Clock().now) + 20)}), (200, {}))
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [20.0]
+    gh, clock, _ = _answering((429, {"retry-after": "soon"}), (200, {}))      # unreadable: GitHub's documented minute
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [60.0]
+
+
+def test_one_action_waits_at_most_a_minute_in_all_then_stops_and_asks_nothing_more():
+    gh, clock, asked = _answering((429, {"retry-after": "61"}))
+    try:
+        gh.rest("GET", "/user")
+        raise AssertionError("a pause past the limit was waited")
+    except gh_client.GitHubBusy as exc:
+        assert isinstance(exc, gh_client.GitHubError) and exc.status == 429 and not exc.unanswered
+    assert clock.slept == [] and asked == ["GET"]
+    gh, clock, asked = _answering((429, {"retry-after": "40"}), (429, {"retry-after": "30"}), (200, {}))
+    refused(lambda: gh.rest("GET", "/user"), "slow down")
+    assert clock.slept == [40.0] and asked == ["GET", "GET"]
+    refused(lambda: gh.rest("GET", "/user"), "slow down")                   # the action has stopped: nothing is asked
+    assert asked == ["GET", "GET"]
+
+
+def test_the_pause_between_writes_counts_toward_the_minute():
+    gh, clock, asked = _answering((201, {}), (201, {}), (201, {}), pause=30)
+    gh.rest("POST", f"/repos/{REPO}/issues", {"title": "x"})
+    gh.rest("POST", f"/repos/{REPO}/issues", {"title": "y"})
+    refused(lambda: gh.rest("POST", f"/repos/{REPO}/issues", {"title": "z"}), "slow down")
+    assert clock.slept == [30.0, 30.0] and asked == ["POST", "POST"]
+
+
+def test_a_check_that_is_not_asked_again_still_keeps_a_pause_github_asks_for():
+    gh, clock, asked = _answering((429, {"retry-after": "3"}), (200, {}), again=False)
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [3.0]
+    gh, clock, asked = _answering((502, {}), again=False)
+    refused(lambda: gh.rest("GET", "/user"), "502")
+    assert clock.slept == [] and asked == ["GET"]
+
+
+def test_every_request_names_the_tools_and_one_timeout(monkeypatch):
+    seen = {}
+
+    def opened(req, timeout):
+        seen.update(agent=req.get_header("User-agent"), timeout=timeout)
+        raise ConnectionError("no network in a test")
+    monkeypatch.setattr(gh_client, "_open", opened)
+    with pytest.raises(ConnectionError):
+        gh_client.exchange("https://example.invalid/x")
+    assert seen == {"agent": "4dcitygml-tools", "timeout": gh_client.TIMEOUT}
+
+
+def test_a_workflows_client_has_no_limit_and_waits_a_minute_for_a_spent_limit_as_before():
+    gh, clock, _ = _answering((429, {"retry-after": "120"}), (429, {"retry-after": "90"}), (200, {}), longest=None)
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [120.0, 90.0]
+    reset = str(int(_Clock().now) + 1800)
+    gh, clock, _ = _answering((403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}), (200, {}), longest=None)
+    assert gh.rest("GET", "/user")["login"] == "ann" and clock.slept == [60.0]
+    gh, clock, _ = _answering((403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}))     # the tools: stop at once
+    refused(lambda: gh.rest("GET", "/user"), "slow down")
+    assert clock.slept == []

@@ -13,11 +13,12 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+
+from tests.machine import only_on
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "install" / "release" / "citygml.sh"
@@ -39,11 +40,13 @@ def latest_json(path: Path, tag: str, sha: str, **extra):
                                             "digest": f"sha256:{sha}"}], **extra}), encoding="utf-8")
 
 
-@unittest.skipUnless(sys.platform == "darwin", "macOS launcher")
+@only_on("macos", "the per-user launcher is the macOS one")
 class TestLauncher(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
+        self.home = self.tmp / "home"        # the scripts' HOME: an empty folder, not the computer's
+        self.home.mkdir()
         self.tools = self.tmp / "tools"
         self.asset = self.tmp / "asset.zip"
         self.sha = make_asset(self.asset)
@@ -54,7 +57,7 @@ class TestLauncher(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_script(self, *args, **env_over):
-        env = dict(os.environ, CITYGML_TOOLS_DIR=str(self.tools), CITYGML_RELEASES_JSON=str(self.rel),
+        env = dict(os.environ, HOME=str(self.home), CITYGML_TOOLS_DIR=str(self.tools), CITYGML_RELEASES_JSON=str(self.rel),
                    CITYGML_ASSET_FILE=str(self.asset), CITYGML_NO_EXEC="1", LANG="en_US.UTF-8")
         env.update(env_over)
         return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env)
@@ -62,7 +65,7 @@ class TestLauncher(unittest.TestCase):
     def run_one_line(self, *args, **env_over):
         """The README's one-line command: the script text runs through `bash -c`, so no file
         stands behind it (BASH_SOURCE is empty), exactly as with curl."""
-        env = dict(os.environ, CITYGML_TOOLS_DIR=str(self.tools), CITYGML_RELEASES_JSON=str(self.rel),
+        env = dict(os.environ, HOME=str(self.home), CITYGML_TOOLS_DIR=str(self.tools), CITYGML_RELEASES_JSON=str(self.rel),
                    CITYGML_ASSET_FILE=str(self.asset), CITYGML_NO_EXEC="1", LANG="en_US.UTF-8")
         env.update(env_over)
         return subprocess.run(["bash", "-c", SCRIPT.read_text(encoding="utf-8"), "--", *args],
@@ -206,7 +209,7 @@ class TestLauncher(unittest.TestCase):
     # ---- the bootstrap at install-v1 (W8): it fetches the latest release's installer and runs it ----
 
     def run_bootstrap(self, *args, **env_over):
-        env = dict(os.environ, CITYGML_TOOLS_DIR=str(self.tools), CITYGML_RELEASES_JSON=str(self.rel),
+        env = dict(os.environ, HOME=str(self.home), CITYGML_TOOLS_DIR=str(self.tools), CITYGML_RELEASES_JSON=str(self.rel),
                    CITYGML_ASSET_FILE=str(self.asset), CITYGML_NO_EXEC="1", LANG="en_US.UTF-8",
                    CITYGML_INSTALLER_URL=SCRIPT.as_uri())
         env.update(env_over)

@@ -27,60 +27,60 @@
 function row(k, v) { return `<tr><th>${k}</th><td>${v}</td></tr>`; }
 async function load() {
   const s = await api('/api/settings');
-  const acct = s.login ? `<b>@${esc(s.login)}</b>` : t('hub.settings_no_account', '(no account chosen)');
+  const acct = s.login ? `<b>@${esc(s.login)}</b>` : t('hub.settings_no_account');
   const idn = s.identity || {};
   const mi = s.machineIdentity || {};
   const u = s.update || {};
   let updateText = '';
-  if (u.available && u.fetch && u.fetch.state === 'done') updateText = t('hub.update_ready', '{tag} is ready. It will be used from the next start.', {tag: esc(u.latest)});
-  else if (u.available) updateText = t('hub.update_available', 'A newer version of the editing tools is available: {tag}', {tag: esc(u.latest)}) + ` — <a href="/">${t('hub.settings_update_on_dashboard', 'get it from the hub')}</a>`;
-  else if (u.checked && !u.error) updateText = t('hub.settings_up_to_date', 'This is the newest version.');
-  else updateText = t('hub.settings_update_unknown', 'Could not check for a newer version (offline?). It is checked again at the next start.');
+  if (u.available && u.fetch && u.fetch.state === 'done')
+    updateText = `<span id="updateText">${t('hub.update_ready', {tag: esc(u.fetch.tag || u.latest)})} <button onclick="restartTools($('updateText'))">${t('hub.restart')}</button></span>`;
+  else if (u.available) updateText = t('hub.update_available', {tag: esc(u.latest)}) + ` — <a href="/">${t('hub.settings_update_on_dashboard')}</a>`;
+  else if (u.checked && !u.error) updateText = t('hub.settings_up_to_date');
+  else updateText = t('hub.settings_update_unknown');
   $('body').innerHTML = `
-    <h2>${t('hub.settings_city_section', 'This city')}</h2>
+    <h2>${t('hub.settings_city_section')}</h2>
     <table class="kv">
-      ${row(t('hub.settings_city', 'City'), esc(s.city || ''))}
-      ${row(t('hub.settings_account', 'GitHub account'), acct + ' ' +
-        (s.login ? `<button onclick="changeAccount()">${t('hub.settings_change', 'Change')}</button><button class="danger" onclick="disconnect()">${t('hub.settings_disconnect', 'Disconnect')}</button>`
-                 : `<button onclick="location.href='/'">${t('hub.settings_choose', 'Choose')}</button>`))}
-      ${row(t('hub.settings_clone', 'Data folder on this computer'), `<code>${esc(s.clone || '')}</code>`)}
-      ${row(t('hub.settings_identity', 'Name used in your edits'), (idn.name || idn.email) ? `${esc(idn.name)} &lt;${esc(idn.email)}&gt;` : t('hub.settings_identity_unset', '(written when an account is chosen)'))}
-      ${row(t('hub.settings_machine_identity', 'Git identity of this computer (not used here)'), (mi.name || mi.email) ? `${esc(mi.name)} &lt;${esc(mi.email)}&gt;` : t('hub.legacy_none', '(not set)'))}
+      ${row(t('hub.settings_city'), esc(s.city || ''))}
+      ${row(t('hub.settings_account'), acct + ' ' +
+        (s.login ? `<button onclick="changeAccount()">${t('hub.settings_change')}</button><button class="danger" onclick="disconnect()">${t('hub.settings_disconnect')}</button>`
+                 : `<button onclick="location.href='/'">${t('hub.settings_choose')}</button>`))}
+      ${row(t('hub.settings_clone'), `<code>${esc(s.clone || '')}</code>`)}
+      ${row(t('hub.settings_identity'), (idn.name || idn.email) ? `${esc(idn.name)} &lt;${esc(idn.email)}&gt;` : t('hub.settings_identity_unset'))}
+      ${row(t('hub.settings_machine_identity'), (mi.name || mi.email) ? `${esc(mi.name)} &lt;${esc(mi.email)}&gt;` : t('hub.legacy_none'))}
     </table>
-    <h2>${t('hub.settings_tools_section', 'The editing tools')}</h2>
+    <h2>${t('hub.settings_tools_section')}</h2>
     <table class="kv">
-      ${row(t('hub.stat_version', 'Version'), esc(s.hubTag || '') + ' <span class="muted">' + updateText + '</span>')}
-      ${row(t('hub.settings_icon', 'Desktop icon'), `<button onclick="makeShortcut()">${t('hub.shortcut_make', 'Create a desktop icon for this city')}</button><span id="shortcutResult" class="muted"></span>`)}
-      ${row(t('hub.settings_tools_dir', 'Tools folder'), `<code>${esc((s.paths || {}).tools || '')}</code>`)}
-      ${row(t('hub.settings_config_file', 'Settings file'), `<code>${esc((s.paths || {}).config || '')}</code>`)}
-      ${row(t('hub.settings_auth_dir', 'Saved connections'), `<code>${esc((s.paths || {}).auth || '')}</code>`)}
+      ${row(t('hub.stat_version'), esc(s.hubTag || '') + ' <span class="muted">' + updateText + '</span>')}
+      ${row(t('hub.settings_icon'), `<button onclick="makeShortcut()">${t('hub.shortcut_make')}</button><span id="shortcutResult" class="muted"></span>`)}
+      ${row(t('hub.settings_tools_dir'), `<code>${esc((s.paths || {}).tools || '')}</code>`)}
+      ${row(t('hub.settings_config_file'), `<code>${esc((s.paths || {}).config || '')}</code>`)}
+      ${row(t('hub.settings_auth_dir'), `<code>${esc((s.paths || {}).auth || '')}</code>`)}
     </table>
-    <h2>${t('hub.settings_accounts_section', 'Accounts saved on this computer')}</h2>
+    <h2>${t('hub.settings_accounts_section')}</h2>
     ${(s.accounts || []).length ? `<table class="kv">${s.accounts.map(a => row('@' + esc(a.login),
-      `<span class="muted">${esc(a.name || '')}</span> <button class="danger" onclick="deleteAccount('${esc(a.login)}')">${t('hub.settings_delete_account', 'Delete')}</button>`)).join('')}</table>`
-      : `<p class="muted">${t('hub.settings_no_accounts', 'None.')}</p>`}
-    <p class="muted">${t('hub.settings_accounts_note', 'Deleting removes the connection key from this computer only. To revoke it on GitHub as well: Settings → Applications → Authorized OAuth Apps.')}</p>
-    <h2>${t('hub.settings_reset_section', 'Start over')}</h2>
-    <p><button class="danger" onclick="forgetCity()">${t('hub.settings_forget', 'Forget the account choice for this city')}</button>
-      <span class="muted">${t('hub.settings_forget_note', 'The account choice for this city is forgotten. The registration of the data folder and the copies of what you sent stay; the next start asks for an account.')}</span></p>
-    <h2>${t('hub.settings_uninstall_section', 'Removing the tools')}</h2>
+      `<span class="muted">${esc(a.name || '')}</span> <button class="danger" onclick="deleteAccount('${esc(a.login)}')">${t('hub.settings_delete_account')}</button>`)).join('')}</table>`
+      : `<p class="muted">${t('hub.settings_no_accounts')}</p>`}
+    <p class="muted">${t('hub.settings_accounts_note')}</p>
+    <h2>${t('hub.settings_reset_section')}</h2>
+    <p><button class="danger" onclick="forgetCity()">${t('hub.settings_forget')}</button>
+      <span class="muted">${t('hub.settings_forget_note')}</span></p>
+    <h2>${t('hub.settings_uninstall_section')}</h2>
     <div class="note">${t('hub.settings_uninstall_body',
-      'Close the tools, then delete: the tools folder <code>{tools}</code> (the programs and the launcher), any desktop icons you created (they are only shortcuts), the saved connections <code>{auth}</code> and the settings file <code>{config}</code>. Your data folder <code>{clone}</code> holds your edits — delete it only when nothing is left to send. On GitHub, revoke the tool under Settings → Applications → Authorized OAuth Apps; the proposals you sent stay on GitHub.',
       {tools: esc((s.paths || {}).tools || ''), auth: esc((s.paths || {}).auth || ''), config: esc((s.paths || {}).config || ''), clone: esc(s.clone || '')})}</div>`;
 }
 async function changeAccount() { await api('/api/auth/disconnect', {}); location.href = '/'; }
 async function disconnect() {
-  if (!confirm(t('hub.settings_disconnect_confirm', 'Disconnect this account from this city and delete its connection key from this computer?'))) return;
+  if (!confirm(t('hub.settings_disconnect_confirm'))) return;
   await api('/api/auth/disconnect', {delete: true}); location.href = '/';
 }
 async function deleteAccount(login) {
-  if (!confirm(t('hub.settings_delete_account_confirm', 'Delete the saved connection of @{login} from this computer?', {login}))) return;
-  try { await api('/api/accounts/delete', {login}); $('msg').textContent = t('hub.settings_deleted', 'Deleted.'); }
+  if (!confirm(t('hub.settings_delete_account_confirm', {login}))) return;
+  try { await api('/api/accounts/delete', {login}); $('msg').textContent = t('hub.settings_deleted'); }
   catch (e) { $('msg').textContent = e.message; }
   load();
 }
 async function forgetCity() {
-  if (!confirm(t('hub.settings_forget_confirm', 'Forget the account choice for this city on this computer? The data folder and the copies of what you sent are kept.'))) return;
+  if (!confirm(t('hub.settings_forget_confirm'))) return;
   await api('/api/settings/forget', {}); location.href = '/';
 }
 load();

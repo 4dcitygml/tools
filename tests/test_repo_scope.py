@@ -9,49 +9,33 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-from scripts import repo_scope as rs  # noqa: E402
-
-GIT = shutil.which("git")
-
-
-def git(*args, cwd):
-    return subprocess.run([GIT, *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+from scripts import repo_scope as rs
+from tests.repos import GitRepo, git
+from tests.support import REPO_ROOT
 
 
 def tools_repository(path: Path) -> "tuple[str, str, str]":
     """A tools repository as git lists its tags (T11): an annotated tools-v tag, a lightweight one,
     and a hub-v tag that is no tools release. -> (annotated commit, lightweight commit, hub commit)."""
-    git("init", "-q", cwd=path)
-    git("config", "user.email", "t@example.com", cwd=path)
-    git("config", "user.name", "t", cwd=path)
-    shas = []
-    for name in ("one", "two", "three"):
-        git("commit", "-q", "--allow-empty", "-m", name, cwd=path)
-        shas.append(git("rev-parse", "HEAD", cwd=path))
-    git("tag", "-a", "tools-v1.2.0", shas[0], "-m", "release", cwd=path)
-    git("tag", "tools-v1.2.1", shas[1], cwd=path)
-    git("tag", "-a", "hub-v1.2.0", shas[2], "-m", "hub", cwd=path)
+    repo = GitRepo(path)
+    shas = [repo.commit(name) for name in ("one", "two", "three")]
+    git(path, "tag", "-a", "tools-v1.2.0", shas[0], "-m", "release")
+    git(path, "tag", "tools-v1.2.1", shas[1])
+    git(path, "tag", "-a", "hub-v1.2.0", shas[2], "-m", "hub")
     return shas[0], shas[1], shas[2]
 
 
-@unittest.skipUnless(GIT, "git not available")
 class TestRepoScope(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name)
-        git("init", "-q", "-b", "main", str(self.repo), cwd=self.repo)
-        git("config", "user.email", "t@example.invalid", cwd=self.repo)
-        git("config", "user.name", "t", cwd=self.repo)
+        self.made = GitRepo(self.repo)
         (self.repo / "4dcitygml.json").write_text(json.dumps({"repo": "o/r", "data_dirs": ["lod2_citygml"], "logo": "logo.png"}))
         (self.repo / "lod2_citygml").mkdir()
         (self.repo / "lod2_citygml" / "a.gml").write_text("<x/>")
@@ -60,9 +44,8 @@ class TestRepoScope(unittest.TestCase):
             "name: x\nenv:\n  CITYGML_TOOLS_REF: " + "0" * 40 + "   # tools-v1.1.0\njobs: {}\n")
         (self.repo / "docs").mkdir()
         (self.repo / "docs" / "guide.md").write_text("hi")
-        git("add", "-A", cwd=self.repo)
-        git("commit", "-qm", "base", cwd=self.repo)
-        self.base = git("rev-parse", "HEAD", cwd=self.repo)
+        git(self.repo, "add", "-A")
+        self.base = self.made.commit("base")
         self._tmp2 = tempfile.TemporaryDirectory()
         self.ok, self.light, self.bad = tools_repository(Path(self._tmp2.name))
         os.environ["CITYGML_TOOLS_GIT_URL"] = self._tmp2.name
@@ -87,9 +70,8 @@ class TestRepoScope(unittest.TestCase):
             else:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(text)
-        git("add", "-A", cwd=self.repo)
-        git("commit", "-qm", message, cwd=self.repo)
-        return git("rev-parse", "HEAD", cwd=self.repo)
+        git(self.repo, "add", "-A")
+        return self.made.commit(message)
 
     def _rows(self, head, labels=()):
         files = rs.changed_files(self.repo, self.base, head)
@@ -141,9 +123,8 @@ class TestRepoScope(unittest.TestCase):
         target = self.repo / "lod2_citygml" / "a.gml"
         target.unlink()
         target.symlink_to("../install/start-mac.command")
-        git("add", "-A", cwd=self.repo)
-        git("commit", "-qm", "link", cwd=self.repo)
-        head = git("rev-parse", "HEAD", cwd=self.repo)
+        git(self.repo, "add", "-A")
+        head = self.made.commit("link")
         self.assertIn("lod2_citygml/a.gml", self._rows(head))
 
     def declare(self, **keys) -> dict:
@@ -217,8 +198,7 @@ class TestRepoScope(unittest.TestCase):
     def test_removing_files_is_always_accepted(self):
         # A11: a deleted file cannot run — retiring install/ scripts or a workflow needs no label.
         (self.repo / "install").mkdir(); (self.repo / "install" / "start-mac.command").write_text("#!/bin/bash")
-        git("add", "-A", cwd=self.repo); git("commit", "-qm", "add install", cwd=self.repo)
-        self.base = git("rev-parse", "HEAD", cwd=self.repo)
+        git(self.repo, "add", "-A"); self.base = self.made.commit("add install")
         head = self._commit({".github/workflows/pr-analysis.yml": None, "install/start-mac.command": None})
         rows = self._rows(head)
         self.assertTrue(rows[".github/workflows/pr-analysis.yml"]["ok"])
@@ -255,7 +235,7 @@ class TestSharedGit(unittest.TestCase):
     def test_text_bytes_strip_and_error(self):
         from scripts.repo_git import GitError, git
         with tempfile.TemporaryDirectory() as d:
-            subprocess.run([GIT, "init", "-q", d], check=True)
+            GitRepo(d)
             self.assertEqual(git(d, "rev-parse", "--is-inside-work-tree"), "true\n")
             self.assertEqual(git(d, "rev-parse", "--is-inside-work-tree", strip=True), "true")
             self.assertEqual(git(d, "rev-parse", "--is-inside-work-tree", binary=True), b"true\n")

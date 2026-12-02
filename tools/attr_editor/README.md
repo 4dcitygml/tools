@@ -7,13 +7,8 @@ existing CI and GitHub).
 
 ## Launch
 
-Just launch it from inside this clone (`--repo` is auto-detected. The only dependency
-is Python 3.9+. On macOS it runs as-is with the python3 bundled in the Command Line
-Tools):
-
-```bash
-python3 tools/attr_editor/app.py        # → opens http://localhost:8765
-```
+The editor is a page of the hub's local server (`/attr/`): start the hub
+(`python3 tools/hub/app.py --repo <clone>` from a checkout) and press "Open".
 
 > **For residents and city staff**: the editor is started from the hub, which the
 > one-line command in your city's README installs (see the hub's README). The hub
@@ -21,7 +16,7 @@ python3 tools/attr_editor/app.py        # → opens http://localhost:8765
 > editor with it. There is no separate download of the editor any more (the earlier
 > standalone zips were retired with hub-v1.2).
 
-- The UI loads Leaflet / Cesium from CDNs (everything except map tiles works offline).
+- The UI loads Leaflet and three.js (0.160.0) from CDNs (everything except map tiles works offline).
 - The change proposal is a commit that the kit (`kit/`) sends to the city as an issue
   carrying it as a git bundle, with the account the hub recorded for the city
   (`~/.citygml/auth/<login>.json`); the computer's own GitHub sign-ins are never used.
@@ -77,7 +72,7 @@ values-only change proposal cannot be created.
 |---|---|
 | `app.py` | Local HTTP server (GML parsing, JSON API, leaf-value replacement, commit, the send through the kit) |
 | `index.html` | 2D map + attribute panel + editing + send UI |
-| `viewer.html` | Single-building 3D view with Cesium (`?tile=<mesh>&bid=<gml:id>`) |
+| `viewer.html` | Single-building 3D view with three.js, on the city's basemap (3x3 tiles, and 3x3 three zooms lower around them) (`?tile=<mesh>&bid=<gml:id>`) |
 
 - Mesh selection is intentionally explicit: the user clicks a mesh frame before its
   building footprints are loaded. Panning or zooming the map does not automatically

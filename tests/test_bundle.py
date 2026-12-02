@@ -6,14 +6,15 @@ here against the source tree means a rename in the code that would break the rel
 caught by pytest, not by a red release job."""
 from __future__ import annotations
 
-import importlib.util
 import re
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
-from tests.support import REPO_ROOT
+from tests.citygml import building, city_model
+from tests.repos import git
+from tests.support import REPO_ROOT, clone_author, load_app
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-hub.yml"
 
@@ -26,15 +27,8 @@ def unpacked(tmp) -> Path:
     return Path(tmp, build_bundle.LIB)
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-build_bundle = load("build_bundle")
-verify_bundle = load("verify_bundle")
+build_bundle = load_app("build_bundle", "scripts/build_bundle.py")
+verify_bundle = load_app("verify_bundle", "scripts/verify_bundle.py")
 
 
 def stub_portable(folder: Path) -> Path:
@@ -108,7 +102,7 @@ class TestManifest(unittest.TestCase):
         archive_names = {arc for _, arc, _ in build_bundle.manifest(REPO_ROOT, "macos")}
         for page in (REPO_ROOT / "tools" / "hub").glob("*.html"):
             self.assertIn(f"{build_bundle.LIB}/{page.name}", archive_names)
-        for rel in ("hub.py", "city_screen.py", "session.py", "preset.json", "operator_explanation.py", "runtime.py", "common.js", "accounts.py",
+        for rel in ("hub.py", "city_screen.py", "session.py", "older_hub.py", "preset.json", "runtime.py", "common.js", "accounts.py",
                     "git_sync.py", "shortcuts.py", "scripts/__init__.py", "scripts/pr_markers.py",
                     "scripts/pr_reason.py", "scripts/building_identity.py", "scripts/citygml_dialect.py", "scripts/citygml_faces.py",
                     "scripts/codelists.py", "scripts/safe_xml.py", "scripts/citygml_xml.py", "scripts/city_declaration.py",
@@ -116,15 +110,20 @@ class TestManifest(unittest.TestCase):
                     "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "attr_editor/app.py", "attr_editor/index.html",
                     "attr_editor/viewer.html", "tex_editor/app.py", "tex_editor/index.html",
                     "i18n/i18n_loader.py", "themes/theme_loader.py", "kit/shared/__init__.py", "kit/shared/gh_client.py",
-                    "kit/proposer/propose.py", "kit/interfaces/handover_app.py", "scripts/intake.py", "kit/issue_stage/city_intake.py",
+                    "kit/proposer/propose.py", "kit/interfaces/handover_app.py", "scripts/intake.py",
                     "kit/issue_stage/issue_screen.py", "kit/interfaces/handover_screen.py"):
             self.assertIn(f"{build_bundle.LIB}/{rel}", archive_names)
+        vendor = REPO_ROOT / "tools" / "vendor"   # the browser libraries, with their licences, unchanged
+        for p in (p for p in vendor.rglob("*") if p.is_file()):
+            self.assertIn(f"{build_bundle.LIB}/vendor/{p.relative_to(vendor).as_posix()}", archive_names)
+        for rel in ("operator_explanation.py", "kit/issue_stage/city_intake.py"):   # the cities' and the city people's code, never run by the hub
+            self.assertNotIn(f"{build_bundle.LIB}/{rel}", archive_names)
         for app in ("common", "hub", "attr_editor", "tex_editor"):   # every catalog, every language
             for lang in build_bundle.supported_languages(REPO_ROOT):
                 self.assertIn(f"{build_bundle.LIB}/i18n/catalogs/{app}/{lang}.json", archive_names)
 
     def test_a_shipped_file_finds_the_scripts_it_calls(self):
-        # D9: tex_editor/tone_battle.py shipped but called scripts/retone_textures.py, which did not
+        # a shipped file that names a script by path ("scripts" / "name.py") finds it in the zip
         entries = build_bundle.manifest(REPO_ROOT, "macos")
         shipped = {Path(arc).name for _, arc, _ in entries}
         missing = {}
@@ -133,8 +132,7 @@ class TestManifest(unittest.TestCase):
                 for name in re.findall(r'"scripts"\s*/\s*"(\w+\.py)"', src.read_text(encoding="utf-8")):
                     if name not in shipped:
                         missing.setdefault(arc, []).append(name)
-        self.assertEqual(missing, {})
-        self.assertNotIn(f"{build_bundle.LIB}/tex_editor/tone_battle.py", {arc for _, arc, _ in entries})
+        self.assertEqual(missing, {}, "shipped files name scripts that are not in the zip")
 
 
     def test_the_kit_travels_with_what_its_send_imports(self):
@@ -171,27 +169,21 @@ class TestWorkflowUsesTheScripts(unittest.TestCase):
         # bundle carries what that needs (the standard library only, no XSD files): a change of one building
         # passes, one that leaves the file malformed fails the format row
         import json, subprocess, sys, tempfile
-        from tests.support import accounts
-        gml = ('<?xml version="1.0" encoding="UTF-8"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" '
-               'xmlns:bldg="http://www.opengis.net/citygml/building/2.0" xmlns:gml="http://www.opengis.net/gml">'
-               '<core:cityObjectMember><bldg:Building gml:id="b1"><bldg:storeysAboveGround>{n}</bldg:storeysAboveGround>'
-               '</bldg:Building></core:cityObjectMember></core:CityModel>')
         with tempfile.TemporaryDirectory() as tmp:
             program = unpacked(tmp)
             city = Path(tmp, "city")
             (city / "data").mkdir(parents=True)
             (city / "4dcitygml.json").write_text('{"data_dirs": ["data"]}', encoding="utf-8")
-            (city / "data" / "t.gml").write_text(gml.format(n=2), encoding="utf-8")
-            git = lambda *args: subprocess.run(["git", "-C", str(city), *args], capture_output=True, text=True, check=True).stdout.strip()
-            git("init", "-q")
-            self.assertTrue(accounts.apply_clone_identity(city, "tester", 1))   # as the editors' clones have it
-            git("add", ".")
-            git("commit", "-qm", "initial")
-            base = git("rev-parse", "HEAD")
+            (city / "data" / "t.gml").write_text(city_model(building("b1", storeys=2)), encoding="utf-8")
+            git(city, "init", "-q")
+            self.assertTrue(clone_author(city, "tester", 1))   # as the editors' clones have it
+            git(city, "add", ".")
+            git(city, "commit", "-qm", "initial")
+            base = git(city, "rev-parse", "HEAD")
             verdicts = {}
-            for name, text in (("good", gml.format(n=3)), ("malformed", gml.format(n=3)[:-5])):
+            for name, text in (("good", city_model(building("b1", storeys=3))), ("malformed", city_model(building("b1", storeys=3))[:-5])):
                 (city / "data" / "t.gml").write_text(text, encoding="utf-8")
-                git("commit", "-qam", "Update attributes (Storeys): 2 → 3\n\nBuilding: b1")
+                git(city, "commit", "-qam", "Update attributes (Storeys): 2 → 3\n\nBuilding: b1")
                 code = (f"import sys, json; sys.modules['lxml'] = sys.modules['xmlschema'] = None; "
                         f"sys.path[:0] = [{str(program / 'scripts')!r}, {str(program)!r}]; import judge_change; "
                         f"rows = judge_change.judge({str(city)!r}, {base!r}, 'HEAD', 'Update building info: Storeys', "
@@ -200,7 +192,7 @@ class TestWorkflowUsesTheScripts(unittest.TestCase):
                 done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=tmp)
                 self.assertEqual(done.returncode, 0, done.stderr[-2000:])
                 verdicts[name] = json.loads(done.stdout)
-                git("reset", "-q", "--hard", base)
+                git(city, "reset", "-q", "--hard", base)
         self.assertEqual({k: v for k, v in verdicts["good"].items() if v not in ("pass", "na")}, {}, verdicts["good"])
         self.assertEqual(verdicts["malformed"]["schema"], "fail")
 

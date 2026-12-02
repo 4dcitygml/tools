@@ -4,7 +4,7 @@
 
 A city clone uses exactly one account: the one recorded for that city in the
 shared settings (`cities[<owner/repo>].login`). Everything that needs GitHub —
-the REST calls, the send of a proposal, the commit identity written into the clone —
+the REST calls, the send of a proposal, the identity of the proposal's commit —
 comes from that account. Nothing is read from, or written to, the computer's own
 Git configuration, its credential helpers or the GitHub CLI unless the person
 explicitly picks "use this computer's GitHub" on the account screen.
@@ -137,7 +137,7 @@ def token_for(login) -> str:
     return str((load_account(login) or {}).get("token") or "")
 
 
-# TEMPORARY (V2 migration): remove in v1.7.0, once every hub has started once on v1.6.
+# Kept by decision (maintainer, 2026-12-01): an account file of v2 may still meet a newer hub.
 def migrate_tokens() -> int:
     """Once at start (as runtime.migrate_config): an account file of an earlier version that
     still carries the token gets it moved into its credential store, the token's one copy, and
@@ -197,7 +197,7 @@ def delete_account(login) -> bool:
     return removed
 
 
-# ---- identity, always written into the clone (never into the computer's configuration) ----
+# ---- identity: given to the commit only (never written into a configuration) ----
 
 def noreply_email(login: str, user_id) -> str:
     """GitHub's noreply address: the one address that is safe to publish in commits."""
@@ -205,38 +205,14 @@ def noreply_email(login: str, user_id) -> str:
     return f"{int(user_id)}+{login}@users.noreply.github.com" if user_id else f"{login}@users.noreply.github.com"
 
 
-def apply_clone_identity(root, login: str, user_id) -> bool:
-    """Write the account's name and noreply address into the clone's OWN config.
-
-    Local config outranks every global or per-directory setting of the computer,
-    so a commit made in this clone is attributed to the account the city uses,
-    whatever the person's other Git work is set up as. Nothing global is touched."""
-    if not runtime.git_exe() or not login:
-        return False
-    try:
-        for key, val in (("user.name", safe_login(login)), ("user.email", noreply_email(login, user_id))):
-            if runtime.git(root, "config", "--local", key, val, timeout=10).returncode != 0:
-                return False
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return False
-    return True
-
-
-def clear_clone_identity(root) -> None:
-    """Remove the account's name from the clone's own config (disconnect / forget)."""
-    if not runtime.git_exe():
-        return
-    for key in ("user.name", "user.email"):
-        try:
-            runtime.git(root, "config", "--local", "--unset", key, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-
-def clone_identity(root) -> dict:
-    """The identity the clone's own config carries (empty strings when not set locally)."""
-    return {key: runtime.git_output(root, "config", "--local", "--get", f"user.{key}", timeout=10)
-            for key in ("name", "email")}
+def commit_identity(login) -> dict:
+    """The name and noreply address a commit of the account carries (empty strings without an account):
+    given to the one git command that writes the commit (the editors' _write_commit), never written into
+    a configuration. Entries an earlier version wrote into a clone's own config are left there; the
+    commit's identity does not read them."""
+    if not login:
+        return {"name": "", "email": ""}
+    return {"name": safe_login(login), "email": noreply_email(login, (load_account(login) or {}).get("id"))}
 
 
 # ---- the city ↔ account binding (shared settings file, runtime.py) ----
@@ -280,8 +256,6 @@ def login_for_clone(root) -> "str | None":
 
 def _global_helper_values() -> list:
     """Every global credential helper for github.com (the key may hold several values)."""
-    if not runtime.git_exe():
-        return []
     try:
         r = runtime.git(None, "config", "--global", "--get-all", "credential.https://github.com.helper", timeout=10)
     except (OSError, subprocess.SubprocessError):
@@ -320,7 +294,7 @@ def legacy_traces() -> dict:
     return traces
 
 
-def migrate_legacy_token(fetch_status=None) -> "str | None":
+def migrate_legacy_token(fetch_status) -> "str | None":
     """Move the single token of earlier versions into an account file.
 
     fetch_status(token) -> (HTTP status, {"login", "id", "name"} or None). Returns the
@@ -331,7 +305,7 @@ def migrate_legacy_token(fetch_status=None) -> "str | None":
     token = str(runtime.read_json(legacy).get("token") or "")
     if not token:
         return None
-    code, user = (fetch_status or runtime.github_user_status)(token)
+    code, user = fetch_status(token)
     login = None
     if user and user.get("login"):
         try:
@@ -352,7 +326,7 @@ def remove_legacy_traces() -> list:
     removed = []
     legacy = runtime.legacy_credentials_path()
     ours = [v for v in _global_helper_values() if _is_our_legacy_helper(v)]
-    if runtime.git_exe() and ours:
+    if ours:   # none without git
         try:
             # only the values that are ours; other helpers on the same key stay
             r = runtime.git(None, "config", "--global", "--unset-all", "credential.https://github.com.helper",
@@ -422,32 +396,3 @@ def machine_token(run=subprocess.run) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
-
-
-# ---- the process environment: nothing from the person's shell may steer git ----
-
-GIT_ENV_OVERRIDES = (
-    # identity: these outrank every config file, so the clone-local noreply name would be lost
-    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL",
-    # credentials: an askpass program (VS Code's terminal sets one) can answer with the
-    # computer's GitHub sign-in even though the credential helpers are reset
-    "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
-    # transport: an SSH command or proxy from the shell would authenticate as the person's other identity
-    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND",
-    # repository routing and config files: a shell that exports these would point git elsewhere
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE",
-    "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-)
-
-
-def scrub_git_env(env=None) -> dict:
-    """Remove the shell's git overrides from env (the process environment by default) and
-    forbid interactive prompts, so git uses only the clone's config and the account's store.
-
-    Returns the environment that was scrubbed (a copy when env is given)."""
-    target = os.environ if env is None else dict(env)
-    for key in list(target):
-        if key in GIT_ENV_OVERRIDES or key.startswith("GIT_CONFIG_KEY_") or key.startswith("GIT_CONFIG_VALUE_"):
-            target.pop(key, None)
-    target["GIT_TERMINAL_PROMPT"] = "0"
-    return target

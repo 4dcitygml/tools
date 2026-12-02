@@ -4,6 +4,7 @@
 what GitHub holds, and the entry carries requests and replies as interface A lays down."""
 from __future__ import annotations
 
+import calendar
 import os
 import sys
 import time
@@ -231,21 +232,23 @@ def test_a_returned_proposal_stays_returned_beside_a_result():
 
 def test_a_proposal_whose_checks_did_not_finish_is_one_state_that_the_proposer_sends_again():
     w = Intake(run=False)
+    w.hub.today = "2026-08-01T00:00:00Z"                                           # the clock of GitHub and of the reader: given, not read
+    made = calendar.timegm(time.strptime(w.hub.today, "%Y-%m-%dT%H:%M:%SZ"))
     number = w.post(w.ann, blob(4000))
     head = commit_id(blob(4000))
-    assert status(w.ann, REPO, number) == {"status": "checking"}                  # no result, and the issue is young
-    assert proposal_status.status(w.ann, REPO, number, now=time.time() + handover_run.LATE - 60)["status"] == "checking"
+    assert proposal_status.status(w.ann, REPO, number, now=made)["status"] == "checking"   # no result, and the issue is young
+    assert proposal_status.status(w.ann, REPO, number, now=made + handover_run.LATE - 60)["status"] == "checking"
     for waited in (handover_run.LATE + 60,):                                       # no result two hours after the issue was made
-        late = proposal_status.status(w.ann, REPO, number, now=time.time() + waited)
+        late = proposal_status.status(w.ann, REPO, number, now=made + waited)
         assert (late["status"], late["next"]) == ("stalled", "again")
     w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, None))      # the same state for an `error` at once
-    assert proposal_status.status(w.ann, REPO, number)["next"] == "again"
+    assert proposal_status.status(w.ann, REPO, number, now=made)["next"] == "again"
     assert propose.mine(w.ann, REPO, "ann")["proposals"][0]["status"] == "stalled"
     # data not all in, long after: the same state; shortly after: still being sent
     plan = built({"tile": "T1", "gid": "G9"}, blob(4000, "half"))
     half = w.ann.rest("POST", f"/repos/{REPO}/issues", {"title": "Update: G9", "body": plan["first"]})["number"]
-    assert proposal_status.status(w.ann, REPO, half)["status"] == "sending"
-    assert proposal_status.status(w.ann, REPO, half, now=time.time() + handover_run.LATE + 60)["status"] == "stalled"
+    assert proposal_status.status(w.ann, REPO, half, now=made)["status"] == "sending"
+    assert proposal_status.status(w.ann, REPO, half, now=made + handover_run.LATE + 60)["status"] == "stalled"
     assert handover_run.NOTHING_FOLLOWS in handover_run.SAYS[handover_run.ERROR]    # one sentence in the result, the intake and the screen
 
 
@@ -273,6 +276,9 @@ def test_an_issue_closed_with_no_pull_request_no_return_and_no_failure_is_no_pro
     found = propose.mine(w.ann, REPO, "ann")
     assert {row["number"]: row["status"] for row in found["proposals"]} == {refused: "failed"}
     assert sorted(row["number"] for row in found["other"]) == [dropped, broke] and all(row["state"] == "CLOSED" for row in found["other"])
+    # asked by its receipt, such an issue is closed without being taken in, never waiting (NOTES-v3.2.0 9); a closed `failure` stays failed
+    assert [status(w.ann, REPO, n) for n in (dropped, broke)] == [{"status": "dropped"}] * 2 and app.NEXT_OF["dropped"] == "again"
+    assert status(w.ann, REPO, refused)["status"] == "failed"
 
 
 def test_the_proposers_list_reads_texts_in_their_current_form_by_their_last_editor():

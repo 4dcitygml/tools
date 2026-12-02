@@ -5,15 +5,11 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import runtime  # noqa: E402
-from tests.support import load_app  # noqa: E402
+from tests.support import load_app, runtime
 
 
 class Echo(runtime.LocalHandler):
@@ -32,7 +28,7 @@ class TestOwnPagesOnly(unittest.TestCase):
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
         cls.port = cls.server.server_address[1]
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -93,12 +89,13 @@ class TestOwnPagesOnly(unittest.TestCase):
         for status, response in (self.ask(), self.post(Origin=self.own()), self.ask(headers={"Origin": "https://evil.example"}), self.post(Origin="https://evil.example")):
             self.assertEqual([h for h, _ in response.getheaders() if h.lower().startswith("access-control-")], [], status)
 
-    def test_the_hub_and_both_editors_are_this_handler(self):
+    def test_the_one_server_with_both_editors_is_this_handler(self):
         hub = load_app("hub_origin", "tools/hub/app.py")
-        attr = load_app("attr_origin", "tools/attr_editor/app.py")
-        tex = load_app("tex_origin", "tools/tex_editor/app.py")
-        for handler in (hub.Handler, attr.Handler, tex.TexHandler):
-            self.assertIs(handler.parse_request, runtime.LocalHandler.parse_request)
+        self.assertIs(hub.Handler.parse_request, runtime.LocalHandler.parse_request)
+        pages = [row[1].pattern for row in hub.Handler.ROUTES if row[0] == "GET"]
+        self.assertIn("/choose/", pages)
+        self.assertIn("/attr/", pages)
+        self.assertIn("/tex/", pages)
 
 
 if __name__ == "__main__":

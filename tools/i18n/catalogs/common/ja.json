@@ -23,5 +23,8 @@
   "common.copy_note": "以前に送った提案の控えです。もう一度送るまで何も送られません。送ると新しい提案になります。",
   "common.send_arrived": "以前の提案はすでに届いていました（受付番号 {n}）。二重には送っていません。",
   "common.agree_policy": "送信すると、ここに表示した都市のデータ提供方針（バージョン {version}）に同意したことになります。",
-  "common.agree_policy_box": "下に表示したデータ提供方針を読み、同意します。"
+  "common.agree_policy_box": "下に表示したデータ提供方針を読み、同意します。",
+  "common.err_copy_building": "その提案の建物は、このコンピュータのデータにもうありません。",
+  "common.choose_other_building": "← 別の建物を選ぶ",
+  "common.open_in_tool": "{tool}で開く"
 }

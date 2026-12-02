@@ -39,8 +39,7 @@ LOCAL_GIT_TIMEOUT = 60      # [s] local-only commands (rev-parse, status, merge,
 
 
 def _git(root, *args: str, store=None, net: bool = False, timeout=LOCAL_GIT_TIMEOUT) -> subprocess.CompletedProcess:
-    """git in the clone through the one runner (runtime.git: the account's store for a network
-    command, output decoded with errors replaced; V8, D-3c8: this module had its own runner)."""
+    """git in the clone through the tools' one runner (runtime.git); a local command is cut after LOCAL_GIT_TIMEOUT."""
     return runtime.git(root, *args, net=net, store=store, timeout=timeout)
 
 
@@ -69,7 +68,7 @@ def remote_main_head(root, url: str, store=None) -> "str | None":
 def _fetch(root, url: str, sha: str, store=None, log=None) -> "str | None":
     """Fetch upstream main (no wall-clock limit; stalled transfers abort) and return sha, the
     commit ls-remote named, once the clone has it; None otherwise. FETCH_HEAD is never read:
-    another process's fetch may overwrite it before it is used (D-3c7)."""
+    another process's fetch may overwrite it before it is used."""
     try:
         if log:
             log("Fetching the latest city data …")
@@ -93,9 +92,9 @@ _held = threading.local()
 
 @contextmanager
 def clone_lock(root):
-    """The one lock for git's work in a clone (D18): the hub's sync and both editors are
-    separate processes on one working tree, and each used to lock only itself, so a send could
-    check out its branch while the sync merged main. Every git mutation of a clone runs inside
+    """The one lock for git's work in a clone (D18): the hub's sync and both editors work on one
+    working tree, and each used to lock only itself, so a send could check out its branch while
+    the sync merged main. Every git mutation of a clone runs inside
     it: a file lock between processes (<clone>/.git/citygml.lock) and a lock between threads;
     a thread that already holds it may take it again."""
     root = Path(root).resolve()
@@ -133,7 +132,7 @@ def sync_main(root, url: str, store=None, log=None) -> dict:
     def run(*args):
         return _git(root, *args)
 
-    if not url:   # a clone that names no city is synced to nothing (V1, D-3c1)
+    if not url:   # a clone that names no city is synced to nothing
         return {"state": "no-city", "head": None, "message": "The clone names no city (4dcitygml.json repo); not synced"}
     try:
         if not is_clone(root):
@@ -150,8 +149,8 @@ def sync_main(root, url: str, store=None, log=None) -> dict:
         # From here the working tree and main change: under the clone's lock, so no editor's send
         # is checking out its branch meanwhile (D18). Fetching above needs no lock.
         with clone_lock(root):
-            branch = run("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-            if branch != "main":
+            clone = runtime.clone_state(root)
+            if clone["branch"] != "main":
                 # main is not checked out: move only the ref; the working tree stays untouched
                 if new != cur_main and run("branch", "-f", "main", new).returncode == 0:
                     if log:
@@ -160,7 +159,7 @@ def sync_main(root, url: str, store=None, log=None) -> dict:
                 return {"state": "up-to-date", "head": cur_main, "message": "Up to date"}
             if new == cur_main:
                 return {"state": "up-to-date", "head": cur_main, "message": "Up to date"}
-            if run("status", "--porcelain", "--untracked-files=no").stdout.strip():   # tracked changes only
+            if clone["tracked"]:
                 if log:
                     log("Warning: skipped upstream sync due to local unsaved changes")
                 return {"state": "dirty", "head": cur_main, "message": "Local changes present; not updated"}
@@ -184,7 +183,7 @@ def origin_to_city(root, url: "str | None", log=None) -> bool:
     are. A remote that is not on GitHub (an SSH alias, a local path) and a clone that names no
     city are left alone. Returns True when origin was changed."""
     city = runtime.github_nwo(url)
-    if not city or not runtime.git_exe():
+    if not city:
         return False
     try:
         current = runtime.github_nwo(_git(root, "remote", "get-url", "origin").stdout.strip())
@@ -250,7 +249,10 @@ class CloneJob:
     def _run(self, url: str, dest: str) -> None:
         try:
             Path(dest).parent.mkdir(parents=True, exist_ok=True)
-            proc = subprocess.Popen([*self._net_args(), "clone", "--progress", url, dest],
+            # Every commit, but file contents only of main's latest state: a city's history holds each year's
+            # data again, so the latest state can be a small part of the whole. An older version's file is
+            # fetched when a command needs it.
+            proc = subprocess.Popen([*self._net_args(), "clone", "--progress", "--filter=blob:none", url, dest],
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             assert proc.stdout is not None
             for raw in proc.stdout:
@@ -265,6 +267,10 @@ class CloneJob:
                         else:
                             self.lines.append(seg)
             code = proc.wait()
+            if code == 0:
+                # Later fetches bring every new file whole (the server sends only what the clone's commits lack), so
+                # bringing main up to date never fetches a file afterwards, outside the account's credentials.
+                _git(dest, "config", "--unset", "remote.origin.partialclonefilter")
             with self.lock:
                 self.running = False
                 if code == 0:

@@ -8,7 +8,6 @@ issuer and the wrong hostname. No GitHub or machine credentials are used.
 """
 import json
 import os
-import shutil
 import ssl
 import subprocess
 import tempfile
@@ -20,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.machine import only_on, require
 from tests.support import TempHome, load_app, runtime
 from shared import gh_client  # noqa: E402  (the kit's client owns how a connection is verified; runtime puts kit/ on sys.path)
 
@@ -36,9 +36,8 @@ class TestCertificateSelection(unittest.TestCase):
         for key in ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"):
             os.environ.pop(key, None)
 
+    @only_on("macos", "reads the macOS system root bundle")
     def test_macos_roots_work_with_the_reported_empty_python_store(self):
-        if not Path(gh_client.MACOS_CA_FILE).is_file():
-            self.skipTest("macOS system bundle not available")
         with patch.object(runtime.sys, "platform", "darwin"), \
                 patch.object(runtime.ssl, "create_default_context", side_effect=empty_context), \
                 patch.object(runtime.ssl, "get_default_verify_paths", return_value=SimpleNamespace(capath=None)):
@@ -70,9 +69,8 @@ class TestCertificateSelection(unittest.TestCase):
             with self.assertRaises(ssl.SSLCertVerificationError):
                 gh_client.https_context()
 
+    @only_on("macos", "reads the macOS system root bundle")
     def test_existing_roots_are_kept(self):
-        if not Path(gh_client.MACOS_CA_FILE).is_file():
-            self.skipTest("system bundle not available")
         ctx = empty_context()
         ctx.load_verify_locations(gh_client.MACOS_CA_FILE)
         count = ctx.cert_store_stats()
@@ -104,10 +102,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b'{"device_code":"test-device","user_code":"TEST-CODE","verification_uri":"https://example.invalid/device","interval":5,"expires_in":900}')
 
 
-@unittest.skipUnless(shutil.which("openssl"), "openssl is needed for temporary TLS fixtures")
 class TestVerifiedHTTPS(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        openssl = require("openssl")   # for the temporary TLS fixtures
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
@@ -117,7 +115,7 @@ class TestVerifiedHTTPS(unittest.TestCase):
                           "keyUsage=critical,digitalSignature,keyCertSign,keyEncipherment\n"
                           "subjectAltName=DNS:localhost\n")
         for name in ("server", "other"):
-            subprocess.run([shutil.which("openssl"), "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                             "-days", "1", "-config", str(config), "-keyout", str(cls.root / (name + ".key")),
                             "-out", str(cls.root / (name + ".pem"))], check=True, capture_output=True)
         server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -126,7 +124,7 @@ class TestVerifiedHTTPS(unittest.TestCase):
         cls.server.socket = server_ctx.wrap_socket(cls.server.socket, server_side=True)
         cls.addClassCleanup(cls.server.server_close)
         cls.addClassCleanup(cls.server.shutdown)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         cls.url = "https://localhost:%s" % cls.server.server_address[1]
 
     def setUp(self):
@@ -141,27 +139,21 @@ class TestVerifiedHTTPS(unittest.TestCase):
 
     def test_empty_default_store_fails_but_tool_request_succeeds(self):
         with self.assertRaises(urllib.error.URLError) as err:
-            runtime.urllib.request.urlopen(self.url, context=empty_context(), timeout=3)
+            gh_client.urllib.request.urlopen(self.url, context=empty_context(), timeout=3)
         self.assertTrue(runtime.is_certificate_error(err.exception))
-        status, raw, kind = runtime.request(self.url, timeout=3)
-        self.assertEqual((status, json.loads(raw)["login"], kind), (200, "tester", "application/json"))
+        status, raw, heads = gh_client.exchange(self.url)
+        self.assertEqual((status, json.loads(raw)["login"], heads["content-type"]), (200, "tester", "application/json"))
 
-    def test_device_code_and_download_share_verified_transport(self):
-        result = runtime.post_form(self.url, {"client_id": "test"}, timeout=3)
+    def test_device_code_shares_the_verified_transport(self):
+        result = runtime.post_form(self.url, {"client_id": "test"})
         self.assertEqual(result["user_code"], "TEST-CODE")
-        dest = runtime.home() / "download.json"
-        runtime.download(self.url, dest, timeout=3)
-        self.assertEqual(json.loads(dest.read_bytes())["id"], 1)
 
-    def test_unknown_issuer_is_rejected_and_download_not_written(self):
+    def test_unknown_issuer_is_rejected(self):
         with patch.object(gh_client, "MACOS_CA_FILE", str(self.root / "other.pem")):
-            for call in (lambda: runtime.request(self.url, timeout=3),
-                         lambda: runtime.post_form(self.url, {}, timeout=3),
-                         lambda: runtime.download(self.url, runtime.home() / "blocked", timeout=3)):
+            for call in (lambda: gh_client.exchange(self.url), lambda: runtime.post_form(self.url, {})):
                 with self.assertRaises(urllib.error.URLError) as err:
                     call()
                 self.assertTrue(runtime.is_certificate_error(err.exception))
-        self.assertFalse((runtime.home() / "blocked").exists())
 
     def test_the_kits_client_verifies_as_the_product_does(self):
         with patch.object(gh_client, "API", self.url):
@@ -178,11 +170,11 @@ class TestVerifiedHTTPS(unittest.TestCase):
 
     def test_wrong_hostname_is_rejected(self):
         with self.assertRaises(urllib.error.URLError) as err:
-            runtime.request(self.url.replace("localhost", "127.0.0.1"), timeout=3)
+            gh_client.exchange(self.url.replace("localhost", "127.0.0.1"))
         self.assertTrue(runtime.is_certificate_error(err.exception))
 
     def test_http_error_semantics_are_unchanged(self):
-        self.assertEqual(runtime.request(self.url + "/fail", timeout=3)[0], 403)
+        self.assertEqual(gh_client.exchange(self.url + "/fail")[0], 403)
 
     def test_hub_button_obtains_code_over_verified_tls_without_saved_account(self):
         mgr = hub.Session().account
@@ -224,7 +216,7 @@ class TestPublicCertificateReport(unittest.TestCase):
                                      'GITHUB_TOKEN': secret}), \
                 patch.object(runtime, 'running_hub_tag', return_value='hub-v1.3.2\n' + secret), \
                 patch.object(runtime.ssl.SSLContext, 'load_default_certs', side_effect=OSError(secret)), \
-                patch.object(runtime.urllib.request, 'urlopen', side_effect=AssertionError('network forbidden')), \
+                patch.object(gh_client, '_open', side_effect=AssertionError('network forbidden')), \
                 patch.object(runtime.subprocess, 'run', side_effect=AssertionError('process forbidden')):
             report = runtime.certificate_diagnostics()
         self.assertNotIn(secret, report)
@@ -249,14 +241,13 @@ class TestPublicCertificateReport(unittest.TestCase):
                 self.assertEqual(dict(os.environ), before)
             self.assertFalse(keylog.exists())
 
+    @only_on("macos", "reads the macOS system root bundle")
     def test_report_uses_numeric_release_and_macos_fallback_counts(self):
         with patch.dict(os.environ, {}, clear=True), \
                 patch.object(runtime.sys, 'platform', 'darwin'), \
                 patch.object(runtime, 'running_hub_tag', return_value='hub-v1.3.2'), \
                 patch.object(runtime.ssl.SSLContext, 'load_default_certs'), \
                 patch.object(runtime.ssl, 'get_default_verify_paths', return_value=SimpleNamespace(capath=None)):
-            if not Path(gh_client.MACOS_CA_FILE).is_file():
-                self.skipTest('macOS root bundle unavailable')
             report = runtime.certificate_diagnostics()
         self.assertIn('hub: hub-v1.3.2\n', report)
         self.assertIn('default_ca_count: 0\n', report)

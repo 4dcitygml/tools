@@ -9,15 +9,12 @@ Tolerance is 1e-4 degrees (about 10 m) — sufficient for tile frames and buildi
 """
 from __future__ import annotations
 
-import importlib.util
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location(
-    "attr_app_crs", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-attr = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(attr)
+from tests.support import load_app
+
+attr = load_app("attr_app_crs", "tools/attr_editor/app.py")
 
 
 class TestCrsTransformer(unittest.TestCase):

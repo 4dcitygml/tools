@@ -2,8 +2,8 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
 """The hub's session: the account side (the OAuth device flow, the account chosen for the
-city) and the process state of one city, its clone, sync and setup (S13: split out of
-hub/app.py, code moved unchanged; the Hub is passed in as `Session.hub_class`)."""
+city) and the process state of one city, its clone, sync and setup (the Hub is passed in as
+`Session.hub_class`)."""
 from __future__ import annotations
 
 import os
@@ -14,11 +14,17 @@ from pathlib import Path
 
 import runtime
 import accounts
+from shared.gh_client import GitHubBusy
 import git_sync
 import shortcuts
 
 APP_DIR = Path(__file__).resolve().parent   # preset.json lies next to the hub
 tr = runtime.translator("hub")   # server-generated text of the hub in the display language
+
+
+def github_busy() -> str:
+    """What a screen says when GitHub asked for a longer pause than one action waits (GitHubBusy)."""
+    return tr("hub.github_busy")
 
 
 # --------------------------------------------------------------------------
@@ -32,7 +38,7 @@ def load_preset() -> dict:
 
 
 # --------------------------------------------------------------------------
-# GitHub authentication (OAuth device flow) — #86
+# GitHub authentication (OAuth device flow)
 #
 # A beginner's Mac has neither gh nor git credentials. To finish authentication
 # with **just a button and an 8-digit code**, without opening a terminal, the
@@ -47,6 +53,7 @@ def load_preset() -> dict:
 OAUTH_SCOPE = "public_repo"  # enough to send a proposal to a public city (checked 2026-11-28; "repo" for a private one)
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
+UPDATE_RECHECK = 6 * 3600   # seconds: a dashboard opened later than this after the last version check asks again
 
 
 def oauth_client_id() -> str:
@@ -54,7 +61,7 @@ def oauth_client_id() -> str:
 
 
 class AuthManager:
-    """The account of this hub process: the one its city is bound to (hub-v1.2.1).
+    """The account of this hub process: the one its city is bound to.
 
     One process serves one city, so one bound account. Nothing is used before the
     person has chosen an account on the account screen (a saved one, this computer's
@@ -77,7 +84,7 @@ class AuthManager:
         self.error: "str | None" = None
         self.certificate_report: "str | None" = None
         self._chosen: "str | None" = None   # an account chosen before the city is known (setup)
-        self._user = runtime.Memo()      # GitHub's answer for (login, token)
+        self._user = runtime.Memo()      # GitHub's answer (status, user) for a token (who)
         self._machine = runtime.Memo()
         self._legacy: "dict | None" = None
         self._migrated = False
@@ -90,8 +97,7 @@ class AuthManager:
     @property
     def login(self) -> "str | None":
         """The account this hub works as: the city's binding in the shared settings, read each
-        time, so a rebind by another hub or tool is followed at once (V2, D-3c5: the hub kept its
-        own copy); before the city is known, the choice made on the setup screen."""
+        time, so a rebind by another hub or tool is followed at once; before the city is known, the choice made on the setup screen."""
         return accounts.city_login(self.city) if self.city else self._chosen
 
     @login.setter
@@ -105,8 +111,6 @@ class AuthManager:
     def attach(self) -> None:
         """Adopt the account recorded for the session's city (at start; nothing is chosen silently)."""
         self._user.clear()
-        if self.login:
-            self._apply_identity()
         threading.Thread(target=self._migrate_legacy, name="citygml-auth-migrate", daemon=True).start()
 
     def _migrate_legacy(self) -> None:
@@ -115,24 +119,16 @@ class AuthManager:
             return
         self._migrated = True
         try:
-            accounts.migrate_legacy_token()
+            accounts.migrate_legacy_token(lambda token: self.who(token, fresh=True))
         except Exception:
             pass
 
-    def _apply_identity(self) -> None:
-        root = self.clone_root
-        if not root or not self.login:
-            return
-        rec = accounts.load_account(self.login) or {}
-        accounts.apply_clone_identity(root, self.login, rec.get("id"))
-
     def clone_opened(self) -> None:
         """A clone is served from now on: record the binding when the account was chosen
-        before the clone existed (setup) and the city has none yet, and write the identity
-        into the clone. A binding the city already has wins (the settings file is the owner)."""
+        before the clone existed (setup) and the city has none yet. A binding the city already
+        has wins (the settings file is the owner)."""
         if self.city and self._chosen and not accounts.city_login(self.city):
             accounts.bind_city_login(self.city, self._chosen)
-        self._apply_identity()
 
     def _bind(self, login: str, token: str) -> None:
         with self.lock:
@@ -142,32 +138,39 @@ class AuthManager:
             self.certificate_report = None
         if self.city:
             accounts.bind_city_login(self.city, login)
-        self._apply_identity()
         self.session.account_changed()
 
     def token(self) -> str:
         """The bound account's token, read from its store (no copy in memory, V2)."""
         return accounts.token_for(self.login) if self.login else ""
 
+    def who(self, token: str, fresh: bool = False) -> "tuple[int, dict | None]":
+        """The one way the hub asks GitHub who a token is (runtime.github_user_status): (HTTP status, user), remembered
+        for USER_TTL seconds so the screen's polling does not ask again. `fresh`: a choice the person just made asks anew."""
+        if not token:
+            return 0, None
+        known, answer = self._user.get(token)
+        if not (known and not fresh):
+            try:
+                answer = runtime.github_user_status(token)
+            except GitHubBusy as busy:      # remembered too: the polling does not ask a GitHub that asked for a pause
+                answer = busy
+            self._user.set(answer, self.USER_TTL, key=token)
+        if isinstance(answer, GitHubBusy):
+            raise GitHubBusy()
+        return answer
+
     def user(self) -> "dict | None":
-        """Authenticated user (TTL cache). A token GitHub rejects unbinds the account."""
+        """Authenticated user of the bound account (who). A token GitHub rejects unbinds the account."""
         login = self.login
         token = accounts.token_for(login) if login else ""
-        fresh, user = self._user.get((login, token))
-        if fresh:
-            return user
-        code, user = runtime.github_user_status(token) if token else (0, None)
+        code, user = self.who(token)
+        if code == 401:
+            self._drop_dead_account(login, token)   # only while it is still the bound one
         with self.lock:
             if (self.login, self.token()) != (login, token):
                 # the binding changed while GitHub was asked: that answer is not the new binding's
-                return self._user.get((self.login, self.token()))[1]
-        if token and code == 401:
-            self._drop_dead_account(login, token)
-        with self.lock:
-            # unchanged binding, or unbound meanwhile (the account was just dropped): remember the
-            # answer so the screen's polling does not ask GitHub again within the TTL
-            if (self.login, self.token()) == (login, token) or self.login is None:
-                self._user.set(user, self.USER_TTL, key=(self.login, self.token()))
+                return (self._user.get(self.token())[1] or (0, None))[1]
         return user
 
     def _drop_dead_account(self, login, token) -> None:
@@ -177,9 +180,6 @@ class AuthManager:
                 return
             self.login = None
             self.error = tr("hub.err_auth_revoked",
-                            "GitHub no longer accepts the connection of @{login} (revoked or expired). "
-                            "It was removed from this computer. Choose one of the options on this "
-                            "screen: a new sign-in with the 8-digit code, or another account.",
                             login=login or "")
         if login:
             accounts.delete_account(login)
@@ -192,9 +192,7 @@ class AuthManager:
     @staticmethod
     def _save_failed(exc: Exception) -> str:
         where = str(runtime.auth_dir())
-        return tr("hub.err_account_save_failed",
-                  "The connection could not be saved on this computer ({where}: {reason}). "
-                  "Check that the folder can be written to, then choose again.", where=where, reason=str(exc))
+        return tr("hub.err_account_save_failed", where=where, reason=str(exc))
 
     # ---- the choices on the account screen ----
     def use_saved(self, login: str) -> "str | None":
@@ -202,21 +200,16 @@ class AuthManager:
         try:
             login = accounts.safe_login(login)
         except ValueError:
-            return tr("hub.err_account_unknown", "That account is not saved on this computer. Choose one of the options on this screen.")
+            return tr("hub.err_account_unknown")
         token = accounts.token_for(login)
         if not token:
-            return tr("hub.err_account_unknown", "That account is not saved on this computer. Choose one of the options on this screen.")
-        code, user = runtime.github_user_status(token)
+            return tr("hub.err_account_unknown")
+        code, user = self.who(token, fresh=True)
         if code == 401:
             accounts.delete_account(login)
-            return tr("hub.err_auth_revoked",
-                      "GitHub no longer accepts the connection of @{login} (revoked or expired). "
-                      "It was removed from this computer. Choose one of the options on this "
-                      "screen: a new sign-in with the 8-digit code, or another account.", login=login)
+            return tr("hub.err_auth_revoked", login=login)
         if not user:
-            return tr("hub.err_auth_check_failed",
-                      "GitHub could not be reached to check the connection; nothing was changed. "
-                      "Check the internet connection and press the same choice again.")
+            return tr("hub.err_auth_check_failed")
         try:
             accounts.save_account(user["login"], token, user.get("id"), user.get("name") or "")
         except OSError as e:
@@ -237,13 +230,10 @@ class AuthManager:
         """Use this computer's GitHub CLI sign-in (only on an explicit click)."""
         token = accounts.machine_token()
         if not token:
-            return tr("hub.err_machine_missing",
-                      "This computer's GitHub CLI is not signed in (any more). Choose one of the other options.")
-        code, user = runtime.github_user_status(token)
+            return tr("hub.err_machine_missing")
+        code, user = self.who(token, fresh=True)
         if not user:
-            return tr("hub.err_auth_check_failed",
-                      "GitHub could not be reached to check the connection; nothing was changed. "
-                      "Check the internet connection and press the same choice again.")
+            return tr("hub.err_auth_check_failed")
         try:
             accounts.save_account(user["login"], token, user.get("id"), user.get("name") or "")
         except OSError as e:
@@ -259,13 +249,10 @@ class AuthManager:
             self._user.clear()
             self.waiting, self.user_code, self.error = False, "", None
             self.certificate_report = None
-            root = self.clone_root
         if self.city:
             accounts.bind_city_login(self.city, None)
         if delete and login:
             accounts.delete_account(login)
-        if root:
-            accounts.clear_clone_identity(root)
         self.session.account_changed()
 
     def machine(self) -> "dict | None":
@@ -330,8 +317,7 @@ class AuthManager:
         cid = oauth_client_id()
         if not cid:
             raise RuntimeError(tr(
-                "hub.err_no_client_id",
-                "This tool's GitHub connection setting (client_id) is not configured"))
+                "hub.err_no_client_id"))
         with self.lock:
             if self.waiting:
                 return {"userCode": self.user_code, "verifyUrl": self.verify_url}
@@ -343,17 +329,13 @@ class AuthManager:
                 if runtime.is_certificate_error(exc):
                     self.certificate_report = runtime.certificate_diagnostics()
                     self.error = tr(
-                        "hub.err_auth_certificate",
-                        "GitHub's HTTPS certificate could not be verified, so sign-in was stopped. A network "
-                        "(such as a company proxy) may be altering the connection. Try another network.")
+                        "hub.err_auth_certificate")
                     raise RuntimeError(self.error) from None
                 raise RuntimeError(tr(
-                    "hub.err_auth_offline",
-                    "GitHub could not be reached to start the sign-in. Check the internet "
-                    "connection and press the button again."))
+                    "hub.err_auth_offline"))
             if "device_code" not in r:
                 raise RuntimeError(r.get("error_description") or tr(
-                    "hub.err_device_start", 'Could not start connecting to GitHub. Check the internet connection and press the button again.'))
+                    "hub.err_device_start"))
             self.user_code = r["user_code"]
             self.verify_url = r.get("verification_uri", "https://github.com/login/device")
             self.waiting, self.error = True, None
@@ -376,14 +358,17 @@ class AuthManager:
                         self.waiting = False
                         self.certificate_report = runtime.certificate_diagnostics()
                         self.error = tr(
-                            "hub.err_auth_certificate",
-                            "GitHub's HTTPS certificate could not be verified, so sign-in was stopped. A network "
-                            "(such as a company proxy) may be altering the connection. Try another network.")
+                            "hub.err_auth_certificate")
                     return
                 continue  # keep waiting through temporary network errors
             if r.get("access_token"):
                 token = r["access_token"]
-                user = runtime.github_user_status(token)[1]
+                try:
+                    user = self.who(token, fresh=True)[1]
+                except GitHubBusy:
+                    with self.lock:
+                        self.waiting, self.error = False, github_busy()
+                    return
                 save_error = None
                 if user:
                     try:
@@ -400,9 +385,7 @@ class AuthManager:
                 else:
                     with self.lock:
                         self.waiting = False
-                        self.error = tr("hub.err_auth_user_failed",
-                                        "GitHub accepted the sign-in, but could not be asked who you are "
-                                        "(offline?). Check the internet connection and start the sign-in again.")
+                        self.error = tr("hub.err_auth_user_failed")
                 return
             err = r.get("error")
             if err == "authorization_pending":
@@ -413,16 +396,14 @@ class AuthManager:
             with self.lock:
                 self.waiting = False
                 self.error = {
-                    "expired_token": tr("hub.err_auth_expired",
-                                        "The time limit expired. Please try again."),
-                    "access_denied": tr("hub.err_auth_denied",
-                                        "The authorization was canceled. Please try again."),
+                    "expired_token": tr("hub.err_auth_expired"),
+                    "access_denied": tr("hub.err_auth_denied"),
                 }.get(err, r.get("error_description") or tr(
-                    "hub.err_auth_failed", 'Could not connect. Wait a moment and press the button again.'))
+                    "hub.err_auth_failed"))
             return
         with self.lock:
             self.waiting = False
-            self.error = tr("hub.err_auth_expired", "The time limit expired. Please try again.")
+            self.error = tr("hub.err_auth_expired")
 
 
 class Session:
@@ -443,6 +424,7 @@ class Session:
         self.setup = git_sync.CloneJob(clone_text, self.net_git_args, runtime.git_exe)
         self.sync = None
         self.updates = runtime.UpdateManager()
+        self._update_asked: "float | None" = None   # time.monotonic() of the last version check started
         self.access = runtime.Memo()
         self._activate_lock = threading.Lock()
 
@@ -488,20 +470,30 @@ class Session:
         Nothing is downloaded unasked."""
         root = Path(root).resolve()
         self.hub = self.hub_class(root, self)
-        git_sync.origin_to_city(root, runtime.upstream_url(root), log=print)   # a clone of v2 named the person's fork
-        # the clone's own city or none (V1): a clone that names no city is not filed under the
+        git_sync.origin_to_city(root, runtime.upstream_url(root), log=print)   # an older clone may name another origin
+        # the clone's own city or none: a clone that names no city is not filed under the
         # city the launcher asked for
         self.city = runtime.clone_city(root)
         runtime.remember_clone(self.city, root)
         self.account.clone_opened()
         self.updates.set_min_hub(root, final=not (sync and runtime.git_exe()))
+        self.hub.warm()   # the tiles are read in the background; after the sync again, for what it changed
         if sync:
             if runtime.git_exe():
                 self.sync = git_sync.BackgroundSync(
                     root, lambda: runtime.upstream_url(root), lambda: accounts.store_for(self.login), log=print,
                     on_done=self._city_synced).start()
-            self.updates.check_async()
+            self.check_updates()
         return self.hub
+
+    def check_updates(self, *, stale_only: bool = False) -> None:
+        """Ask GitHub for a newer version (in the background); with `stale_only` (the dashboard opened or reloaded) only when
+        the last check started more than UPDATE_RECHECK ago, so a hub left running learns of a newer release."""
+        now = time.monotonic()
+        if stale_only and (self._update_asked is None or now - self._update_asked < UPDATE_RECHECK):
+            return
+        self._update_asked = now
+        self.updates.check_async()
 
     def _city_synced(self, state: dict) -> None:
         """After the sync: judge min_hub on the synced config."""
@@ -509,6 +501,7 @@ class Session:
         if hub is None:
             return
         self.updates.set_min_hub(hub.root, final=True)
+        hub.warm()
 
     def start(self, root, city: "str | None", *, sync: bool = True) -> None:
         """What main() knows: the city the launcher asked for and the clone found for it (or None)."""
@@ -525,7 +518,7 @@ class Session:
     def try_activate(self) -> None:
         """After the setup screen's clone finished: serve it (the screen keeps polling until then).
         The first clone of a session is handled like a clone found at start: the version check
-        and min_hub run, and polls arriving together open it once (S18, F6)."""
+        and min_hub run, and polls arriving together open it once."""
         st = self.setup
         with self._activate_lock:
             if self.hub is not None or not st.done or st.dest is None:
@@ -534,10 +527,7 @@ class Session:
                 self.open_clone(st.dest, sync=True)
                 return
             st.done = False
-            st.error = tr("hub.err_clone_no_bldg",
-                          "The city data was imported, but it holds no building data: its 4dcitygml.json declares "
-                          "no data_dirs folder with CityGML files. Nothing can be done about that on this computer; ask the city. "
-                          "Try again only once the city has put data there")
+            st.error = tr("hub.err_clone_no_bldg")
 
     def default_dest(self) -> str:
         """Clone destination (decided without asking). Named after the city so several
@@ -578,12 +568,12 @@ class Session:
             "clone": self.setup.state(),
             "dest": self.default_dest(),
             "active": self.hub is not None,
-            # "account": the clone exists, the city only needs its account chosen (hub-v1.2.1)
+            # "account": the clone exists, the city only needs its account chosen
             "mode": "account" if self.hub is not None else "setup",
         }
 
     def settings_payload(self) -> dict:
-        """Everything the settings screen shows (hub-v1.2.1): effective values, read-only paths."""
+        """Everything the settings screen shows: effective values, read-only paths."""
         auth = self.account.state()
         root = self.hub.root if self.hub is not None else None
         return {
@@ -592,7 +582,7 @@ class Session:
             "login": auth.get("login"),
             "chosen": auth.get("chosen"),
             "clone": str(root) if root else None,
-            "identity": accounts.clone_identity(root) if root else {"name": "", "email": ""},
+            "identity": accounts.commit_identity(auth.get("login")),   # what the account's commits carry
             "machineIdentity": accounts.machine_identity(),
             "accounts": accounts.list_accounts(),
             "hubTag": runtime.running_hub_tag(),
@@ -614,7 +604,7 @@ def upstream_access(token: str, upstream: str) -> bool:
     return code == 200
 
 
-# Settings screen (hub-v1.2.1): the effective values of THIS city, item by item.
+# Settings screen: the effective values of THIS city, item by item.
 # There is no free-form editing of the settings file on purpose (each item has
 # invariants: the clone must belong to the city, the account must have a stored
 # connection); every change goes through an action that keeps them. The file's
@@ -632,17 +622,16 @@ def next_available_dest(base: Path) -> Path:
 
 
 _CLONE_TEXTS = {
-    "running": ("hub.err_clone_running", "An import is already running"),
-    "no_git": ("hub.err_git_missing_setup", "git was not found. Prepare git by following the setup guide"),
-    "bad_url": ("hub.err_bad_repo_url", "The repository URL format is invalid"),
-    "not_empty": ("hub.err_dest_not_empty", "The destination is not empty: {dest}"),
-    "start": ("hub.clone_start", "Import started: {url}"),
-    "done": ("hub.clone_done", "Import finished"),
-    "failed": ("hub.err_clone_failed", "git clone failed (exit {code})"),
+    "running": "hub.err_clone_running",
+    "no_git": "hub.err_git_missing_setup",
+    "bad_url": "hub.err_bad_repo_url",
+    "not_empty": "hub.err_dest_not_empty",
+    "start": "hub.clone_start",
+    "done": "hub.clone_done",
+    "failed": "hub.err_clone_failed",
 }
 
 
 def clone_text(event: str, **params) -> str:
     """The hub's wording for the clone job's events (git_sync.CloneJob)."""
-    key, default = _CLONE_TEXTS[event]
-    return tr(key, default, **params)
+    return tr(_CLONE_TEXTS[event], **params)

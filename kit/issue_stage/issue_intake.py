@@ -27,7 +27,7 @@ from __future__ import annotations
 import time
 
 from interfaces import handover_pull_request, handover_run
-from shared.gh_client import MAIL_WAIT, GitHub, GitHubError, of_the_city      # of_the_city: the one test of who the city's people are (the hub reads it here)
+from shared.gh_client import MAIL_WAIT, GitHub, GitHubBusy, GitHubError, of_the_city      # of_the_city: the one test of who the city's people are (the hub reads it here)
 from interfaces.handover_issue import DATA_RE, INCOMPLETE, MARK_RE, PROPOSAL, TEXT, has_image_data, parse, words_of
 from issue_stage.issue_publishable import noreply
 from interfaces.handover_reply import CLOSED_LINE, OF_THE_CITY, OK_RE, REASONS, REMOVED_LINE, RETURNED, RETURNED_LINE, ok_line, reason_text, words_digest
@@ -376,7 +376,8 @@ def publish(gh: GitHub, repo: str, number: int, reviewed: str, gate, more: "int 
     `seen` (the digest of the words the person was shown, handover_reply.words_digest) it is refused when the words are not those, and the
     person looks again. Others' OKs for words that changed since do not count; "reworded" names them.
     A copy that is open for this commit without auto-merge (GitHub refused it after the copy was made) is not "already taken up": the
-    publication goes through the same OK and count, makes no second copy and asks again (`_published`); a copy with auto-merge on, or a merged one, is.
+    publication goes through the same OK and count, makes no second copy, takes the title and text a fresh copy would have (once complete) and asks
+    again (`_published`); a copy with auto-merge on, or a merged one, is.
     Returns {"pull", "looked", "needed", "reworded"}, and with a pull request "url", "merge" and "why" (as `_merge_by_itself`
     says); "pull" is None while OKs are missing."""
     if more is not None and more < 1:
@@ -413,17 +414,18 @@ def publish(gh: GitHub, repo: str, number: int, reviewed: str, gate, more: "int 
             gh.comment(repo, number, ok_line(reviewed, now["words"]["title"], now["words"]["text"]))
             looked = sorted([*looked, me])
         reworded = [login for login in now["reworded"] if login not in looked]       # whose old OK is for other words and who gave none since
+        words = {"title": handover_pull_request.title(now["words"]), "body": handover_pull_request.description(number, now["words"])}
         if unfinished:      # the copy exists: the same OK and count as above, then only GitHub is asked again (no push, no second copy)
-            return _published(gh, repo, number, {**now, "ok": {**now["ok"], reviewed: looked}, "reworded": reworded}, reviewed, needed, me)
+            return _published(gh, repo, number, {**now, "ok": {**now["ok"], reviewed: looked}, "reworded": reworded}, reviewed, needed, me, words)
         if len(looked) < needed:
             return {"pull": None, "looked": looked, "needed": needed, "reworded": reworded}
         branch = handover_pull_request.branch(number, reviewed)
         push(branch)
         by_another = False
         try:
-            pull = gh.rest("POST", f"/repos/{repo}/pulls", {
-                "title": handover_pull_request.title(now["words"]), "head": branch, "base": handover_pull_request.BASE,
-                "body": handover_pull_request.description(number, now["words"])})
+            pull = gh.rest("POST", f"/repos/{repo}/pulls", {**words, "head": branch, "base": handover_pull_request.BASE})
+        except GitHubBusy:           # GitHub asked for more waiting than the action allows: it ends here, and the caller says so
+            raise
         except GitHubError:
             # GitHub takes one pull request for a branch: if someone else published the
             # proposal in the same moment, theirs stands. Theirs is one that is tied to the
@@ -441,16 +443,26 @@ def publish(gh: GitHub, repo: str, number: int, reviewed: str, gate, more: "int 
             **(_merge_by_itself(gh, repo, number, pull, reviewed, looked, needed, me) if not (by_another and _pull(gh, repo, pull["number"])["auto"]) else {"merge": "auto"})}
 
 
-def _published(gh: GitHub, repo: str, number: int, now: dict, reviewed: str, needed: int, me: "str | None" = None) -> dict:
+def _published(gh: GitHub, repo: str, number: int, now: dict, reviewed: str, needed: int, me: "str | None" = None, words: "dict | None" = None) -> dict:
     """What `publish` answers to one who finds the proposal published already (the issue as just read): the copy that stands, and how it
-    goes on. Its auto-merge, once on, is not asked again: the second request would put its own list of who looked in place of the first's."""
+    goes on. Its auto-merge, once on, is not asked again: the second request would put its own list of who looked in place of the first's.
+    `words` (completing an unfinished copy): the title and body a fresh copy would get; an open copy that has others takes them before
+    auto-merge is asked, and when GitHub refuses that, auto-merge is not asked: the copy waits, with GitHub's reason."""
     pull, looked = now["pull"], now["ok"].get(reviewed, [])
     said = {"pull": pull["number"], "url": pull["url"], "looked": looked, "needed": needed, "reworded": now["reworded"]}
     if pull["state"] == MERGED or _pull(gh, repo, pull["number"])["auto"]:
         return {**said, "merge": "merged" if pull["state"] == MERGED else "auto"}
     if len(looked) < needed:      # published by someone else's last OK, and more are asked for now: GitHub is asked nothing
         return {**said, "merge": "waits", "why": f"{len(looked)} of {needed} have given their OK"}
-    return {**said, **_merge_by_itself(gh, repo, number, gh.rest("GET", f"/repos/{repo}/pulls/{pull['number']}"), reviewed, looked, needed, me)}
+    there = gh.rest("GET", f"/repos/{repo}/pulls/{pull['number']}")
+    if words and there.get("state") == "open" and {key: there.get(key) for key in words} != words:
+        try:
+            gh.rest("PATCH", f"/repos/{repo}/pulls/{pull['number']}", words)
+        except GitHubBusy:           # GitHub asked for more waiting than the action allows: it ends here, and the caller says so
+            raise
+        except GitHubError as exc:      # the OKs are for the new words: no auto-merge for the old ones; a later publication tries again
+            return {**said, "merge": "waits", "why": str(exc)}
+    return {**said, **_merge_by_itself(gh, repo, number, there, reviewed, looked, needed, me)}
 
 
 def _unseen(got: dict, seen: "str | None") -> bool:
@@ -483,6 +495,8 @@ def _merge_by_itself(gh: GitHub, repo: str, number: int, pull: dict, head: str, 
     GitHub's words are shown to the person and not read."""
     try:
         again = load(gh, repo, number)
+    except GitHubBusy:           # GitHub asked for more waiting than the action allows: it ends here, and the caller says so
+        raise
     except GitHubError as exc:      # the copy exists: a failed re-read is "waits" too
         return {"merge": "waits", "why": str(exc)}
     if again["returned"] or (again["closed"] and (again["pull"] or {}).get("state") != MERGED):
@@ -500,6 +514,8 @@ def _merge_by_itself(gh: GitHub, repo: str, number: int, pull: dict, head: str, 
             return {"merge": "merged"}
         gh.gql(AUTO_MERGE_Q, id=pull["node_id"], head=head, title=title, body=body, email=_own_address(gh))      # also for UNKNOWN: GitHub merges when it can
         return {"merge": "auto"}
+    except GitHubBusy:
+        raise
     except (GitHubError, ValueError) as exc:
         return {"merge": "waits", "why": str(exc)}
 
@@ -588,6 +604,8 @@ def _take_back(gh: GitHub, repo: str, number: int, head: str) -> None:
         if _pull(gh, repo, copy["number"])["auto"]:
             gh.gql(DISABLE_AUTO_MERGE_Q, id=copy["node_id"])
         gh.rest("PATCH", f"/repos/{repo}/pulls/{copy['number']}", {"state": "closed"})
+    except GitHubBusy:
+        raise
     except GitHubError as exc:
         raise ValueError(_COPY_STAYS.format(number=number, pull=copy["number"], why=str(exc))) from exc
 
@@ -601,6 +619,8 @@ def _drop_branch(gh: GitHub, repo: str, number: int, head: str) -> "str | None":
     except GitHubError as exc:
         if exc.status in (404, 422):
             return None
+        if isinstance(exc, GitHubBusy):
+            raise
         return f"note: the branch {name} could not be deleted ({exc}): delete it on GitHub"
     return None
 
@@ -675,7 +695,10 @@ def close_unmerged(gh: GitHub, repo: str, number: int) -> "str | None":
                          "nothing to say on it and it is not closed here")
     if open_pull and not got["over"]:
         _take_back(gh, repo, number, got["head"])
-    note = _note(gh.comment(repo, number, CLOSED_LINE), "line")
+    me = gh.rest("GET", "/user")["login"]
+    mine = [c for c in gh.comments(repo, number) if (c.get("user") or {}).get("login") == me]
+    said = mine[-1] if mine and mine[-1]["body"] == CLOSED_LINE else gh.comment(repo, number, CLOSED_LINE)   # a retried close writes it once
+    note = _note(said, "line")
     gh.rest("PATCH", f"/repos/{repo}/issues/{number}", {"state": "closed", "state_reason": handover_run.NOT_PLANNED})
     return _joined(note, _drop_branch(gh, repo, number, got["head"]))
 

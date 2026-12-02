@@ -5,14 +5,13 @@ throwaway repository, and what git and the machine say of it is what is asserted
 the stand-in tests cannot hold has its case here: one new commit on the city's main, the workflows as the city has
 them, a bundle that is whole and builds on the city, one branch with a safe name, the objects check of the fetch, the
 commit the issue names, and what the machine refuses in the commit itself (the cases a manual cycle script used to
-run). No commit is made with git: commit objects are written by hand (plumbing.write_commit), so no identity is read.
+run). No commit is made with git: commit objects are written by hand (plumbing.commit), so no identity is read.
 """
 from __future__ import annotations
 
 import contextlib
 import os
 import struct
-import subprocess
 import sys
 from xml.etree import ElementTree
 
@@ -22,19 +21,16 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.p
 
 from issue_stage import issue_publishable as publishable  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
-from plumbing import write_commit  # noqa: E402
-from shared.git_client import git as real_git  # noqa: E402
+from issue_stage import issue_showing as showing  # noqa: E402
+from shared.git_client import joined  # noqa: E402
+import plumbing  # noqa: E402
+from plumbing import ANN, put, raw, repository  # noqa: E402
 from test_image_head import jpeg  # noqa: E402
 
 DECLARATION = b'{"data_dirs": ["citygml"]}'
 GML = b"<a><n>%d</n></a>"
-ANN = b"Ann <21+ann@users.noreply.github.com> 1764288000 +0000"
 PICTURE = jpeg(80, 640, 480)
 CAMERA = PICTURE[:2] + b"\xff\xe1" + struct.pack(">H", 16) + b"Exif\x00\x00MM\x00*\x00\x00\x00\x08" + PICTURE[2:]      # as a camera writes it
-
-
-def put(repo, *args, data=None) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True, check=True).stdout.decode().strip()
 
 
 class World:
@@ -43,12 +39,12 @@ class World:
     def __init__(self, tmp_path):
         self.root = tmp_path
         self.sender, self.city, self.clone = (str(tmp_path / name) for name in ("sender.git", "city.git", "clone"))
-        real_git(str(tmp_path), "init", "-q", "--bare", self.sender)
+        repository(self.sender, bare=True)
         self.files = {"4dcitygml.json": DECLARATION, ".github/workflows/ci.yml": b"on: push\n", "citygml/a.gml": GML % 2, "citygml/tex/old.jpg": PICTURE}
         self.main = self.commit(self.files)
         put(self.sender, "update-ref", "refs/heads/main", self.main)
-        real_git(str(tmp_path), "clone", "-q", "--bare", self.sender, self.city)
-        real_git(str(tmp_path), "clone", "-q", "--no-checkout", self.city, self.clone)
+        put(tmp_path, "clone", "-q", "--bare", self.sender, self.city)
+        put(tmp_path, "clone", "-q", "--no-checkout", self.city, self.clone)
 
     def tree(self, files: dict) -> str:
         """A tree object from {path: content or (mode, content)}, folders made as needed."""
@@ -67,9 +63,7 @@ class World:
         return written(root)
 
     def commit(self, files: dict, parents=(), message: bytes = b"Update\n", who: bytes = ANN) -> str:
-        tree = self.tree(files)
-        return write_commit(self.sender, b"tree " + tree.encode() + b"\n" + b"".join(b"parent " + p.encode() + b"\n" for p in parents)
-                            + b"author " + who + b"\ncommitter " + who + b"\n\n" + message)
+        return plumbing.commit(self.sender, self.tree(files), parents, message, who)
 
     def propose(self, changes: dict, ref: str = "refs/heads/x", base=None, message: bytes = b"Update\n", who: bytes = ANN) -> tuple:
         """(bundle, the commit): one commit that makes `changes` ({path: content or None to take away}) on `base` (the city's main when not given),
@@ -81,7 +75,7 @@ class World:
 
     def tree_files(self, commit: str) -> dict:
         names = put(self.sender, "ls-tree", "-r", "-z", "--name-only", commit).split("\0")[:-1]
-        return {name: subprocess.run(["git", "-C", self.sender, "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=True).stdout for name in names}
+        return {name: raw(self.sender, "cat-file", "blob", f"{commit}:{name}") for name in names}
 
     def bundle(self, refs: list, prerequisites: list, pointing: dict) -> bytes:
         for ref, commit in pointing.items():
@@ -90,20 +84,19 @@ class World:
         path = str(self.root / "out.bundle")
         if os.path.exists(path):
             os.remove(path)
-        real_git(self.sender, "bundle", "create", "-q", path, *refs, *(f"^{p}" for p in prerequisites))
+        put(self.sender, "bundle", "create", "-q", path, *refs, *(f"^{p}" for p in prerequisites))
         with open(path, "rb") as fh:
             return fh.read()
 
     def city_moves(self, files: dict) -> str:
         """The city's main moves on (one more commit of its own), and the intake's clone does not know it yet."""
-        tree = self.tree({**self.files, **files})
-        main = write_commit(self.sender, b"tree " + tree.encode() + b"\nparent " + self.main.encode() + b"\nauthor " + ANN + b"\ncommitter " + ANN + b"\n\nCity\n")
+        main = plumbing.commit(self.sender, self.tree({**self.files, **files}), [self.main], b"City\n")
         self.city_takes(main)
         return main
 
     def city_takes(self, commit: str) -> None:
         put(self.sender, "update-ref", f"refs/taken/{commit}", commit)
-        subprocess.run(["git", "-C", self.city, "fetch", "-q", self.sender, f"refs/taken/{commit}:refs/taken/{commit}"], check=True, capture_output=True)
+        put(self.city, "fetch", "-q", self.sender, f"refs/taken/{commit}:refs/taken/{commit}")
         put(self.city, "update-ref", "refs/heads/main", commit)
 
     def got(self, cargo: bytes, head: str, author: str = "ann", author_id: int = 21) -> dict:
@@ -190,7 +183,7 @@ def test_the_objects_of_a_bundle_are_checked_when_they_are_fetched(world):
     blob = bytes.fromhex(put(world.sender, "hash-object", "-w", "--stdin", data=GML % 3))
     twice = b"100644 a.gml\0" + blob + b"100644 a.gml\0" + blob                                       # a tree that names one file twice: git fsck's error
     bad_tree = put(world.sender, "hash-object", "-t", "tree", "-w", "--stdin", "--literally", data=twice)
-    head = write_commit(world.sender, b"tree " + bad_tree.encode() + b"\nparent " + world.main.encode() + b"\nauthor " + ANN + b"\ncommitter " + ANN + b"\n\nUpdate\n")
+    head = plumbing.commit(world.sender, bad_tree, [world.main])
     cargo = world.bundle(["refs/heads/x"], [world.main], {"refs/heads/x": head})
     assert world.receive(cargo, head)[0] == [BUNDLE]
 
@@ -232,9 +225,9 @@ def test_the_citys_checks_judge_a_commit_the_machine_passes_and_are_not_asked_of
 
     def checks(repo, tree, base, head, _title, _text):
         trees.append(tree)
-        assert real_git(repo, "cat-file", "-t", head).stdout.strip() == "commit" and not os.path.exists(os.path.join(tree, ".git"))
+        assert put(repo, "cat-file", "-t", head) == "commit" and not os.path.exists(os.path.join(tree, ".git"))
         bad = []
-        for path in real_git(repo, "diff", "--name-only", base, head).stdout.split():
+        for path in put(repo, "diff", "--name-only", base, head).split():
             if path.endswith(".gml"):
                 try:
                     ElementTree.parse(os.path.join(tree, path))
@@ -258,9 +251,8 @@ def test_the_gate_pushes_the_commit_object_the_bundle_holds_and_no_other(world):
     with contextlib.ExitStack() as stack:
         push, _asked = stack.enter_context(receiving.gate(world.clone)(world.got(cargo, head)))
         push("branch-of-the-city")
-    assert real_git(world.city, "rev-parse", "refs/heads/branch-of-the-city").stdout.strip() == head      # origin of the clone is the city
-    pushed = subprocess.run(["git", "-C", world.city, "cat-file", "commit", head], capture_output=True, check=True).stdout
-    sent = subprocess.run(["git", "-C", world.sender, "cat-file", "commit", head], capture_output=True, check=True).stdout
+    assert put(world.city, "rev-parse", "refs/heads/branch-of-the-city") == head      # origin of the clone is the city
+    pushed, sent = raw(world.city, "cat-file", "commit", head), raw(world.sender, "cat-file", "commit", head)
     assert pushed == sent                                                                              # every byte of the object
     changed, changed_head = world.propose({"citygml/a.gml": GML % 3}, ref="refs/heads/y", message=b"Update!\n")     # one byte more in the message: another commit
     assert changed_head != head
@@ -302,18 +294,30 @@ def test_two_edits_far_apart_show_their_lines_and_nothing_between_them(world, en
     old = [b"<a>", b"<name>Old</name>", *between, b"</a>", b""]
     new = [b"<a>", b"<name>New</name>", *between, b"<added/>", b"</a>", b""]
     found = changed(world, end.join(old), end.join(new))
-    assert found["texts"] == [("citygml/a.gml", "<name>Old</name>\n", "<name>New</name>\n\u2026\n<added/>\n")]
+    assert found["texts"] == [("citygml/a.gml", [("<name>Old</name>\n", "<name>New</name>\n"), ("", "<added/>\n")])]     # the n-th place before beside the n-th after
+    assert joined(found["texts"][0][1]) == ("<name>Old</name>\n", "<name>New</name>\n\u2026\n<added/>\n")      # the text the city's check prints
     assert found["alerts"] == []
+
+
+def test_a_change_that_only_adds_in_two_places_prints_in_the_check_as_it_did_before_the_places_were_aligned(world, tmp_path):
+    found = changed(world, b"<a>\n<b>\n<c>\n", b"<a>\n<x/>\n<b>\n<y/>\n<c>\n")
+    assert found["texts"] == [("citygml/a.gml", [("", "<x/>\n"), ("", "<y/>\n")])]                       # aligned for the screen
+    lines = showing.look(7, {**found, "pictures": [], "earlier": {}, "data": []}, str(tmp_path))
+    target = os.path.join(str(tmp_path), "issue7_text0.txt")
+    at = lines.index(f"  new text in 'citygml/a.gml' (12 characters, all of it in {target}):")
+    assert not any(line.startswith("    was") for line in lines)                                          # no place before is printed
+    assert lines[at:at + 4] == [f"  new text in 'citygml/a.gml' (12 characters, all of it in {target}):", "    now | <x/>", "        | \u2026", "        | <y/>"]
+    assert open(target, encoding="utf-8").read() == "<x/>\n\u2026\n<y/>\n" and not os.path.exists(os.path.join(str(tmp_path), "issue7_text0_was.txt"))
 
 
 def test_changed_lines_are_read_whatever_they_hold(world):
     # a NUL byte, bytes that are no UTF-8 and no line end at all: still lines, and every added byte is seen
     found = changed(world, b"<a>x</a>", b"<a>\0\xff http://example.invalid</a>")
-    assert found["texts"] == [("citygml/a.gml", "<a>x</a>\n", "<a>\0\ufffd http://example.invalid</a>\n")]
+    assert found["texts"] == [("citygml/a.gml", [("<a>x</a>\n", "<a>\0\ufffd http://example.invalid</a>\n")])]
     assert [alert.split(":")[0] for alert in found["alerts"]] == ["the change of citygml/a.gml holds a web address",
                                                                   "the change of citygml/a.gml holds bytes that are not text (1 places)"]
 
 
 def test_a_change_of_line_ends_alone_can_be_told_apart(world):
     found = changed(world, b"<a>\r\n</a>\r\n", b"<a>\n</a>\r\n")
-    assert found["texts"] == [("citygml/a.gml", "<a>\r\n", "<a>\n")]
+    assert found["texts"] == [("citygml/a.gml", [("<a>\r\n", "<a>\n")])]
