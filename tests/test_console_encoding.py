@@ -13,7 +13,7 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-APPS = ["tools/hub/app.py", "tools/attr_editor/app.py", "tools/tex_editor/app.py"]
+APPS = ["tools/hub/app.py"]   # the one entry point (the editors are route groups of its server)
 
 
 class ConsoleEncodingTest(unittest.TestCase):

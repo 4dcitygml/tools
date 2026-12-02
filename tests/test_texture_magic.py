@@ -14,9 +14,9 @@ import unittest
 from pathlib import Path
 
 from scripts.texture_check import image_magic_mismatches, main
+from tests.citygml import PNG_1PX
 
 JPEG_HEAD = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"
-PNG_HEAD = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 HTML_BODY = b"<!doctype html><script>alert(1)</script>"
 
 
@@ -37,7 +37,7 @@ class TestImageMagicMismatches(unittest.TestCase):
         paths = [
             self._write("wall.jpg", JPEG_HEAD + b"\x00" * 32),
             self._write("roof.jpeg", JPEG_HEAD),
-            self._write("logo.png", PNG_HEAD),
+            self._write("logo.png", PNG_1PX),
         ]
         self.assertEqual(image_magic_mismatches(paths), [])
 
@@ -48,7 +48,7 @@ class TestImageMagicMismatches(unittest.TestCase):
     def test_wrong_image_type_for_extension_is_flagged(self):
         # A real PNG is still a mismatch when named .jpg (imageURI consumers
         # and texture pipelines trust the extension).
-        bad = self._write("sneaky.jpg", PNG_HEAD)
+        bad = self._write("sneaky.jpg", PNG_1PX)
         self.assertEqual(image_magic_mismatches([bad]), [str(bad)])
 
     def test_empty_and_unreadable_files_are_flagged(self):

@@ -9,30 +9,19 @@ Implements plan document §5.1b "install from a municipality repo, skipping city
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
-import subprocess
 import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
 
 from tests import city_checkouts
-from tests.support import TempHome, runtime
+from tests.repos import git
+from tests.support import REPO_ROOT, TempHome, load_app, runtime
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _load(app_rel: str, name: str):
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / app_rel)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-attr = _load("tools/attr_editor/app.py", "attr_city_res")
-hub = _load("tools/hub/app.py", "hub_city_res")
+attr = load_app("attr_city_res", "tools/attr_editor/app.py")
+hub = load_app("hub_city_res", "tools/hub/app.py")
 
 DEFAULT = "4dcitygml/sample-munich-station"   # a practice city, as the launcher names it
 
@@ -91,9 +80,8 @@ class TestPriority(Base):
         if city_repo is not None:
             (d / "4dcitygml.json").write_text(json.dumps({"repo": city_repo}), encoding="utf-8")
         if upstream_remote is not None:
-            subprocess.run(["git", "init", "-q", str(d)], check=True)
-            subprocess.run(["git", "-C", str(d), "remote", "add", "upstream",
-                            upstream_remote], check=True)
+            git(d, "init", "-q")
+            git(d, "remote", "add", "upstream", upstream_remote)
         return d
 
     def test_no_city_without_context(self):

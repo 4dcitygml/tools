@@ -42,7 +42,7 @@ for _folder in (ROOT, ROOT / "kit"):          # the tools checkout, and the kit'
     if str(_folder) not in sys.path:
         sys.path.insert(0, str(_folder))
 
-from issue_stage import city_intake, issue_intake, issue_receiving  # noqa: E402
+from issue_stage import issue_intake, issue_receiving  # noqa: E402
 from scripts import city_declaration, judge_change  # noqa: E402
 from shared import git_client  # noqa: E402
 
@@ -92,6 +92,7 @@ def main(argv=None, **given) -> None:
         toolchain = {name: os.environ[name] for name in judge_change.TOOLCHAIN if os.environ.get(name)}
         return issue_run.main(argv[1:], load=issue_intake.load, received=issue_receiving.received,
                               refused=issue_receiving.REFUSED, checks=functools.partial(checks, toolchain=toolchain))
+    from issue_stage import city_intake     # the city people's command line: not shipped with the hub, which uses `checks` only
     with git_client.credentials(as_the_api_account):
         city_intake.main(argv, checks=checks, reviewers=reviewers, **given)
 

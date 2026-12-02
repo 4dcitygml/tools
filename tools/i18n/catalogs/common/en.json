@@ -23,5 +23,8 @@
   "common.copy_note": "This is the copy of a proposal you sent earlier. Nothing is sent until you send it again; it then becomes a new proposal.",
   "common.send_arrived": "Your earlier proposal had already arrived (No. {n}); nothing was sent a second time.",
   "common.agree_policy": "By sending you agree to the city's data contribution policy (version {version}), shown here.",
-  "common.agree_policy_box": "I have read the data contribution policy shown below and I agree to it."
+  "common.agree_policy_box": "I have read the data contribution policy shown below and I agree to it.",
+  "common.err_copy_building": "The building of that proposal is no longer in your copy of the city data.",
+  "common.choose_other_building": "← Choose another building",
+  "common.open_in_tool": "Open in the {tool}"
 }

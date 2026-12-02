@@ -6,15 +6,14 @@
 York's BIN), and the same rule as the attribute editor carries."""
 from __future__ import annotations
 
-import importlib.util
 import unittest
-from pathlib import Path
 
 from dialects.plateau.pack import municipality, municipality_values
 from scripts.building_identity import (IdentityRule, building_spans, citymodel_close, member_markers,
                                        replace_stable_id, rule_from_config, stable_id)
+from tests.repos import git
+from tests.support import REPO_ROOT, load_app
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 PLATEAU_RULE = IdentityRule("uro:buildingID")
 
 PLATEAU = (b'<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"><core:cityObjectMember>'
@@ -29,10 +28,7 @@ CITYGML10 = (b'<CityModel xmlns="http://www.opengis.net/citygml/1.0">\n<cityObje
 
 
 def _attr_module():
-    spec = importlib.util.spec_from_file_location("attr_identity_test", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_app("attr_identity_test", "tools/attr_editor/app.py")
 
 
 class TestRule(unittest.TestCase):
@@ -130,7 +126,7 @@ class TestTrailers(unittest.TestCase):
         self.assertEqual(building_identity.trailer_buildings(building_identity.trailers(message)),
                          ["13101-bldg-1", "13101-bldg-2"])
         self.assertEqual(topology_scope.building_ids(message), {"13101-bldg-1", "13101-bldg-2"})
-        root = Path(__file__).resolve().parents[1]
+        root = REPO_ROOT
         copies = [p.relative_to(root).as_posix() for p in [*root.glob("scripts/*.py"), *root.glob("tools/**/*.py"), *root.glob("kit/**/*.py")]
                   if p.name != "building_identity.py"
                   and re.search(r"Building\|Building-Added|Building-Added\|Building-Deleted", p.read_text(encoding="utf-8"))]
@@ -177,13 +173,11 @@ class TestTrailersAsGitReadsThem(unittest.TestCase):
 
     def test_the_same_as_git_interpret_trailers(self):
         # differential: the A2 keys git's own parser finds, for each message
-        import subprocess
         from scripts.building_identity import TRAILER_KEYS, trailers
         known = {k.lower(): k for k in TRAILER_KEYS}
         for message in self.MESSAGES:
             with self.subTest(message=message):
-                out = subprocess.run(["git", "interpret-trailers", "--parse"], input=message, text=True,
-                                     capture_output=True, check=True).stdout
+                out = git(REPO_ROOT, "interpret-trailers", "--parse", input=message, strip=False)
                 theirs: dict = {}
                 for line in out.splitlines():
                     key, _, value = line.partition(":")

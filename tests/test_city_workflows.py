@@ -8,26 +8,22 @@ public layout: <root>/tools, <root>/city-template, <root>/sample-*-station).
 """
 from __future__ import annotations
 
-import importlib.util
 import json
-import re
 import os
-import subprocess
-import sys
+import re
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from tests import city_checkouts
+from tests.repos import git
+from tests.support import REPO_ROOT, load_app, on_path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 ROOT = REPO_ROOT.parent
 SIBLING_SUFFIX = REPO_ROOT.name.removeprefix("tools")   # sibling checkouts share this checkout's suffix
 TEMPLATE = ROOT / ("city-template" + SIBLING_SUFFIX)
 SAMPLES = sorted(ROOT.glob("sample-*-station" + SIBLING_SUFFIX))
-for _folder in (REPO_ROOT / "kit", REPO_ROOT / "kit" / "tests"):      # the kit's rules and its in-memory GitHub, as tests/test_intake.py reads them
-    if str(_folder) not in sys.path:
-        sys.path.insert(0, str(_folder))
+on_path("kit", "kit/tests")      # the kit's rules and its in-memory GitHub, as tests/test_intake.py reads them
 
 
 @city_checkouts.skip_unless(TEMPLATE.is_dir() and bool(SAMPLES), "sibling city repositories not checked out")
@@ -48,13 +44,8 @@ class CityWorkflowContractTest(unittest.TestCase):
         # and shortens each per-check text to its share of the check's room (the contract master owns the limit).
         wf = self._wf(TEMPLATE, "pr-comment.yml")
         self.assertIn("python .github/scripts/post_comments.py", wf)
-        import importlib.util, sys
-        from unittest.mock import patch
         scripts = TEMPLATE / ".github" / "scripts"
-        spec = importlib.util.spec_from_file_location("post_comments", scripts / "post_comments.py")
-        post = importlib.util.module_from_spec(spec)
-        with patch.object(sys, "path", [str(scripts), *sys.path]):   # it imports its siblings by name
-            spec.loader.exec_module(post)
+        post = load_app("post_comments", scripts / "post_comments.py", siblings=(scripts,))   # it imports its siblings by name
         for gone in ("MARKERS", "COMMENT_LIMIT", "TRUNCATED", "truncated", "post"):
             self.assertFalse(hasattr(post, gone), gone)
         self.assertEqual(post.ARTIFACT_LIMIT, 4194304)       # absurd sizes are still rejected
@@ -74,13 +65,8 @@ class CityWorkflowContractTest(unittest.TestCase):
     def _template_script(self, folder: str, name: str):
         """A script of the template, read as the workflow reads it: its siblings by name, the tools' kit at CITYGML_TOOLS_DIR."""
         scripts = TEMPLATE / ".github" / folder
-        spec = importlib.util.spec_from_file_location(name, scripts / f"{name}.py")
-        module = importlib.util.module_from_spec(spec)
-        kit = REPO_ROOT / "kit"
-        with patch.object(sys, "path", [str(scripts), str(scripts.parent / "scripts"), str(kit), str(kit / "tests"), *sys.path]), \
-                patch.dict(os.environ, {"CITYGML_TOOLS_DIR": str(REPO_ROOT)}):
-            spec.loader.exec_module(module)
-        return module
+        return load_app(name, scripts / f"{name}.py", siblings=(scripts, scripts.parent / "scripts", "kit", "kit/tests"),
+                        env={"CITYGML_TOOLS_DIR": str(REPO_ROOT)})
 
     def test_a_pull_request_made_for_a_proposal_has_one_check(self) -> None:
         # The check is the kit's rule (fair_copy) read through the run's result on the issue; the workflows that
@@ -165,8 +151,7 @@ class CityWorkflowContractTest(unittest.TestCase):
 
 
 def tracked(repo: Path) -> set[str]:
-    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=True).stdout
-    return {name for name in out.decode("utf-8").split("\0") if name}
+    return {name for name in git(repo, "ls-files", "-z", strip=False).split("\0") if name}
 
 
 def template_differences(template: Path, city: Path, allowed: dict) -> list[str]:
@@ -228,8 +213,8 @@ class PracticeCityTemplateTest(unittest.TestCase):
                 for name, text in {**files, **extra}.items():
                     (root / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / name).write_text(text, encoding="utf-8")
-                subprocess.run(["git", "init", "-q", str(root)], check=True)
-                subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+                git(root, "init", "-q")
+                git(root, "add", "-A")
             allowed = {"replaced": {"README.md": "", ".github/PULL_REQUEST_TEMPLATE.md": ""}, "added": ["4dcitygml.json", "docs/practice-photos/"],
                        "added_in_city_language": ["docs/<lang>/getting-started.md"],
                        "activated": {".github/workflows/manual-reset.yml": ".github/practice/manual-reset.yml"},
@@ -241,7 +226,7 @@ class PracticeCityTemplateTest(unittest.TestCase):
             (city / "docs/practice-photos-old/x.jpg").write_text("", encoding="utf-8")   # a sibling folder is not added
             (city / ".github/PULL_REQUEST_TEMPLATE.md").write_text("en", encoding="utf-8")
             (city / ".github/dependabot.yml").write_text("version: 2", encoding="utf-8")
-            subprocess.run(["git", "-C", str(city), "add", "-A"], check=True)
+            git(city, "add", "-A")
             self.assertEqual(template_differences(template, city, allowed),
                              ["differs from .github/PULL_REQUEST_TEMPLATE/de.md: .github/PULL_REQUEST_TEMPLATE.md",
                               "template only: .github/dependabot.yml",

@@ -9,17 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from scripts import fetch_materials, provenance_manifest
-
-
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+from tests.repos import GitRepo
 
 
 class FetchStaysInsideTheFolder(unittest.TestCase):
@@ -27,15 +23,8 @@ class FetchStaysInsideTheFolder(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.repo, self.out = root / "city", root / "materials"
-        self.repo.mkdir()
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "t@example.com")
-        git(self.repo, "config", "user.name", "t")
         self.payload = b"print('forged analysis')\n"
-        (self.repo / "data.gml").write_bytes(self.payload)
-        git(self.repo, "add", "data.gml")
-        git(self.repo, "commit", "-qm", "one")
-        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.sha = GitRepo(self.repo).commit("one", {"data.gml": self.payload})
 
     def tearDown(self):
         self.tmp.cleanup()

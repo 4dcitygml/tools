@@ -5,18 +5,15 @@ from __future__ import annotations
 
 import io
 import re
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from lxml import etree
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import citygml_xml as X  # noqa: E402
+from scripts import citygml_xml as X
+from tests.support import REPO_ROOT
 
 DOC = f'''<core:CityModel xmlns:core="{X.CORE}" xmlns:gml="{X.GML}">
 <!-- a comment --><core:cityObjectMember><gml:Polygon>

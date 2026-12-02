@@ -6,15 +6,13 @@
 - Fail-closed checks of the logo (the declaration's `logo` through runtime.city_logo into
   tools/themes/theme_loader.py resolve_logo)
   (traversal, leading /, backslashes, extensions, outside root, size limit, absence)
-- /city-logo responses of hub / attribute editor (normal delivery; unset/missing is 404)
+- /city-logo responses of the one server (normal delivery; unset/missing is 404)
 - The headers of all 3 screens contain <img id="cityLogo"> (screens fail open and hide it)
 - SVG is disallowed per the theme's "XSS structurally impossible" policy (script
   execution risk when the file is opened directly). Only raster (png/jpg/jpeg/webp) is allowed
 """
 from __future__ import annotations
 
-import base64
-import importlib.util
 import io
 import json
 import os
@@ -23,27 +21,17 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from tests.support import runtime  # noqa: E402
+from tests.citygml import PNG_1PX
+from tests.machine import only_on
+from tests.support import load_app, route, runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-
-def _load(app_rel: str, name: str):
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / app_rel)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-th = _load("tools/themes/theme_loader.py", "theme_loader_logo_test")
-attr = _load("tools/attr_editor/app.py", "attr_city_logo")
-hub = _load("tools/hub/app.py", "hub_city_logo")
+th = load_app("theme_loader_logo_test", "tools/themes/theme_loader.py")
+hub = load_app("hub_city_logo", "tools/hub/app.py")
 
 # Minimal 1x1 PNG (test fixture; the demo city repos carry no real logo)
-PNG_1PX = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
-    "AAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg=="
-)
+
 
 
 def _city_repo(logo_field=None, files: "dict[str, bytes] | None" = None) -> Path:
@@ -102,15 +90,13 @@ class TestResolveLogo(unittest.TestCase):
             dd = _city_repo(rel)
             self.assertIsNone(runtime.city_logo(dd), rel)
 
+    @only_on("not-windows", "a symbolic link needs a privilege on Windows")
     def test_symlink_escaping_root_rejected(self):
         # The containment check after resolve also rejects exfiltration via symlinks
         outside = Path(tempfile.mkdtemp()) / "real.png"
         outside.write_bytes(PNG_1PX)
         d = _city_repo("logo.png")
-        try:
-            os.symlink(outside, d / "logo.png")
-        except OSError:
-            self.skipTest("environment does not support symbolic links")
+        os.symlink(outside, d / "logo.png")
         self.assertIsNone(runtime.city_logo(d))
 
     def test_size_limit_1mib(self):
@@ -153,26 +139,6 @@ def _respond(handler_cls, **attrs) -> dict:
 
 
 class TestCityLogoEndpoint(unittest.TestCase):
-    def test_attr_editor_serves_logo(self):
-        d = _city_repo("logo.png", {"logo.png": PNG_1PX})
-        rec = _respond(attr.Handler, repo=SimpleNamespace(root=d))
-        self.assertEqual(rec["status"], 200)
-        self.assertEqual(rec["headers"]["Content-Type"], "image/png")
-        self.assertEqual(rec["body"], PNG_1PX)
-
-    def test_attr_editor_404_when_unset_or_missing(self):
-        for repo_dir in (_city_repo(None), _city_repo("logo.png")):
-            rec = _respond(attr.Handler, repo=SimpleNamespace(root=repo_dir))
-            self.assertEqual(rec["status"], 404)
-
-    def test_attr_editor_404_without_repo(self):
-        rec = _respond(attr.Handler, repo=None)
-        self.assertEqual(rec["status"], 404)
-
-    def test_attr_editor_routes_city_logo(self):
-        src = (REPO_ROOT / "tools" / "attr_editor" / "app.py").read_text(encoding="utf-8")
-        self.assertIn('elif path == "/city-logo":', src)
-
     def test_hub_serves_logo(self):
         d = _city_repo("logo.webp", {"logo.webp": PNG_1PX})
         rec = _respond(hub.Handler, hub=SimpleNamespace(root=d))
@@ -187,13 +153,9 @@ class TestCityLogoEndpoint(unittest.TestCase):
             rec = _respond(hub.Handler, hub=hub_obj)
             self.assertEqual(rec["status"], 404)
 
-    def test_hub_routes_city_logo(self):
-        src = (REPO_ROOT / "tools" / "hub" / "app.py").read_text(encoding="utf-8")
-        self.assertIn('elif path == "/city-logo":', src)
-
-    def test_tex_editor_inherits_endpoint(self):
-        tex = _load("tools/tex_editor/app.py", "tex_city_logo")
-        self.assertTrue(hasattr(tex.TexHandler, "_city_logo"))
+    def test_one_server_routes_city_logo_once(self):
+        # the hub's server is the one owner of /city-logo (the editors' pages ask the same origin)
+        self.assertIs(route(hub.ROUTES, "/city-logo"), route(hub.ROUTES, "/city-logo", "GET"))
 
 
 class TestHeaderMarkup(unittest.TestCase):

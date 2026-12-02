@@ -143,7 +143,7 @@ def create_mac_app(dest_dir: Path, display_name: str, city: str,
 
 def ps_quote(value) -> str:
     """A value as a PowerShell single-quoted string: a quote inside is doubled, PowerShell's own
-    escape, so no value becomes code (D-3c3: a city name or logo path with ' ran as PowerShell)."""
+    escape, so no value becomes code."""
     return "'" + str(value).replace("'", "''") + "'"
 
 

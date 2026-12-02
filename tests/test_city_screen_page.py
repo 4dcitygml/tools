@@ -8,10 +8,12 @@ list any more is not shown."""
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import unittest
 from pathlib import Path
+
+from tests.machine import require
+from tests.support import english_t
 
 PAGE = (Path(__file__).resolve().parent.parent / "tools" / "hub" / "city-screen.html").read_text(encoding="utf-8")
 SCRIPT = PAGE.split("<script>")[1].split("</script>")[0]
@@ -27,12 +29,13 @@ global.document = {querySelectorAll: sel => sel === '.ans:checked' ? answered : 
 global.window = {open() {}, addEventListener() {}};
 global.confirm = () => true; global.toast = m => { els.toasted = m; };
 global.esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-global.t = (k, d, p) => Object.entries(p || {}).reduce((s, [a, b]) => s.split('{' + a + '}').join(b), d);
+""" + english_t("hub") + r"""global.t = window.t;
 const row = (n, run, extra = {}) => ({number: n, title: 'T' + n, author: 'ann', kind: 'proposal', run, returned: false, over: false, looked: 1, needed: 2, stuck: '', mergeable: false, ...extra});
 const boxes = [['personal-data', 'rp'], ['rights', 'rr'], ['target', 'rt <x>'], ['quality', 'rq']].map(([name, reason]) => ({name, text: name, reason}));
 const head = n => ({...row(n, 'success'), head: 'a'.repeat(40), oks: ['x'], pull: null, self: false, description: 'words of ' + n, rights: '', result: 'result of ' + n, building: 'G' + n, url: 'u'});
 let contentHeads = [];      // the commits the next content answers are of; 'a' when none is said
-const content = n => ({head: contentHeads.length ? contentHeads.shift() : 'a'.repeat(40), needed: 2, boxes, message: '', files: [], changes: [{path: n + '.gml', was: 'a', now: 'b'}], images: [], alerts: [], problems: ['problem of ' + n], building: 'B' + n});
+const content = n => ({head: contentHeads.length ? contentHeads.shift() : 'a'.repeat(40), needed: 2, boxes, message: '', files: [], changes: [{path: n + '.gml', places: [['a', 'b'], ['', 'c']]}], images: [], alerts: [], problems: ['problem of ' + n], building: 'B' + n});
+const items = {head: 'a'.repeat(40), buildings: [{id: 'B<1>', shape: true, rows: [{item: 'Height', was: '10', now: ''}]}], more: 3, unread: ['x<.gml']};
 const views = {head: 'a'.repeat(40), views: {compare: false, before: '', after: '/v?after'}, googleEarthUrl: 'e', googleMapsEmbedUrl: 'm'};
 const detail = {...head(5), ...content(5), history: [], ...views};
 let waiting = [row(5, 'success'), row(6, ''), row(7, 'success', {author: 'me'})], stuckRows = [row(7, 'success', {stuck: 'conflict'})], sent = [], calls = [], outcomes = {}, held = {}, failing = {};     // a part held back until its promise is resolved, or failing
@@ -44,7 +47,7 @@ global.api = async (path, body) => { calls.push(path); if (body) sent.push([path
   const [, n, part] = path.match(/^\/api\/screen\/(\d+)(?:\/(\w+))?$/) || [];
   return path === '/api/screen' ? {login: 'me', nwo: 'o/r', waiting, stuck: stuckRows, pulls: []}
     : path === '/api/screen/8' ? {ok: true, fate: 'returned', text: 'issue #8 is handed back'}
-    : n && !part ? heads[n] : part === 'content' ? content(n) : part === 'views' ? views : part === 'history' ? {history: [{when: '2026-01-02T00:00:00', subject: 'earlier', author: 'bob', commit: 'abc'}]} : {text: 'done @a, @b', note: null, outcome: outcomes[path.split('/').pop()]}; };
+    : n && !part ? heads[n] : part === 'content' ? content(n) : part === 'items' ? items : part === 'views' ? views : part === 'history' ? {history: [{when: '2026-01-02T00:00:00', subject: 'earlier', author: 'bob', commit: 'abc'}]} : {text: 'done @a, @b', note: null, outcome: outcomes[path.split('/').pop()]}; };
 const hold = (...paths) => paths.forEach(path => { let release; held[path] = new Promise(r => { release = r; }); held[path].release = release; });
 const tick = () => new Promise(r => setTimeout(r, 0));
 const letGo = path => { const gate = held[path]; delete held[path]; gate.release(); };
@@ -54,10 +57,7 @@ const panel = d => { const h = __t.renderActions(d); return {html: h, ok: h.incl
 
 
 def run(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        raise unittest.SkipTest("Node.js is required")
-    out = subprocess.run([node, "-e", "const SCRIPT = " + json.dumps(SCRIPT) + ";" + STAND_IN + script], capture_output=True, text=True, check=True, timeout=60)
+    out = subprocess.run([require("node"), "-e", "const SCRIPT = " + json.dumps(SCRIPT) + ";" + STAND_IN + script], capture_output=True, text=True, check=True, timeout=60)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
@@ -193,13 +193,13 @@ class TestCityScreenPage(unittest.TestCase):
   letGo('/api/screen/5'); await tick();
   r.head = {run: text('run'), words: text('words'), decide: els['c-decide'].innerHTML, change: $('c-change').innerHTML, building: els['c-head'].innerHTML};
   letGo('/api/screen/5/content'); await tick();
-  r.content = {decide: els['c-decide'].innerHTML, change: text('change'), notes: els['c-notes'].innerHTML, model: $('c-model').innerHTML, building: els['c-head'].innerHTML};
+  r.content = {decide: els['c-decide'].innerHTML, change: text('change'), changeHtml: els['c-change'].innerHTML, items: els['c-items'].innerHTML, notes: els['c-notes'].innerHTML, model: $('c-model').innerHTML, building: els['c-head'].innerHTML};
   letGo('/api/screen/5/views'); letGo('/api/screen/5/history'); await done;
   r.last = {model: els['c-model'].innerHTML, history: text('history')};
   console.log(JSON.stringify(r));
 })();""")
         self.assertIn("T5", out["once"])
-        self.assertEqual(out["once"].count("spinner"), 7)                                            # seven cards, each with its own mark
+        self.assertEqual(out["once"].count("spinner"), 8)                                            # eight cards, each with its own mark
         self.assertNotIn('id="ok"', out["once"])
         self.assertIn("result of 5", out["head"]["run"])                                              # the first answer: what GitHub alone says
         self.assertIn("words of 5", out["head"]["words"])
@@ -211,6 +211,14 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertIn('id="ok"', out["content"]["decide"])                                           # the second: the questions and the buttons
         self.assertEqual(out["content"]["decide"].count('class="ans"'), 8)
         self.assertIn("5.gml", out["content"]["change"])
+        self.assertIn('<div class="path"><code>5.gml</code></div><table class="sides"><thead><tr><th>Before</th><th>After</th></tr></thead>'          # the path above, before and after as halves
+                      '<tbody><tr><td class="before">a</td><td class="after">b</td></tr><tr><td class="before">(none)</td><td class="after">c</td></tr></tbody>',
+                      out["content"]["changeHtml"])                                                  # one row per place, an empty side said
+        self.assertIn('<code>B&lt;1&gt;</code>', out["content"]["items"])                              # the item table: per building, item, before, after
+        self.assertIn('<tr><td>Height</td><td class="before">10</td><td class="after">(none)</td></tr><tr><td>Shape</td><td colspan="2">Changed</td></tr>',
+                      out["content"]["items"])
+        self.assertIn('<div class="warn">x&lt;.gml could not be read as building data. Look at its lines under "What changes".</div>', out["content"]["items"])   # a file not read is said
+        self.assertIn('3 more buildings are not listed here: their lines are under "What changes".', out["content"]["items"])                     # the table is cut, and says so
         self.assertIn("problem of 5", out["content"]["notes"])
         self.assertIn("B5", out["content"]["building"])                                              # the building of the commit's trailer
         self.assertEqual(out["content"]["model"], "")                                                # the views are still on their way

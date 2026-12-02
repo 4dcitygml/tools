@@ -10,7 +10,6 @@ Files go to a temporary HOME-like directory only.
 from __future__ import annotations
 
 import json
-import shutil
 import threading
 import unittest
 import urllib.error
@@ -19,21 +18,22 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support import TOKYO, FakeGitHub, TempHome, accounts, fresh_hub, load_app, make_clone, runtime
+from tests.machine import require
+from tests.support import TOKYO, TempHome, github, serve, accounts, fresh_hub, load_app, make_clone, runtime
 
 hub = load_app("hub_flows", "tools/hub/app.py")
 
 
-@unittest.skipUnless(shutil.which("git"), "git is required")
 class TestAccountFlows(unittest.TestCase):
     def setUp(self):
+        require("git")
         # account store, settings and the clone all live under a temporary HOME
         self._home = TempHome(city=TOKYO)
         self.home = self._home.__enter__()
         self.acc = accounts
-        self.gh = FakeGitHub()
+        self.gh = github()
         self._patches = [
-            self.gh.install(),
+            serve(self.gh),
             patch.object(accounts, "machine_token", lambda run=None: "tok-m"),
             patch.object(hub.session, "oauth_client_id", lambda: "cid"),
         ]
@@ -42,7 +42,7 @@ class TestAccountFlows(unittest.TestCase):
         fresh_hub(hub)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), hub.Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -143,16 +143,16 @@ class TestAccountFlows(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertIn("revoked", r["error"])
         self.assertEqual(self.acc.list_accounts(), [])
-        self.gh.offline = True
+        self.gh.down = True
         self.acc.save_account("alice", "tok-a", 1)
         code, r = self.post("/api/auth/use", {"login": "alice"})
         self.assertFalse(r["ok"])
         self.assertIn("press the same choice again", r["error"])
         self.assertEqual(self.acc.token_for("alice"), "tok-a")   # kept
         self.assertEqual(code, 200)                               # never a 500 offline
-        self.gh.offline = False
+        self.gh.down = False
         self.post("/api/auth/use", {"login": "alice"})
-        self.gh.offline = True
+        self.gh.down = True
         hub.SESSION.access.clear()
         st = self.get("/api/setup/status")                        # bound, but GitHub cannot be asked
         self.assertEqual((st["chosen"], st["bound"], st["access"]), (True, "alice", None))
@@ -197,11 +197,11 @@ class TestAccountFlows(unittest.TestCase):
         self.assertNotIn("fork", s)
         self.assertEqual(s["identity"]["email"], "1+alice@users.noreply.github.com")
         self.assertIn("Removing the tools", self.get("/settings.html", raw=True))
-        self.gh.offline = True
+        self.gh.down = True
         hub.SESSION.account.forget_user()
         s = self.get("/api/settings")                          # cannot be confirmed: no error, account kept
         self.assertEqual((s["chosen"], s["login"]), (True, None))
-        self.gh.offline = False
+        self.gh.down = False
         code, r = self.post("/api/settings/forget")
         cfg = runtime.read_config()
         self.assertIn("4dcitygml/sample-tokyo-station", cfg.get("cities", {}))      # the folder's registration stays (and with it the copies)
@@ -214,7 +214,7 @@ class TestAccountFlows(unittest.TestCase):
         self.acc.save_account("alice", "tok-a", 1)
         self.acc.bind_city_login("4dcitygml/sample-tokyo-station", "alice")
         self.activate(root)
-        del self.gh.tokens["tok-a"]                          # revoked on GitHub
+        del self.gh.users["tok-a"]                          # revoked on GitHub
         st = self.get("/api/status")
         self.assertIsNone(st["github"]["login"])
         self.assertIn("no longer accepts", st["github"]["error"])

@@ -47,12 +47,13 @@ STATUSES = {
     "public": "The city opened the pull request, the published copy; its address is included",
     "merged": "The pull request was merged: the proposal is taken in. Its address is included, the way to the published copy",
     "closed": "The pull request was closed without a merge. The proposal is not taken up as it is; it can be sent again",
+    "dropped": "Closed without being taken in: the issue was closed with no pull request, no return and no failure. It can be sent again",
     "removed": "The city deleted the issue; if it gave a reason, GitHub has mailed it to the user",
 }
 # What comes next for each state: one owner for every application that shows a proposal (the kit decides, the applications show).
 NEXT = {"wait": "Nothing to do: it moves on by itself", "again": "The one action is to send the proposal again", "done": "Nothing more to do: it is taken in or gone"}
 NEXT_OF = {"sending": "wait", "checking": "wait", "screening": "wait", "public": "wait", "stalled": "again", "failed": "again", "returned": "again",
-           "closed": "again", "merged": "done", "removed": "done"}
+           "closed": "again", "dropped": "again", "merged": "done", "removed": "done"}
 assert set(NEXT_OF) == set(STATUSES) and set(NEXT_OF.values()) <= set(NEXT)
 INVALID, REFUSED, GITHUB, UNKNOWN = "invalid-request", "refused", "github", "outcome-unknown"   # the codes by name, for the one who carries replies
 ERRORS = {

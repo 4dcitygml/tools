@@ -37,9 +37,6 @@ LIB = f"{ROOT}/program"
 FLAVORS = {"macos": "macos", "windows": "windows-full"}
 BUNDLE_DIRS = ("PortableGit", "PythonPortable")        # Windows flavor only
 PACK_SUFFIXES = {".py", ".html", ".json", ".js", ".css"}
-# Team tools inside the editor folders that run from a tools checkout, not from the hub:
-# tone_battle needs scripts/retone_textures.py and Pillow, which the bundle does not carry (D9).
-CHECKOUT_ONLY = {"tools/tex_editor/tone_battle.py"}
 # What scripts/judge_change.py runs and imports (its rows, standard library only), beside the
 # shared modules below; tests/test_bundle.py judges a proposal from the bundle's layout alone.
 JUDGE_SCRIPTS = ("judge_change.py", "gate_result.py", "commit_building_scope.py", "repo_scope.py", "repo_git.py",
@@ -73,9 +70,9 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
     entries: list[tuple[Path, str, int]] = [(hub / "app.py", f"{LIB}/hub.py", PLAIN)]
     entries += [(p, f"{LIB}/{p.name}", PLAIN) for p in sorted(hub.glob("*.html"))]   # every screen of the hub
     entries.append((hub / "preset.json", f"{LIB}/preset.json", PLAIN))
-    entries.append((hub / "operator_explanation.py", f"{LIB}/operator_explanation.py", PLAIN))   # the report contract (A10)
     entries.append((hub / "city_screen.py", f"{LIB}/city_screen.py", PLAIN))   # the screen of the city's people on the issue
-    entries.append((hub / "session.py", f"{LIB}/session.py", PLAIN))   # the account side and the process state (S13)
+    entries.append((hub / "session.py", f"{LIB}/session.py", PLAIN))   # the account side and the process state
+    entries.append((hub / "older_hub.py", f"{LIB}/older_hub.py", PLAIN))   # closing an older hub of the same clone
     # the shared modules, in program/scripts/ as in the source tree (runtime.py puts the folder on
     # sys.path): the A10 marker table and the building identity rule
     # are shared with CI, and the rows the editors judge a proposal by before they send are CI's own
@@ -102,7 +99,7 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
     # quality and pixel size of the image it writes) import
     for rel in ("shared/__init__.py", "shared/gh_client.py", "shared/git_client.py", "shared/image_head.py", "interfaces/__init__.py",
                 "interfaces/handover_app.py", "interfaces/handover_issue.py", "interfaces/handover_pull_request.py",
-                "interfaces/handover_reply.py", "interfaces/handover_run.py", "interfaces/handover_screen.py", "issue_stage/__init__.py", "issue_stage/city_intake.py",
+                "interfaces/handover_reply.py", "interfaces/handover_run.py", "interfaces/handover_screen.py", "issue_stage/__init__.py",
                 "issue_stage/issue_intake.py", "issue_stage/issue_publishable.py", "issue_stage/issue_receiving.py",
                 "issue_stage/issue_screen.py", "issue_stage/issue_showing.py", "proposer/__init__.py", "proposer/propose.py",
                 "proposer/proposal_sender.py", "proposer/proposal_status.py"):
@@ -112,13 +109,15 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
     entries.append((repo_root / "install" / "release" / "citygml.ps1", f"{LIB}/citygml.ps1", PLAIN))
     for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
         entries.append((repo_root / name, f"{LIB}/{name}", PLAIN))
-    # the editors, the language pack and the theme pack travel with the hub
-    for sub in ("attr_editor", "tex_editor", "i18n", "themes"):
+    # the chooser, the editors, the language pack and the theme pack travel with the hub
+    for sub in ("chooser", "attr_editor", "tex_editor", "i18n", "themes"):
         base = repo_root / "tools" / sub
         for p in sorted(base.rglob("*")):
-            if (p.is_file() and p.suffix in PACK_SUFFIXES and "__pycache__" not in p.parts
-                    and p.relative_to(repo_root).as_posix() not in CHECKOUT_ONLY):
+            if p.is_file() and p.suffix in PACK_SUFFIXES and "__pycache__" not in p.parts:
                 entries.append((p, f"{LIB}/{sub}/{p.relative_to(base).as_posix()}", PLAIN))
+    # the browser libraries the screens load, unchanged with their licences (THIRD_PARTY_NOTICES.md)
+    entries += [(p, f"{LIB}/{p.relative_to(repo_root / 'tools').as_posix()}", PLAIN)
+                for p in sorted((repo_root / "tools" / "vendor").rglob("*")) if p.is_file()]
     return entries
 
 
@@ -135,7 +134,7 @@ def supported_languages(repo_root: "Path | None" = None) -> "tuple[str, ...]":
 
 def required(flavor: str) -> "list[str]":
     """Archive names a distribution zip must contain (checked after assembly and by tests): what
-    the source tree gives (manifest(), V8: the list was written out a second time here) and, for
+    the source tree gives (manifest()) and, for
     Windows, the bundled Python and Git."""
     names = [arc for _, arc, _ in manifest(repo_root_default(), flavor)]
     if flavor == "windows":

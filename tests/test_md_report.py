@@ -9,6 +9,7 @@ from pathlib import Path
 
 from scripts import md_report
 from scripts.citygml_lint import render_markdown
+from tests.support import on_path
 
 
 class Shape(unittest.TestCase):
@@ -89,13 +90,8 @@ class AStrangersTextIsInert(unittest.TestCase):
     """F4 (#115): an attribute value, a file name, a message reached the Markdown of the ci-report as it was."""
 
     def test_one_line_is_the_kits_plain(self):
-        import sys
-        kit = Path(__file__).resolve().parents[1] / "kit"
-        sys.path.insert(0, str(kit))
-        try:
-            from interfaces import handover_run
-        finally:
-            sys.path.remove(str(kit))
+        on_path("kit")
+        from interfaces import handover_run
         self.assertEqual(md_report.LINE, handover_run.LINE)
         for text in (*HOSTILE, "a" * 400, "\x00\x1f\t", ""):
             self.assertEqual(md_report.one_line(text), handover_run._plain(text))

@@ -34,13 +34,13 @@ class TestDocumentedChannels(unittest.TestCase):
 
     def test_files_ports_and_endpoints(self):
         for token in ("~/.citygml_attr_editor.json", "citygml-hub/<hub-vX.Y.Z>/program/hub.py",
-                      "`8760`", "`8765`", "`8766`", "`GET /api/status`", "`GET /api/repo`",
+                      "`8760`", "`/attr/`", "`/tex/`", "`GET /api/status`",
                       "`GET /api/update`", "`POST /api/update/fetch`", "`POST /api/shortcut`",
                       "citygml-hub-<ver>-macos.zip", "citygml-hub-<ver>-windows-full.zip", "`min_hub`",
                       "`runtime.py`"):
             self.assertIn(token, DOC, token)
         self.assertEqual(hub.DEFAULT_PORT, 8760)
-        self.assertEqual({t["port"] for t in hub.TOOLS.values()}, {8765, 8766})
+        self.assertEqual({t["url"] for t in hub.TOOLS.values()}, {"/attr/", "/tex/"})   # pages of the one server, no ports
         with TempHome() as home:
             self.assertEqual(runtime.config_path(), home / ".citygml_attr_editor.json")
             self.assertEqual(runtime.auth_dir(), home / ".citygml" / "auth")
@@ -137,12 +137,12 @@ class TestGitHubApiKeepsLists(unittest.TestCase):
     """GitHub's list endpoints (pulls, files, comments, reviews, commits) answer with a JSON
     list. The shared helper must hand it through unchanged: hub-v1.3.0 turned every list
     into {} and the review queue died with "HTTP 200" (found on the real machine, 2026-09-08).
-    The FakeGitHub seam sits above github_api, so this is tested below the seam."""
+    The FakeGitHub seam sits above github_api, so this is tested below the seam (the one client's exchange)."""
 
     def _api(self, body: bytes, status: int = 200):
         from unittest.mock import patch
         import runtime
-        with patch.object(runtime, "request", lambda *a, **k: (status, body, "application/json")):
+        with patch.object(runtime.gh_client, "exchange", lambda *a, **k: (status, body, {})):
             return runtime.github_api("/repos/o/r/pulls?state=open", "t")
 
     def test_a_list_body_is_returned_as_a_list(self):
@@ -150,7 +150,7 @@ class TestGitHubApiKeepsLists(unittest.TestCase):
         self.assertEqual((code, data), (200, [{"number": 2}, {"number": 3}]))
 
     def test_an_object_body_is_returned_as_an_object_and_junk_as_empty(self):
-        self.assertEqual(self._api(b'{"message": "Not Found"}', 404), (404, {"message": "Not Found"}))
+        self.assertEqual(self._api(b'{"message": "Not Found"}', 404), (404, {}))      # a refusal is its status
         self.assertEqual(self._api(b'not json')[1], {})
         self.assertEqual(self._api(b'')[1], {})
 

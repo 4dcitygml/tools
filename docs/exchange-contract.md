@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 4dcitygml -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# 4D-CityGML PR Exchange Contract v5.1.0
+# 4D-CityGML PR Exchange Contract v5.2.0
 
 This document is the **machine contract** between the city data repositories
 and *any* client that sends them proposals — the official editors, your own
@@ -28,7 +28,7 @@ lists the resources provided to client developers.
 - The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as
   described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 - The contract is versioned with [Semantic Versioning](https://semver.org/)
-  (this is v5.1.0; v2.0.0 was the formalization of the previously internal
+  (this is v5.2.0; v2.0.0 was the formalization of the previously internal
   "exchange format v2"). A breaking change bumps the major version and is
   announced in the release notes of `4dcitygml/tools`; while cities are in
   production use it also gets a transition in which a city moves when it
@@ -1007,6 +1007,7 @@ again, `done` nothing more to do), are these, in the kit's one definition:
 | `public` | `wait` | The city opened the pull request, the published copy; its address is included |
 | `merged` | `done` | The pull request was merged: the proposal is taken in. Its address is included, the way to the published copy |
 | `closed` | `again` | The pull request was closed without a merge. The proposal is not taken up as it is; it can be sent again |
+| `dropped` | `again` | Closed without being taken in: the issue was closed with no pull request, no return and no failure. It can be sent again |
 | `removed` | `done` | The city deleted the issue; if it gave a reason, GitHub has mailed it to the user |
 <!-- end -->
 
@@ -1027,6 +1028,7 @@ counts for nothing:
 | `public` | An open pull request that GitHub ties to the issue, from the city's own branch `intake/<issue>-...` (not from a fork) |
 | `merged` | That pull request, merged |
 | `closed` | That pull request, closed without a merge; `reason` is the city's fixed sentence of the line `Screening: closed` |
+| `dropped` | The issue is closed, with no pull request, no return and a newest result that is not `failure` (closed by the city, by its sender, or when it was sent again) |
 | `removed` | The issue is gone |
 
 A return counts when GitHub names its writer as `OWNER`, `MEMBER` or
@@ -1166,6 +1168,12 @@ applies to every text).
 
 ## Contract changelog
 
+- **v5.2.0** (2026-12, with the rebuilt hub) — additive; every v5.1.0 client
+  stays valid. One line each:
+  - A12 (addition): the state `dropped` (next: `again`): an issue closed with
+    no pull request, no return and no failure is not shown as waiting.
+  - A12 (correction): a copy completed by publishing again carries the
+    issue's current title and text, as a fresh copy does.
 - **v5.1.0** (2026-12, with hub v3.1.0) — additive; every v5.0.0 client
   stays valid. One line each:
   - A12 (addition): the send's reply carries `earlier_receipt`, the number of

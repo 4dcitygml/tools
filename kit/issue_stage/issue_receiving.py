@@ -36,7 +36,7 @@ import tempfile
 from interfaces.handover_pull_request import BASE
 from shared import image_head
 from interfaces.handover_issue import RIGHTS_TRAILER
-from shared.git_client import GitFault, blob, changed_lines, changes, commit, git, materialise, measure, trailer
+from shared.git_client import GitFault, blob, changed_lines, changes, commit, git, joined, materialise, measure, trailer
 from issue_stage.issue_publishable import FACTS, FILE, MAX_COMMIT, MAX_DATA, MAX_FILES, MAX_IMAGE, alerts, excess, handed, judge, names_active_content, refusal
 
 RECEIVED = "refs/intake/proposal"
@@ -133,9 +133,9 @@ def commit_words(raw: bytes) -> dict:
 
 def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
     """What a received proposal is, what `judge` says of it and what `alerts` raises: FOUND.
-    `words` is [(kind, text)]: what the proposer wrote in the issue. "texts" is [(path, was,
-    now)]: of every data file the commit adds or changes, the lines it removes and adds (git_client.changed_lines; the whole
-    file as `now` when added); "images" [(path,
+    `words` is [(kind, text)]: what the proposer wrote in the issue. "texts" is [(path,
+    places)]: of every data file the commit adds or changes, the lines it removes and adds, place by place (git_client.changed_lines;
+    the whole file as one place when added); "images" [(path,
     width, height, quality or None)] of every image it adds or changes."""
     line = git(repo, "rev-list", "--parents", "-n", "1", RECEIVED).stdout.split()
     head, parents = line[0], line[1:]
@@ -174,9 +174,9 @@ def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
         else:
             file["active"] = names_active_content(content)           # the bytes in hand: no second read
             if status == "M" and file["before"] <= MAX_DATA:
-                texts.append((path, *changed_lines(repo, old_name, name)))
+                texts.append((path, changed_lines(repo, old_name, name)))
             else:
-                texts.append((path, "", content.decode("utf-8", "replace")))
+                texts.append((path, [("", content.decode("utf-8", "replace"))]))
     # NEW: the commit's own words, all of them: the object as git holds it, and nothing of it is left out
     raw = commit(repo, RECEIVED)
     read = commit_words(raw)
@@ -191,7 +191,7 @@ def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
                    headers=[name for name, _value in read["headers"]],
                    one_new=len(parents) == 1 and reaches(base) and not reaches(head), workflows=tree(base) == tree(main))
     said = [*words, ("message", facts["message"]), ("author", a_name), ("committer", c_name)]
-    said += [("change", now, path) for path, _was, now in texts]
+    said += [("change", joined(places)[1], path) for path, places in texts]
     return handed(FOUND, head=head, base=base, commit=raw, dates=[a_date, c_date], facts=facts, rights=trailer(repo, RECEIVED, RIGHTS_TRAILER),
                   texts=texts, images=images,
                   problems=judge(facts, dirs, login, user_id), alerts=alerts(said, [image[:3] for image in images], login, user_id,

@@ -4,14 +4,10 @@
 """Tests for data_stats (sentinel-excluded statistics and unknown rate)."""
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import dialects  # noqa: E402
 from scripts.data_stats import (  # noqa: E402

@@ -15,10 +15,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import REPO_ROOT, accounts
-
-sys.path.insert(0, str(REPO_ROOT))
-from scripts import gate_result, judge_change  # noqa: E402
+from scripts import gate_result, judge_change
+from tests.machine import require
+from tests.repos import git
+from tests.support import REPO_ROOT, accounts, clone_author
 
 GML = ('<?xml version="1.0" encoding="UTF-8"?>\n<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" '
        'xmlns:bldg="http://www.opengis.net/citygml/building/2.0" xmlns:gml="http://www.opengis.net/gml" '
@@ -51,7 +51,7 @@ class _City(unittest.TestCase):
         (self.city / "data" / "tile.gml").write_text(GML.format(n=2, m=5), encoding="utf-8")
         (self.city / "data" / "tile_appearance" / "a.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 64)
         self.git("init", "-q", "-b", "main")
-        self.assertTrue(accounts.apply_clone_identity(self.city, "tester", 1))
+        self.assertTrue(clone_author(self.city, "tester", 1))
         self.git("add", ".")
         self.git("commit", "-qm", "initial")
         self.base = self.git("rev-parse", "HEAD")
@@ -60,7 +60,7 @@ class _City(unittest.TestCase):
         self.temp.cleanup()
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", "-C", str(self.city), *args], capture_output=True, text=True, check=True).stdout.strip()
+        return git(self.city, *args)
 
     def commit(self, files: dict, message: str) -> str:
         self.git("checkout", "-q", "--detach", self.base)
@@ -125,8 +125,8 @@ class TestTheAnalysisAndTheProposerJudgeAlike(_City):
             "Add textures (1 faces): b1", REASON
         yield "code", self.commit({"tools.py": "print(1)\n"}, "A script"), "A script", REASON
 
-    @unittest.skipUnless(shutil.which("jq"), "the driver needs jq (on the runner and this computer)")
     def test_every_row_judged_from_the_commit_alone_is_the_same(self):
+        require("jq")       # the driver needs it (the runner has it)
         # the format row: well-formedness before sending, XSD too on the pull request, so it is
         # compared where the file is not well-formed
         seen = set()
@@ -164,10 +164,7 @@ class _CityWithAToolchain(_City):
     DECLARATION = '{"data_dirs": ["data"], "lang": "en", "crs": "EPSG:25832"}'      # metres already: nothing to project
 
     def setUp(self):
-        try:
-            import pyproj  # noqa: F401 - the topology check reads the CRS with it (requirements-ci.txt)
-        except ImportError:
-            self.skipTest("pyproj not installed")
+        require("pyproj")       # the topology check reads the CRS with it (requirements-ci.txt)
         super().setUp()
         self.toolchain = {}
         for name, code in STAND_INS.items():
@@ -315,10 +312,13 @@ class TestTheRunOnTheIssueJudgesEveryRow(_CityWithAToolchain):
         self.assertIn(run["reproduction"], judge_change.blocking(list(run.values())))
 
 
-@unittest.skipUnless(shutil.which("jq"), "the driver needs jq (on the runner and this computer)")
 class TestAPullRequestOpenedByHandKeepsItsAnalysis(_CityWithAToolchain):
     """The driver and its topology step, run as pr-analysis.yml runs them: the rows the run on an issue now judges
     as well come out there as before."""
+
+    def setUp(self):
+        require("jq")       # the driver needs it (the runner has it)
+        super().setUp()
 
     def test_the_topology_step_writes_its_row_and_keeps_a_comment_only_for_new_errors(self):
         clean = self.commit({"data/tile.gml": GML.format(n=3, m=5)}, MESSAGE)

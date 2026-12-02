@@ -16,6 +16,7 @@ from interfaces import handover_issue as fmt  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
 from proposer import proposal_sender as sender  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
+import plumbing  # noqa: E402
 from intake_world import REPO, Intake  # noqa: E402
 from test_handover import blob, refused  # noqa: E402
 
@@ -66,20 +67,13 @@ def test_the_rooms_of_a_proposal_bound_its_bundle_and_not_the_size_of_a_file_in_
     # bounds the bytes of the bundle, which git compresses, so an image far above MAX_IMAGE (zeros, here) travels in a few KB
     # and the receiving side meets it as a file of that size. The commits are written as objects (no identity is read).
     from issue_stage import issue_publishable as publishable
-    from plumbing import write_commit
-    from shared.git_client import git
-    git(str(tmp_path), "init", "-q", "-b", "main")
-
-    def commit(parent: str, message: str) -> str:
-        git(str(tmp_path), "add", ".")
-        tree = git(str(tmp_path), "write-tree").stdout.strip()
-        raw = f"tree {tree}\n" + (f"parent {parent}\n" if parent else "") + "author t <t@example.invalid> 0 +0000\ncommitter t <t@example.invalid> 0 +0000\n\n" + message + "\n\nRights-Text: 2026-11-29\n"
-        return write_commit(str(tmp_path), raw.encode())
+    repo = plumbing.repository(tmp_path)
+    commit = lambda parent, message: plumbing.commit(repo, plumbing.staged_tree(repo), [parent], f"{message}\n\nRights-Text: 2026-11-29\n".encode())   # noqa: E731
     (tmp_path / "a.txt").write_text("a\n")
     base = commit("", "base")
-    git(str(tmp_path), "update-ref", "refs/heads/main", base)
+    plumbing.put(repo, "update-ref", "refs/heads/main", base)
     (tmp_path / "big.jpg").write_bytes(bytes(publishable.MAX_IMAGE + 2**20))
-    git(str(tmp_path), "update-ref", "refs/heads/proposal", commit(base, "image"))
+    plumbing.put(repo, "update-ref", "refs/heads/proposal", commit(base, "image"))
     cargo, _head = sender.make_bundle(str(tmp_path), "main", "proposal")
     assert len(cargo) < fmt.bundle_room(8192) and (tmp_path / "big.jpg").stat().st_size > publishable.MAX_IMAGE
 
@@ -87,18 +81,14 @@ def test_the_rooms_of_a_proposal_bound_its_bundle_and_not_the_size_of_a_file_in_
 def test_a_commit_that_names_no_version_of_the_rights_text_is_not_sent(tmp_path):
     # the kit only bundles the proposer's own commit, so this is where an agreement that was never written down is caught;
     # the value is not compared with anything (the commits are written as objects: no identity is read)
-    from plumbing import write_commit
-    from shared.git_client import git
-    git(str(tmp_path), "init", "-q", "-b", "main")
+    repo = plumbing.repository(tmp_path)
     (tmp_path / "a.txt").write_text("a\n")
-    git(str(tmp_path), "add", ".")
-    tree = git(str(tmp_path), "write-tree").stdout.strip()
-    who = "author t <t@example.invalid> 0 +0000\ncommitter t <t@example.invalid> 0 +0000\n"
-    base = write_commit(str(tmp_path), f"tree {tree}\n{who}\nbase\n".encode())
-    git(str(tmp_path), "update-ref", "refs/heads/main", base)
+    tree = plumbing.staged_tree(repo)
+    base = plumbing.commit(repo, tree, message=b"base\n")
+    plumbing.put(repo, "update-ref", "refs/heads/main", base)
     for name, message, sent in (("none", "Update\n\nBuilding: b1\n", False), ("prose", "Update\n\nRights-Text: 1\nand more words\n", False),
                                 ("any value", "Update\n\nBuilding: b1\nRights-Text: whatever\n", True)):
-        git(str(tmp_path), "update-ref", f"refs/heads/{name.replace(' ', '-')}", write_commit(str(tmp_path), f"tree {tree}\nparent {base}\n{who}\n{message}".encode()))
+        plumbing.put(repo, "update-ref", f"refs/heads/{name.replace(' ', '-')}", plumbing.commit(repo, tree, [base], message.encode()))
         if sent:
             assert sender.make_bundle(str(tmp_path), "main", name.replace(" ", "-"))[1]
         else:

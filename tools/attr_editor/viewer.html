@@ -5,16 +5,20 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title data-i18n="viewer.title">Building 3D view — Attribute Editor</title>
-<script src="https://cesium.com/downloads/cesiumjs/releases/1.118/Build/Cesium/Cesium.js"></script>
-<link href="https://cesium.com/downloads/cesiumjs/releases/1.118/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<script type="importmap">
+{"imports": {"three": "/vendor/three-0.160.0/build/three.module.min.js",
+             "three/addons/": "/vendor/three-0.160.0/examples/jsm/"}}
+</script>
 <style>
-  html, body, #cesiumContainer {
+  html, body, #view {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000;
   }
-  #toolbar {
-    position: absolute; left: 10px; top: 10px; z-index: 1000;
-    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
-  }
+  #view canvas { display: block; }
+  /* top left: the level shown; top right: the ground map; bottom right: turning and full screen */
+  #toolbar, #layers, #viewbar { position: absolute; z-index: 1000; display: flex; align-items: center; gap: 6px; }
+  #toolbar { left: 10px; top: 10px; }
+  #layers { right: 10px; top: 10px; }
+  #viewbar { right: 10px; bottom: 26px; }
   .sep { width: 1px; height: 22px; background: rgba(255,255,255,.25); margin: 0 2px; }
   .btn {
     font: revert;   /* the browser's button font, not the tools' shared button look (common.css) */
@@ -23,9 +27,11 @@
   }
   .btn-lod   { background: rgba(30,30,30,.75); color: #ccc; border: 1px solid rgba(255,255,255,.25); }
   .btn-lod.active { color: #000; background: #ffd54f; border-color: #ffd54f; }
+  #lodLabel { cursor: pointer; user-select: none; }
   .btn:disabled { opacity: .28; cursor: not-allowed; filter: grayscale(1); }
   .btn-layer { background: rgba(0,0,0,.65); color: #fff; border: 1px solid rgba(255,255,255,.35); }
   .btn.inactive { opacity: .35; }
+  .btn-rot.spinning { color: #000; background: #ffd54f; border-color: #ffd54f; }
   .btn-rot { font-size: 15px; line-height: 1; padding: 4px 10px; touch-action: none; user-select: none; }
   #info {
     position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%);
@@ -33,94 +39,179 @@
     padding: 7px 14px; border-radius: 6px; font-size: 12px;
     max-width: 92vw; text-align: center; white-space: pre-line;
   }
-  body.compare #toolbar .compareHide { display: none; }
-  body.compare #toolbar { top: 7px; left: 7px; }
+  #credit {
+    position: absolute; right: 0; bottom: 0; padding: 1px 5px; font-size: 10px;
+    background: rgba(0,0,0,.5); color: #ddd;
+  }
+  #credit a { color: #ddd; }
+  /* the texture editor's pick markers: yellow vertices, orange face centres, larger and white-edged when chosen */
+  #marks { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .mark {
+    position: absolute; transform: translate(-50%, -50%); box-sizing: border-box;
+    width: 11px; height: 11px; border-radius: 50%; background: #ffff00; border: 1.5px solid #000;
+  }
+  .mark.center { width: 12px; height: 12px; background: #ffa500; }
+  .mark.selected { width: 18px; height: 18px; background: #ffa500; border: 3px solid #fff; }
+  .mark b {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, calc(-50% - 25px));
+    font: bold 18px sans-serif; color: #ffa500; white-space: nowrap;
+    text-shadow: 0 0 2px #fff, 0 0 3px #fff, 0 0 4px #fff, 0 0 5px #fff;
+  }
+  .mark b:empty { display: none; }
+  body.compare .compareHide { display: none; }
+  body.compare #viewbar { right: 7px; bottom: 22px; }
   body.compare #info { bottom: 7px; padding: 4px 8px; font-size: 10px; }
 </style>
 </head>
 <body>
-<div id="cesiumContainer"></div>
+<div id="view"></div>
+<div id="marks"></div>
 <div id="toolbar">
-  <button id="btnLod0" class="btn btn-lod compareHide"        onclick="setLod('lod0')">LOD0</button>
-  <button id="btnLod1" class="btn btn-lod active compareHide" onclick="setLod('lod1')">LOD1</button>
-  <button id="btnLod2" class="btn btn-lod compareHide"        onclick="setLod('lod2')">LOD2</button>
-  <button id="btnTex"  class="btn btn-lod compareHide"        onclick="toggleTex()" data-i18n="viewer.btn_texture">Texture</button>
-  <div id="sepLayers" class="sep compareHide"></div>
-  <button id="btnPhoto" class="btn btn-layer compareHide"          onclick="setLayer('photo')" data-i18n="viewer.btn_photo">Aerial photo</button>
-  <button id="btnStd"   class="btn btn-layer inactive compareHide" onclick="setLayer('std')" data-i18n="viewer.btn_std_map">Standard map</button>
-  <div class="sep compareHide"></div>
-  <button id="btnRotL" class="btn btn-layer btn-rot" data-i18n-title="viewer.rot_left_title" title="Rotate counterclockwise (hold to keep rotating; orbits around the screen center)">⟲</button>
-  <button id="btnRotR" class="btn btn-layer btn-rot" data-i18n-title="viewer.rot_right_title" title="Rotate clockwise (hold to keep rotating; orbits around the screen center)">⟳</button>
+  <span id="lodLabel" class="btn btn-lod active compareHide" onclick="cycleLod()">LOD1</span>
+</div>
+<div id="layers" class="compareHide">
+  <button id="btnPhoto" class="btn btn-layer"          onclick="setLayer('photo')" data-i18n="viewer.btn_photo">Aerial photo</button>
+  <button id="btnStd"   class="btn btn-layer inactive" onclick="setLayer('std')" data-i18n="viewer.btn_std_map">Standard map</button>
+</div>
+<div id="viewbar">
+  <button id="btnRotL" class="btn btn-layer btn-rot" data-i18n-title="viewer.rot_left_title" title="Turn counterclockwise without stopping (press again to stop; turns around the screen center)">⟲</button>
+  <button id="btnRotR" class="btn btn-layer btn-rot" data-i18n-title="viewer.rot_right_title" title="Turn clockwise without stopping (press again to stop; turns around the screen center)">⟳</button>
+  <button id="btnFull" class="btn btn-layer btn-rot" data-i18n-title="viewer.fullscreen_title" title="Full screen">⛶</button>
 </div>
 <div id="info" data-i18n="viewer.loading">Loading building data…</div>
+<div id="credit"></div>
 
-<script>
-'use strict';
-Cesium.Ion.defaultAccessToken = '';
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
 const pageQuery = new URLSearchParams(location.search);
 const compareRole = pageQuery.get('compare') || '';
+const clickCycles = pageQuery.get('click') === 'cycle';
+const startHighest = pageQuery.get('start') === 'highest';   // open on textured LOD2, else the highest level there is (the texture editor asks for it)   // a click on the building steps LOD0 -> LOD1 -> LOD2 -> textured (the attribute editor asks for it)
 const dataFrom = /^\/api\/screen\/\d+\/(before|after)$/.test(pageQuery.get('from') || '') ? pageQuery.get('from') : '';   // where the building and its textures are read from (the hub's screen: one side of a proposal)
 if (compareRole) document.body.classList.add('compare');
 
-// Create the Cesium viewer with a bare ellipsoid terrain and most UI widgets
-// stripped away; credits are routed into an off-screen hidden element.
-const hiddenCredits = document.createElement('div');
-hiddenCredits.style.display = 'none';
-
-const viewer = new Cesium.Viewer('cesiumContainer', {
-  terrainProvider: new Cesium.EllipsoidTerrainProvider(),
-  imageryProvider: false,
-  baseLayerPicker: false,
-  geocoder: false,
-  homeButton: false,
-  sceneModePicker: false,
-  navigationHelpButton: false,
-  animation: false,
-  timeline: false,
-  vrButton: false,
-  fullscreenButton: true,
-  creditContainer: hiddenCredits
+// ---- Scene: metres around the building's centre (x east, y north, z up; z = 0 is its lowest point) ----
+const view = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#1b2430');
+const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 20000);
+camera.up.set(0, 0, 1);
+camera.position.set(0, -200, 200);
+const controls = new OrbitControls(camera, renderer.domElement);   // left drag orbits, wheel zooms, right drag pans
+controls.maxPolarAngle = Math.PI / 2 - 0.02;   // stay above the ground
+let dirty = true;
+const redraw = () => { dirty = true; };
+controls.addEventListener('change', redraw);
+function resize() {
+  renderer.setSize(view.clientWidth, view.clientHeight);
+  camera.aspect = view.clientWidth / Math.max(view.clientHeight, 1);
+  camera.updateProjectionMatrix();
+  redraw();
+}
+window.addEventListener('resize', resize);
+resize();
+renderer.setAnimationLoop(t => {
+  if (flight) stepFlight(t);
+  if (!dirty) return;
+  dirty = false;
+  renderer.render(scene, camera);
+  placeMarks();
 });
 
-// No sun lighting on the globe surface.
-viewer.scene.globe.enableLighting = false;
+// WGS84 lon/lat/height <-> local metres: the tangent plane at the building (enough at building scale)
+const M_PER_DEG = Math.PI / 180 * 6378137;
+let origin = [0, 0, 0], kx = M_PER_DEG, ky = M_PER_DEG;
+function setOrigin(lon, lat, z) {
+  origin = [lon, lat, z];
+  kx = M_PER_DEG * Math.cos(lat * Math.PI / 180);
+}
+const toLocal = ([lon, lat, z]) => new THREE.Vector3((lon - origin[0]) * kx, (lat - origin[1]) * ky, z - origin[2]);
+const toGeo = v => [origin[0] + v.x / kx, origin[1] + v.y / ky, origin[2] + v.z];
+const lookDir = (heading, pitch) =>   // heading clockwise from north, pitch up from the horizon (radians)
+  new THREE.Vector3(Math.sin(heading) * Math.cos(pitch), Math.cos(heading) * Math.cos(pitch), Math.sin(pitch));
 
 // Ground tiles: the city's background layers (the server's map values). Without an aerial
 // layer the basemap toggle is hidden; with one, the aerial photo is the default.
 const CITY_MAP = window.CITYGML.map;
-const groundLayer = b => viewer.imageryLayers.addImageryProvider(
-  new Cesium.UrlTemplateImageryProvider({ url: b.url, maximumLevel: b.maxZoom, credit: b.attribution }));
-const photoLayer = CITY_MAP.basemaps.photo ? groundLayer(CITY_MAP.basemaps.photo) : null;
-const stdLayer = groundLayer(CITY_MAP.basemaps.street);
-stdLayer.show = !photoLayer;
-if (!photoLayer) {
-  for (const id of ['sepLayers', 'btnPhoto', 'btnStd']) {
-    document.getElementById(id).style.display = 'none';
-  }
+const ground = {};          // layer name -> group of tile quads (built when first shown)
+let groundSize = 0;         // the building's width in metres (0: no building yet)
+let layerName = CITY_MAP.basemaps.photo ? 'photo' : 'std';
+if (!CITY_MAP.basemaps.photo) {
+  document.getElementById('layers').style.display = 'none';   // one map: nothing to choose
+}
+
+// XYZ web-mercator tiles of a basemap, laid as textured quads just under the building's lowest point:
+// 3x3 tiles at a zoom chosen from the building's size around its own tile, and under them 3x3 tiles three
+// zooms lower around the tile that holds it (64 times the area, the inner ones always inside it). The ground
+// is drawn first, outer then inner, without depth: the inner tiles are never hidden by the outer ones, and
+// the building is drawn over both.
+function groundTiles(b, size) {
+  const lat0 = origin[1] * Math.PI / 180;
+  const z = Math.max(4, Math.min(b.maxZoom || 18,
+    Math.floor(Math.log2(40075016 * Math.cos(lat0) / Math.max(size * 4, 120)))));
+  const group = new THREE.Group(), loader = new THREE.TextureLoader();
+  const ring = (zoom, order) => {   // 3x3 tiles of `zoom` around the building's tile, drawn in `order`
+    const n = 2 ** zoom;
+    const lonOf = x => x / n * 360 - 180;
+    const latOf = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
+    const cx = Math.floor((origin[0] + 180) / 360 * n);
+    const cy = Math.floor((1 - Math.asinh(Math.tan(lat0)) / Math.PI) / 2 * n);
+    for (let x = cx - 1; x <= cx + 1; x++) {
+      for (let y = cy - 1; y <= cy + 1; y++) {
+        const a = toLocal([lonOf(x), latOf(y), 0]), c = toLocal([lonOf(x + 1), latOf(y + 1), 0]);
+        const tex = loader.load(b.url.replace('{z}', zoom).replace('{x}', x).replace('{y}', y), redraw);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const quad = new THREE.Mesh(new THREE.PlaneGeometry(c.x - a.x, a.y - c.y),
+          new THREE.MeshBasicMaterial({ map: tex, depthTest: false, depthWrite: false }));
+        quad.position.set((a.x + c.x) / 2, (a.y + c.y) / 2, -0.05);
+        quad.renderOrder = order;
+        group.add(quad);
+      }
+    }
+  };
+  ring(z - 3, -2);
+  ring(z, -1);
+  const tile = 40075016 * Math.cos(lat0) / 2 ** z;   // metres of one inner tile
+  controls.maxDistance = 8 * tile;                    // the camera stays over the outer tiles
+  camera.far = Math.max(camera.far, 32 * tile);      // and sees them whole
+  camera.updateProjectionMatrix();
+  return group;
+}
+
+function showLayer() {
+  const b = layerName === 'photo' ? CITY_MAP.basemaps.photo : CITY_MAP.basemaps.street;
+  if (groundSize && !ground[layerName]) scene.add(ground[layerName] = groundTiles(b, groundSize));
+  for (const k of Object.keys(ground)) ground[k].visible = k === layerName;
+  document.getElementById('credit').innerHTML = b.attribution || '';   // the server's own attribution text
+  redraw();
 }
 
 // Switch between the two basemaps and mark the unselected button as inactive.
 function setLayer(name) {
-  if (!photoLayer) return; // single-basemap mode (worldwide OSM)
+  if (!CITY_MAP.basemaps.photo) return; // single-basemap mode (worldwide OSM)
   const photoOn = name === 'photo';
-  photoLayer.show = photoOn;
-  stdLayer.show = !photoOn;
+  layerName = photoOn ? 'photo' : 'std';
+  showLayer();
   document.getElementById('btnPhoto').classList.toggle('inactive', !photoOn);
   document.getElementById('btnStd').classList.toggle('inactive', photoOn);
 }
 
 // ---- State ----
 let bldg = null;            // response of /api/building
-let entities = [];
 let currentLod = 'lod1';
 let showTex = false;
 let hasLod2 = false;
+let hasLod1 = true;   // a LOD1 body (its top, or the measured height to raise the footprint to)
 const texCache = {};
 let suppressCameraMessage = false;
 let cameraMessagePending = false;
 
 // ---- Parent-window integration (for the texture editor; unused in standalone view) ----
-let faceEntities = {};      // pid -> entity (only while LOD2 is shown)
 let highlightPids = new Set();  // faces to highlight (multiple allowed)
 const previewTex = {};      // pid -> dataURL (replacement preview)
 let previewsOn = true;      // false = temporarily hide previews (for comparing with the original)
@@ -129,8 +220,8 @@ window.addEventListener('message', ev => {
   const m = ev.data || {};
   if (m.type === 'highlightFace') {
     highlightPids = new Set(m.pids || (m.pid ? [m.pid] : []));
-    if (highlightPids.size && currentLod !== 'lod2') { setLod('lod2'); return; }
-    render();
+    if (highlightPids.size && currentLod !== 'lod2') setLod('lod2'); else render();
+    if (m.front) flyToFaces(highlightPids);   // a chosen face (not one hovered) is turned to face the camera
   } else if (m.type === 'previewTexture') {
     if (m.dataUrl) previewTex[m.pid] = m.dataUrl;
     else delete previewTex[m.pid];
@@ -150,9 +241,8 @@ window.addEventListener('message', ev => {
   } else if (m.type === 'setPreviewsOn') {
     previewsOn = !!m.on;
     if (currentLod === 'lod2') render();
-  } else if (m.type === 'showTexture') {
-    if (!showTex) toggleTex();
-    else if (currentLod !== 'lod2') setLod('lod2');
+  } else if (m.type === 'showTexture') {   // the texture editor: textured LOD2, else the highest level there is
+    if (hasLod2) { showTex = true; setLod('lod2'); } else setLod(hasLod1 ? 'lod1' : 'lod0');
   } else if (m.type === 'vertexMode') {
     setVertexMode(!!m.on);
   } else if (m.type === 'pendingPoint') {
@@ -163,91 +253,70 @@ window.addEventListener('message', ev => {
     flyToBuilding(0.7);
   } else if (m.type === 'setCamera' && m.state) {
     suppressCameraMessage = true;
-    const s = m.state;
-    viewer.camera.setView({
-      destination: Cesium.Cartesian3.fromDegrees(s.lon, s.lat, s.height),
-      orientation: { heading: s.heading, pitch: s.pitch, roll: s.roll },
-    });
+    setCameraState(m.state);
     requestAnimationFrame(() => { suppressCameraMessage = false; });
   }
 });
 
-// Viewpoint sync between comparison iframes. The parent screen relays to the other side.
-viewer.camera.percentageChanged = 0.01;
-viewer.camera.changed.addEventListener(() => {
+// Viewpoint sync between comparison iframes. The parent screen relays to the other side; the
+// state is geographic (the two sides' local frames may differ when the shape changed).
+function cameraState() {
+  const [lon, lat, height] = toGeo(camera.position);
+  const d = controls.target.clone().sub(camera.position), range = d.length();
+  return { lon, lat, height, heading: Math.atan2(d.x, d.y), pitch: Math.asin(d.z / range), roll: 0, range };
+}
+function setCameraState(s) {
+  camera.position.copy(toLocal([s.lon, s.lat, s.height]));
+  controls.target.copy(camera.position).addScaledVector(lookDir(s.heading, s.pitch), s.range || 50);
+  controls.update();
+}
+controls.addEventListener('change', () => {
   if (!compareRole || suppressCameraMessage || cameraMessagePending) return;
   cameraMessagePending = true;
   requestAnimationFrame(() => {
     cameraMessagePending = false;
     if (suppressCameraMessage) return;
-    const p = viewer.camera.positionCartographic;
-    window.parent.postMessage({
-      type: 'viewerCamera', role: compareRole,
-      state: {
-        lon: Cesium.Math.toDegrees(p.longitude), lat: Cesium.Math.toDegrees(p.latitude),
-        height: p.height, heading: viewer.camera.heading,
-        pitch: viewer.camera.pitch, roll: viewer.camera.roll,
-      },
-    }, '*');
+    window.parent.postMessage({ type: 'viewerCamera', role: compareRole, state: cameraState() }, '*');
   });
 });
 
 // ---- Vertex / face-center marker mode (for picking correspondence points in camera alignment) ----
-let vertexEntities = [];
+let marks = [];            // { pt: [lon, lat, z], kind, at: local point, el, shown, x, y }
 let pendingMarker = null;  // selected marker (waiting for a photo click)
 let vertexModeRequested = false;
 let matchedPointItems = [];  // 3D points paired with correspondence points on the photo (order preserved)
+const marksEl = document.getElementById('marks');
 
-function _addPickMarker(lon, lat, z, kind) {
-  const isCenter = kind === 'center';
-  const e = viewer.entities.add({
-    position: Cesium.Cartesian3.fromDegrees(lon, lat, z),
-    point: {
-      pixelSize: isCenter ? 12 : 11,
-      color: isCenter ? Cesium.Color.ORANGE : Cesium.Color.YELLOW,
-      outlineColor: Cesium.Color.BLACK,
-      outlineWidth: 1.5,
-      disableDepthTestDistance: 40,  // ignore depth only at very close range (don't pick hidden points)
-    },
-    label: {
-      text: '', show: false, font: 'bold 18px sans-serif',
-      fillColor: Cesium.Color.ORANGE,
-      outlineColor: Cesium.Color.WHITE,
-      outlineWidth: 5,
-      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-      pixelOffset: new Cesium.Cartesian2(0, -25),
-      disableDepthTestDistance: 40,
-    },
-  });
-  e._vertex = [lon, lat, z];
-  e._kind = kind;
-  vertexEntities.push(e);
+function addMark(pt, kind) {
+  const el = document.createElement('div');
+  el.className = `mark ${kind}`;
+  el.appendChild(document.createElement('b'));   // its number once matched
+  marksEl.appendChild(el);
+  marks.push({ pt, kind, at: toLocal(pt), el, shown: false, x: 0, y: 0 });
 }
 
 function setVertexMode(on) {
   vertexModeRequested = !!on;
-  vertexEntities.forEach(e => viewer.entities.remove(e));
-  vertexEntities = [];
+  marks.forEach(m => m.el.remove());
+  marks = [];
   pendingMarker = null;
-  if (!vertexModeRequested || !bldg || !bldg.lod2) return;
+  if (!vertexModeRequested || !bldg || !bldg.lod2) return redraw();
   if (currentLod !== 'lod2') setLod('lod2');
   // Vertices (yellow): merge points within 0.5 m (band-like faces cluster corners vertically)
-  const kx = 111320 * Math.cos(bldg.lod2[0].pts[0][1] * Math.PI / 180), ky = 110540;
   const seen = new Set();
   for (const face of bldg.lod2) {
     for (const [lon, lat, z] of face.pts) {
-      const key = `${Math.round(lon * kx / 0.5)},${Math.round(lat * ky / 0.5)},${Math.round(z / 0.5)}`;
+      const p = toLocal([lon, lat, z]), key = [p.x, p.y, p.z].map(c => Math.round(c / 0.5)).join();
       if (seen.has(key)) continue;
       seen.add(key);
-      _addPickMarker(lon, lat, z, 'vertex');
+      addMark([lon, lat, z], 'vertex');
     }
   }
   // Face centers (orange): for faces whose center is easy to spot in a photo (bands, eaves, penthouse walls, etc.)
   for (const face of bldg.lod2) {
     const n = face.pts.length;
     if (n < 3) continue;
-    const c = face.pts.reduce((a, p) => [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n], [0, 0, 0]);
-    _addPickMarker(c[0], c[1], c[2], 'center');
+    addMark(face.pts.reduce((a, p) => [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n], [0, 0, 0]), 'center');
   }
   refreshPickMarkerStyles();
 }
@@ -263,18 +332,12 @@ function circledPointNumber(index) {
 }
 
 function refreshPickMarkerStyles() {
-  for (const marker of vertexEntities) {
-    const matchedIndex = matchedPointItems.findIndex(item => sameMarkerPoint(marker._vertex, item.pt));
-    const selected = marker === pendingMarker || matchedIndex >= 0;
-    marker.point.color = selected
-      ? Cesium.Color.ORANGE
-      : (marker._kind === 'center' ? Cesium.Color.ORANGE : Cesium.Color.YELLOW);
-    marker.point.pixelSize = selected ? 18 : (marker._kind === 'center' ? 12 : 11);
-    marker.point.outlineColor = selected ? Cesium.Color.WHITE : Cesium.Color.BLACK;
-    marker.point.outlineWidth = selected ? 3 : 1.5;
-    marker.label.show = matchedIndex >= 0;
-    marker.label.text = matchedIndex >= 0 ? circledPointNumber(matchedIndex) : '';
+  for (const marker of marks) {
+    const matchedIndex = matchedPointItems.findIndex(item => sameMarkerPoint(marker.pt, item.pt));
+    marker.el.classList.toggle('selected', marker === pendingMarker || matchedIndex >= 0);
+    marker.el.firstChild.textContent = matchedIndex >= 0 ? circledPointNumber(matchedIndex) : '';
   }
+  redraw();
 }
 
 function setMatchedMarkers(items) {
@@ -285,116 +348,118 @@ function setMatchedMarkers(items) {
 function setPendingMarker(pt) {
   // Show the point awaiting a photo click and the matched numbered points with the same highlight style.
   pendingMarker = pt
-    ? vertexEntities.find(marker => sameMarkerPoint(marker._vertex, pt)) || null
+    ? marks.find(marker => sameMarkerPoint(marker.pt, pt)) || null
     : null;
   refreshPickMarkerStyles();
 }
 
+// After each frame: put the markers on the screen; a marker behind a face is hidden (and so not pickable).
+const ray = new THREE.Raycaster(), projected = new THREE.Vector3();
+function placeMarks() {
+  for (const m of marks) {
+    const dir = m.at.clone().sub(camera.position), dist = dir.length();
+    ray.set(camera.position, dir.normalize());
+    ray.far = dist;
+    const hit = ray.intersectObjects(faceMeshes)[0];
+    projected.copy(m.at).project(camera);
+    m.shown = projected.z < 1 && !(hit && hit.distance < dist - 0.25 - dist * 0.005);
+    m.x = (projected.x + 1) / 2 * view.clientWidth;
+    m.y = (1 - projected.y) / 2 * view.clientHeight;
+    m.el.style.display = m.shown ? '' : 'none';
+    m.el.style.left = `${m.x}px`;
+    m.el.style.top = `${m.y}px`;
+  }
+  ray.far = Infinity;
+}
+
 // Notify the parent on click: vertex markers take priority, otherwise the face (used by the texture editor)
-new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas).setInputAction(ev => {
-  if (window.parent === window) return;
-  const picked = viewer.scene.pick(ev.position);
-  const ent = picked && picked.id;
-  if (ent && ent._vertex) {
-    window.parent.postMessage({ type: 'vertexPick', pt: ent._vertex, kind: ent._kind }, '*');
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  const click = downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5;
+  downAt = null;
+  if (!click) return;
+  const framed = window.parent !== window;   // picks are told to the page around the view; in a tab of its own there is none
+  const r = renderer.domElement.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const near = m => Math.hypot(m.x - x, m.y - y);
+  const mark = marks.filter(m => m.shown && near(m) <= m.el.offsetWidth / 2 + 3).sort((a, b) => near(a) - near(b))[0];
+  if (mark && framed) {
+    window.parent.postMessage({ type: 'vertexPick', pt: mark.pt, kind: mark.kind }, '*');
     return;
   }
-  const pid = ent && ent._facePid;
+  ray.setFromCamera(new THREE.Vector2(x / r.width * 2 - 1, 1 - y / r.height * 2), camera);
+  const onBuilding = ray.intersectObject(shown, true).length > 0;
+  if (!onBuilding) {   // a click beside the building brings back the first view (not while points are being picked)
+    if (!vertexModeRequested) flyToBuilding(0.8);
+    return;
+  }
+  if (clickCycles) { cycleLod(); return; }
+  const hit = framed && ray.intersectObjects(faceMeshes)[0];
+  const pid = hit && hit.object.userData.pid;
   if (pid) window.parent.postMessage({ type: 'facePick', pid }, '*');
-}, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+});
 
 function setLod(lod) {
   if (lod === 'lod2' && !hasLod2) return;
   currentLod = lod;
-  for (const l of ['lod0', 'lod1', 'lod2']) {
-    const btn = document.getElementById('btnLod' + l.slice(-1));
-    btn.classList.toggle('active', l === lod);
-  }
   render();
 }
-// Flip textured rendering on/off. Only meaningful when LOD2 data exists;
-// switching to LOD2 triggers its own redraw, otherwise redraw in place.
-function toggleTex() {
-  if (!hasLod2) return;
-  showTex = !showTex;
-  const texBtn = document.getElementById('btnTex');
-  texBtn.classList.toggle('active', showTex);
-  if (currentLod !== 'lod2') {
-    setLod('lod2'); // setLod redraws for us
-    return;
-  }
-  render();
+// The label at the top says what is shown (and, where a click steps it, how to change it); render() keeps it.
+function showLodLabel() {
+  const shownLod = currentLod === 'lod2' && showTex ? 'LOD2 ' + t('viewer.btn_texture') : currentLod.toUpperCase();
+  document.getElementById('lodLabel').textContent = shownLod + (clickCycles ? ' ' + t('viewer.click_to_switch') : '');
+}
+// The building's click (clickCycles): LOD0 -> LOD1 -> LOD2 -> LOD2 textured -> LOD0; without LOD2, LOD0 <-> LOD1.
+function cycleLod() {
+  const steps = ['lod0', ...(hasLod1 ? ['lod1'] : []), ...(hasLod2 ? ['lod2', 'tex'] : [])];
+  const now = currentLod === 'lod2' && showTex ? 'tex' : currentLod;
+  const next = steps[(steps.indexOf(now) + 1) % steps.length];
+  showTex = next === 'tex';
+  setLod(showTex ? 'lod2' : next);
+}
+Object.assign(window, { setLayer, cycleLod });   // the toolbar's onclick handlers (the label steps the level in every view)
+
+// ---- Orbit rotation (rotate the view around the screen center: the controls' target) ----
+function orbitBy(rad) {
+  const offset = camera.position.clone().sub(controls.target).applyAxisAngle(camera.up, -rad);
+  camera.position.copy(controls.target).add(offset);
+  controls.update();
 }
 
-// ---- Orbit rotation (rotate the view around the screen center) ----
-function orbitCenter() {
-  // 3D point at the screen center: try depth pick, then globe pick
-  const canvas = viewer.scene.canvas;
-  const c2 = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
-  if (viewer.scene.pickPositionSupported) {
-    const p = viewer.scene.pickPosition(c2);
-    if (Cesium.defined(p)) return p;
-  }
-  const ray = viewer.camera.getPickRay(c2);
-  const g = ray && viewer.scene.globe.pick(ray, viewer.scene);
-  return Cesium.defined(g) ? g : null;
+// The two turn buttons switch a continuous turn on and off: one direction at a time; the other button turns the
+// other way, the lit button stops it. A camera flight (fly-to, a face brought to the front) pauses it.
+const SPIN = 30 * Math.PI / 180;   // radians per second
+let spin = 0, spinPrev = 0, spinLoop = 0;   // direction -1, 0, +1; the one frame loop that turns
+function spinFrame(loop, t) {
+  if (!spin || loop !== spinLoop) return;     // stopped, or a newer loop took over
+  const dt = Math.min((t - spinPrev) / 1000, 0.1);
+  spinPrev = t;
+  if (!flight) orbitBy(spin * SPIN * dt);
+  requestAnimationFrame(t2 => spinFrame(loop, t2));
 }
-
-function orbitBy(rad, center) {
-  const cam = viewer.camera;
-  const c = center || orbitCenter();
-  if (!c) return null;
-  const range = Cesium.Cartesian3.distance(cam.position, c);
-  cam.lookAt(c, new Cesium.HeadingPitchRange(cam.heading + rad, cam.pitch, range));
-  cam.lookAtTransform(Cesium.Matrix4.IDENTITY);  // return to normal mouse control
-  return c;
+function setSpin(dir) {
+  const was = spin;
+  spin = dir;
+  document.getElementById('btnRotL').classList.toggle('spinning', spin === +1);
+  document.getElementById('btnRotR').classList.toggle('spinning', spin === -1);
+  if (spin && !was) { const loop = ++spinLoop; spinPrev = performance.now(); requestAnimationFrame(t => spinFrame(loop, t)); }
 }
-
-function bindOrbitButton(id, dir) {
-  const btn = document.getElementById(id);
-  const STEP = Cesium.Math.toRadians(15);   // short press: 15°
-  const SPEED = Cesium.Math.toRadians(60);  // long press: 60°/sec
-  const HOLD_MS = 250;                      // presses longer than this rotate continuously
-  let center = null, delay = null, raf = null, prev = 0, held = false;
-  const frame = t => {
-    const dt = Math.min((t - prev) / 1000, 0.1);
-    prev = t;
-    center = orbitBy(dir * SPEED * dt, center) || center;
-    raf = requestAnimationFrame(frame);
-  };
-  const stop = () => {
-    if (!held) return;
-    held = false;
-    clearTimeout(delay);
-    if (raf) { cancelAnimationFrame(raf); raf = null; }
-    else orbitBy(dir * STEP, center);       // released before continuous rotation began = 1 step
-    center = null;
-  };
-  btn.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    btn.setPointerCapture(e.pointerId);
-    center = orbitCenter();
-    if (!center) return;                     // no center available (looking at the sky, etc.)
-    held = true;
-    prev = performance.now();
-    delay = setTimeout(() => { prev = performance.now(); raf = requestAnimationFrame(frame); }, HOLD_MS);
-  });
-  btn.addEventListener('pointerup', stop);
-  btn.addEventListener('pointercancel', stop);
+for (const [id, dir] of [['btnRotL', +1], ['btnRotR', -1]]) {   // ⟲ turns the building left, ⟳ right
+  document.getElementById(id).addEventListener('click', () => setSpin(spin === dir ? 0 : dir));
 }
-bindOrbitButton('btnRotL', +1);  // ⟲ building appears to turn left (counterclockwise)
-bindOrbitButton('btnRotR', -1);  // ⟳ building appears to turn right (clockwise)
+document.getElementById('btnFull').addEventListener('click', () =>
+  document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 
-// Cut the bounding box of a UV set out of a texture atlas and return it as a
-// JPEG data URL. CityGML UVs are bottom-left origin, canvas is top-left, so
-// the vertical start is measured from (1 - vMax).
+// Cut the bounding box of a UV set out of a texture atlas and return it as a canvas.
+// CityGML UVs are bottom-left origin, canvas is top-left, so the vertical start is
+// measured from (1 - vMax).
 function cropUV(img, uvs) {
   const r = uvBox(uvs, img.naturalWidth, img.naturalHeight);   // the editor paints the same box (common.js)
   const canvas = document.createElement('canvas');
   canvas.width = r.w;
   canvas.height = r.h;
   canvas.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-  return canvas.toDataURL('image/jpeg');
+  return canvas;
 }
 
 function loadTex(imgRef, cb) {
@@ -413,11 +478,23 @@ function loadTex(imgRef, cb) {
   img.src = url;
 }
 
-// Return CityGML UVs (normalized within the crop rectangle) as Cesium texture coordinates.
-// Without them Cesium maps with its own planar projection, which rotates/flips per face,
-// and on vertical walls the projection degenerates so the texture looks like different
-// content (UVs are normalized against the same bbox as cropUV / uvBox in common.js;
-// the duplicated closing point at the end of uv is dropped)
+// A texture from a canvas (an atlas crop) or a data URL (a preview from the parent window).
+function textureOf(src, cb) {
+  const done = image => {
+    const tex = new THREE.Texture(image);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    cb(tex);
+  };
+  if (typeof src !== 'string') { done(src); return; }
+  const img = new Image();
+  img.addEventListener('load', () => done(img));
+  img.src = src;
+}
+
+// Return CityGML UVs normalized within the crop rectangle (the same bbox as cropUV / uvBox in
+// common.js), the outer ring then each hole: the order of faceRings(). The duplicated closing
+// point at the end of uv is dropped. undefined: no usable UVs.
 function uvTexCoords(face) {
   const ti = face.id && bldg.tex && bldg.tex[face.id];
   if (!ti || !ti.uv || ti.uv.length < face.pts.length) return undefined;
@@ -426,132 +503,121 @@ function uvTexCoords(face) {
   const us = ti.uv.map(p => p[0]), vs = ti.uv.map(p => p[1]);
   const u0 = Math.min(...us), du = (Math.max(...us) - u0) || 1;
   const v0 = Math.min(...vs), dv = (Math.max(...vs) - v0) || 1;
-  const st = p => new Cesium.Cartesian2((p[0] - u0) / du, (p[1] - v0) / dv);
-  // the outer ring, then each hole: the same order as facePositions()
+  const st = p => [(p[0] - u0) / du, (p[1] - v0) / dv];
   return [...ti.uv.slice(0, face.pts.length).map(st),
           ...holes.flatMap((h, k) => ti.holes[k].slice(0, h.length).map(st))];
 }
 
-// The face's points: the outer ring, then each hole (a hole is a hole, not a face of its own)
-function facePositions(face) {
-  const c = ([lon, lat, z]) => Cesium.Cartesian3.fromDegrees(lon, lat, z);
-  const outer = face.pts.map(c), holes = (face.holes || []).map(h => h.map(c));
-  const holeIndices = [];
-  let n = outer.length;
-  for (const h of holes) { holeIndices.push(n); n += h.length; }
-  return { outer, holes, all: [...outer, ...holes.flat()], holeIndices };
+// The face's points in local metres: the outer ring, then each hole (a hole is a hole, not a face of its own)
+function faceRings(face) {
+  return [face.pts, ...(face.holes || [])].map(ring => ring.map(toLocal));
 }
 
-// Textured faces are drawn as their own triangles. An entity polygon with perPositionHeight
-// becomes a CoplanarPolygonGeometry (Cesium 1.118), which reverses the positions and the
-// textureCoordinates as two separate rings, each when it finds it clockwise. For a wall the
-// positions' test runs on a plane whose side is decided by rounding (its normal is horizontal),
-// and it runs in a worker, so some walls got their vertices reversed but not their UVs and
-// showed the texture upside down or mirrored. Here the face is triangulated in its own plane
-// and vertex i keeps UV i; the entity stays for the outline and picking.
-function faceGeometry(positions, tcs, holeIndices = [], outerCount = positions.length) {
-  const C3 = Cesium.Cartesian3, n = new C3();
-  for (let i = 0; i < outerCount; i++) {        // Newell normal of the outer ring
-    const a = positions[i], b = positions[(i + 1) % outerCount];
+// A face as its own triangles: projected to its own plane (Newell normal of the outer ring),
+// triangulated with its holes, vertex i keeping UV i. Without UVs the plane's own coordinates,
+// scaled to the face, stand in.
+// Newell's normal of a ring; its length is twice the ring's area.
+function newell(ring) {
+  const n = new THREE.Vector3();
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
     n.x += (a.y - b.y) * (a.z + b.z); n.y += (a.z - b.z) * (a.x + b.x); n.z += (a.x - b.x) * (a.y + b.y);
   }
-  if (C3.magnitude(n) === 0) return undefined;
-  C3.normalize(n, n);
-  const ax = C3.subtract(positions[1], positions[0], new C3());
-  C3.subtract(ax, C3.multiplyByScalar(n, C3.dot(ax, n), new C3()), ax);
-  if (C3.magnitude(ax) === 0) return undefined;
-  C3.normalize(ax, ax);
-  const ay = C3.cross(n, ax, new C3());
-  const flat = positions.map(p => {
-    const d = C3.subtract(p, positions[0], new C3());
-    return new Cesium.Cartesian2(C3.dot(d, ax), C3.dot(d, ay));
-  });
-  const indices = Cesium.PolygonPipeline.triangulate(flat, holeIndices.length ? holeIndices : undefined);
-  if (!indices || !indices.length) return undefined;
-  return Cesium.GeometryPipeline.computeNormal(new Cesium.Geometry({
-    attributes: {
-      position: new Cesium.GeometryAttribute({
-        componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3,
-        values: new Float64Array(positions.flatMap(p => [p.x, p.y, p.z])),
-      }),
-      st: new Cesium.GeometryAttribute({
-        componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 2,
-        values: new Float32Array(tcs.flatMap(c => [c.x, c.y])),
-      }),
-    },
-    indices: new Uint16Array(indices),
-    primitiveType: Cesium.PrimitiveType.TRIANGLES,
-    boundingSphere: Cesium.BoundingSphere.fromPoints(positions),
+  return n;
+}
+function faceGeometry(rings, tcs) {
+  const outer = rings[0], n = newell(outer);
+  if (outer.length < 3 || n.lengthSq() === 0) return null;
+  n.normalize();
+  const ax = outer[1].clone().sub(outer[0]);
+  ax.addScaledVector(n, -ax.dot(n));
+  if (ax.lengthSq() === 0) return null;
+  ax.normalize();
+  const ay = n.clone().cross(ax);
+  const flat = rings.map(ring => ring.map(p => {
+    const d = p.clone().sub(outer[0]);
+    return new THREE.Vector2(d.dot(ax), d.dot(ay));
   }));
+  const triangles = THREE.ShapeUtils.triangulateShape(flat[0], flat.slice(1));   // indices into the rings in order
+  if (!triangles.length) return null;
+  const all = flat.flat(), xs = all.map(p => p.x), ys = all.map(p => p.y);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const dx = (Math.max(...xs) - x0) || 1, dy = (Math.max(...ys) - y0) || 1;
+  const uv = tcs || all.map(p => [(p.x - x0) / dx, (p.y - y0) / dy]);
+  const geometry = new THREE.BufferGeometry().setFromPoints(rings.flat());
+  geometry.setIndex(triangles.flat());
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv.flat(), 2));
+  return geometry;
 }
 
-let texPrimitives = [];   // the textured faces of the current render()
-let renderGen = 0;        // a texture that arrives after a newer render() is dropped
+// Faces sit a little behind their edges and markers (no flicker where they meet).
+const surface = props => new THREE.MeshBasicMaterial({
+  side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  transparent: props.opacity < 1, ...props,
+});
 
-function showFaceTexture(entity, fp, tcs, image, gen) {
-  if (gen !== renderGen) return;
-  const geometry = tcs && faceGeometry(fp.all, tcs, fp.holeIndices, fp.outer.length);
-  if (!geometry) {          // no usable UVs: let Cesium map the image as before
-    entity.polygon.material = new Cesium.ImageMaterialProperty({ image, transparent: false });
-    return;
-  }
-  texPrimitives.push(viewer.scene.primitives.add(new Cesium.Primitive({
-    geometryInstances: new Cesium.GeometryInstance({ geometry, id: entity }),   // picks as the entity
-    appearance: new Cesium.MaterialAppearance({
-      material: Cesium.Material.fromType('Image', { image }), faceForward: true, closed: false,
-    }),
-    asynchronous: false,
-  })));
-  entity.polygon.fill = false;   // the entity keeps the outline (and picking)
-  // the photo is the face: no white edges over it, except on the face being worked on
-  if (!highlightPids.has(entity._facePid)) entity.polygon.outline = false;
+// The rings' edges; a highlighted face's edges are drawn over everything.
+function outline(rings, color, opacity, onTop) {
+  const pts = rings.flatMap(ring => ring.flatMap((p, i) => [p, ring[(i + 1) % ring.length]]));
+  const line = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color, opacity, transparent: opacity < 1, depthTest: !onTop }));
+  if (onTop) line.renderOrder = 1;
+  return line;
+}
+
+let shown = new THREE.Group();   // the building as drawn by the current render()
+let faceMeshes = [];             // its LOD2 faces (picking, marker visibility)
+let renderGen = 0;               // a texture that arrives after a newer render() is dropped
+
+function clearShown() {
+  shown.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material && o.material.map) o.material.map.dispose();
+    if (o.material) o.material.dispose();
+  });
+  scene.remove(shown);
+  scene.add(shown = new THREE.Group());
+  faceMeshes = [];
 }
 
 // ---- Rendering ----
 function render() {
-  entities.forEach(e => viewer.entities.remove(e));
-  entities = [];
-  texPrimitives.forEach(p => viewer.scene.primitives.remove(p));
-  texPrimitives = [];
+  showLodLabel();
+  clearShown();
   const gen = ++renderGen;
+  redraw();
   if (!bldg) return;
-  const color = Cesium.Color.fromCssColorString('#4fc3f7');
+  const color = '#4fc3f7';
 
   if (currentLod === 'lod2' && bldg.lod2 && bldg.lod2.length) {
-    faceEntities = {};
-    for (const [i, face] of bldg.lod2.entries()) {
-      const fp = facePositions(face);
-      const tcs = uvTexCoords(face);
-      const entity = viewer.entities.add({
-        name: `f${i}`,
-        polygon: {
-          hierarchy: new Cesium.PolygonHierarchy(fp.outer, fp.holes.map(h => new Cesium.PolygonHierarchy(h))),
-          perPositionHeight: true,
-          material: color.withAlpha(0.75),
-          outline: true,
-          outlineColor: Cesium.Color.WHITE.withAlpha(0.85),
-          outlineWidth: 1,
-        },
-      });
-      entity._facePid = face.id || '';
-      if (face.id) faceEntities[face.id] = entity;
-      entities.push(entity);
+    for (const face of bldg.lod2) {
+      const rings = faceRings(face), highlighted = highlightPids.has(face.id);
       const texInfo = showTex && face.id && bldg.tex && bldg.tex[face.id];
-      if (previewsOn && previewTex[face.id]) {
+      const preview = previewsOn && previewTex[face.id];
+      const plain = highlighted && !previewTex[face.id] && !(showTex && texInfo);
+      const line = outline(rings, highlighted ? '#ffff00' : '#ffffff', highlighted ? 1 : 0.85, highlighted);
+      shown.add(line);
+      const geometry = faceGeometry(rings, uvTexCoords(face));
+      if (!geometry) continue;
+      const mesh = new THREE.Mesh(geometry, surface({ color: plain ? '#fbbf24' : color, opacity: plain ? 0.85 : 0.75 }));
+      mesh.userData.pid = face.id || '';
+      shown.add(mesh);
+      faceMeshes.push(mesh);
+      const showFaceTexture = src => textureOf(src, tex => {
+        if (gen !== renderGen) { tex.dispose(); return; }
+        mesh.material.dispose();
+        mesh.material = surface(highlighted ? { map: tex, color: '#ffe066' } : { map: tex });   // a chosen face stays yellow over its photo
+        // the photo is the face: no white edges over it, except on the face being worked on
+        if (!highlighted) line.visible = false;
+        redraw();
+      });
+      if (preview) {
         // Preview images from the parent window (for the texture editor) take priority
-        showFaceTexture(entity, fp, tcs, previewTex[face.id], gen);
+        showFaceTexture(preview);
       } else if (texInfo) {
         loadTex(texInfo.img, img => {
-          if (!img) return;
-          showFaceTexture(entity, fp, tcs, cropUV(img, texInfo.uv), gen);
+          if (img && gen === renderGen) showFaceTexture(cropUV(img, texInfo.uv));
         });
-      }
-      if (highlightPids.has(face.id)) {
-        entity.polygon.outlineColor = Cesium.Color.YELLOW;
-        entity.polygon.outlineWidth = 3;
-        if (!previewTex[face.id] && !(showTex && texInfo)) {
-          entity.polygon.material = Cesium.Color.fromCssColorString('#fbbf24').withAlpha(0.85);
-        }
       }
     }
     return;
@@ -559,95 +625,139 @@ function render() {
 
   // LOD0 / LOD1: footprint extrusion
   if (!bldg.coords || bldg.coords.length < 3) return;
-  const ring = [];
-  for (const [lat, lon] of bldg.coords) {
-    ring.push(Cesium.Cartesian3.fromDegrees(lon, lat, bldg.base));
-  }
-  let h = bldg.height;
+  const base = Number(bldg.base) || 0;
+  let h = Number(bldg.height) || 0;
   if (currentLod === 'lod1' && bldg.lod1top != null) h = bldg.lod1top - bldg.base;
-  entities.push(viewer.entities.add({
-    polygon: {
-      hierarchy: new Cesium.PolygonHierarchy(ring),
-      height: bldg.base,
-      extrudedHeight: bldg.base + (currentLod === 'lod0' ? 0.3 : h),
-      material: color.withAlpha(0.7),
-      outline: true, outlineWidth: 2,
-      outlineColor: Cesium.Color.WHITE.withAlpha(0.9),
-    },
+  const footprint = new THREE.Shape(bldg.coords.map(([lat, lon]) => {
+    const p = toLocal([lon, lat, base]);
+    return new THREE.Vector2(p.x, p.y);
   }));
+  const body = new THREE.ExtrudeGeometry(footprint, { depth: currentLod === 'lod0' ? 0.3 : h, bevelEnabled: false });
+  body.translate(0, 0, base - origin[2]);
+  shown.add(new THREE.Mesh(body, surface({ color, opacity: 0.7 })));
+  shown.add(new THREE.LineSegments(new THREE.EdgesGeometry(body),
+    new THREE.LineBasicMaterial({ color: '#ffffff', opacity: 0.9, transparent: true })));
 }
 
-// Build a fixed bounding sphere from the building data itself. An EntityCollection is not
-// used as the flight target because flyTo gets cancelled when entities are swapped out
-// during texture redraws.
-function buildingCartesianPoints() {
+// The building's points as [lon, lat, z]: its LOD2 faces and its footprint at the base and the top.
+// They give the local origin, the ground's size and the fixed view the camera flies to (not
+// the drawn objects, which are swapped out during texture redraws).
+function buildingGeoPoints() {
   if (!bldg) return [];
-  if (bldg.lod2 && bldg.lod2.length) {
-    return bldg.lod2.flatMap(face => face.pts.map(([lon, lat, z]) =>
-      Cesium.Cartesian3.fromDegrees(lon, lat, z)));
-  }
-  if (!bldg.coords || bldg.coords.length < 3) return [];
+  const pts = (bldg.lod2 || []).flatMap(face => face.pts);
+  if (!bldg.coords || bldg.coords.length < 3) return pts;
   const base = Number(bldg.base) || 0;
   const top = bldg.lod1top != null
     ? Number(bldg.lod1top) : base + (Number(bldg.height) || 0);
-  return bldg.coords.flatMap(([lat, lon]) => [
-    Cesium.Cartesian3.fromDegrees(lon, lat, base),
-    Cesium.Cartesian3.fromDegrees(lon, lat, top),
-  ]);
+  return pts.concat(bldg.coords.flatMap(([lat, lon]) => [[lon, lat, base], [lon, lat, top]]));
 }
 
+let flight = null;   // { from, to, start, duration, done }: the camera moving to a view
+function stepFlight(t) {
+  const f = flight;
+  if (f.start === null) f.start = t;
+  const k = Math.min((t - f.start) / f.duration, 1), e = k * k * (3 - 2 * k);
+  camera.position.lerpVectors(f.from[0], f.to[0], e);
+  controls.target.lerpVectors(f.from[1], f.to[1], e);
+  controls.update();
+  if (k === 1) { flight = null; f.done(); }
+}
+function endFlight() {
+  if (!flight) return;
+  const f = flight;
+  flight = null;
+  f.done();
+}
+controls.addEventListener('start', endFlight);   // the user takes over
+
 function flyToBuilding(duration = 1.0) {
-  const points = buildingCartesianPoints();
+  const points = buildingGeoPoints().map(toLocal);
   if (!points.length) return Promise.resolve();
-  const sphere = Cesium.BoundingSphere.fromPoints(points);
+  const sphere = new THREE.Sphere().setFromPoints(points);
   const range = Math.max(
     sphere.radius * 3.2,
     Math.max(Number(bldg.height) || 0, 8) * 1.8,
     25,
   );
+  endFlight();
+  const position = sphere.center.clone().addScaledVector(lookDir(30 * Math.PI / 180, -30 * Math.PI / 180), -range);
   return new Promise(resolve => {
-    viewer.camera.flyToBoundingSphere(sphere, {
-      offset: new Cesium.HeadingPitchRange(
-        Cesium.Math.toRadians(30), Cesium.Math.toRadians(-30), range),
-      duration,
-      complete: resolve,
-      cancel: resolve,
-    });
+    flight = { from: [camera.position.clone(), controls.target.clone()], to: [position, sphere.center],
+               start: null, duration: Math.max(duration * 1000, 1), done: resolve };
+    redraw();
   });
+}
+
+// Look at faces straight on: from their area-weighted normal (turned away from the building's centre), at a
+// distance that frames them, never under the ground.
+function flyToFaces(pids, duration = 0.8) {
+  const rings = (bldg && bldg.lod2 || []).filter(f => pids.has(f.id)).map(f => faceRings(f)[0]);
+  if (!rings.length) return;
+  const normal = new THREE.Vector3(), centre = new THREE.Vector3(), all = [];
+  let area = 0;
+  for (const ring of rings) {
+    const n = newell(ring), a = n.length() / 2;
+    if (!a) continue;
+    normal.add(n);
+    const c = ring.reduce((s, p) => s.add(p), new THREE.Vector3()).divideScalar(ring.length);
+    centre.addScaledVector(c, a); area += a; all.push(...ring);
+  }
+  if (!area || normal.lengthSq() === 0) return;
+  centre.divideScalar(area);
+  normal.normalize();
+  const middle = new THREE.Sphere().setFromPoints(buildingGeoPoints().map(toLocal)).center;
+  if (normal.dot(centre.clone().sub(middle)) < 0) normal.negate();   // outward
+  if (Math.abs(normal.z) > 0.999) normal.x += 0.01;                    // straight down stays turnable
+  const radius = new THREE.Sphere().setFromPoints(all).radius;
+  const position = centre.clone().addScaledVector(normal.normalize(), Math.max(radius * 2.6, 12));
+  position.z = Math.max(position.z, 1.5);
+  endFlight();
+  flight = { from: [camera.position.clone(), controls.target.clone()], to: [position, centre],
+             start: null, duration: duration * 1000, done: () => {} };
+  redraw();
 }
 
 // ---- Data loading ----
 async function load() {
   const tile = pageQuery.get('tile'), bid = pageQuery.get('bid');
   const info = document.getElementById('info');
-  if (!tile || !bid) { info.textContent = t('viewer.usage_hint', 'Specify ?tile=<tile>&bid=<gml:id>'); return; }
-  info.textContent = t('viewer.loading_mesh', 'Loading… (tile {tile})').replace('{tile}', tile);
+  if (!tile || !bid) { info.textContent = t('viewer.usage_hint'); return; }
+  info.textContent = t('viewer.loading_mesh').replace('{tile}', tile);
   try {
     bldg = (await api(`${dataFrom}/api/building/${tile}/${encodeURIComponent(bid)}`)).building;
   } catch (e) {
-    info.textContent = t('viewer.load_error', 'Load error: ') + e.message;
+    info.textContent = t('viewer.load_error') + e.message;
     return;
   }
 
   hasLod2 = !!(bldg.lod2 && bldg.lod2.length > 0);
-  for (const id of ['btnLod2', 'btnTex']) {
-    const b = document.getElementById(id);
-    b.disabled = !hasLod2;
-    b.setAttribute('aria-disabled', String(!hasLod2));
-    b.title = hasLod2 ? '' : t('viewer.no_lod2_title', 'This building has no LOD2 (detailed shape)');
+  hasLod1 = bldg.lod1top != null || Number(bldg.height) > 0;
+  if (currentLod === 'lod1' && !hasLod1) currentLod = 'lod0';
+
+  const geo = buildingGeoPoints();
+  if (geo.length) {
+    const lons = geo.map(p => p[0]), lats = geo.map(p => p[1]);
+    setOrigin((Math.min(...lons) + Math.max(...lons)) / 2, (Math.min(...lats) + Math.max(...lats)) / 2,
+              Math.min(...geo.map(p => p[2])));
+    const local = geo.map(toLocal);
+    groundSize = Math.max(1, ...local.map(p => Math.hypot(p.x, p.y))) * 2;
   }
+  showLayer();
 
   if (compareRole && hasLod2) {
     currentLod = 'lod2';
     showTex = true;
     previewsOn = compareRole !== 'before';
+  } else if (startHighest) {
+    currentLod = hasLod2 ? 'lod2' : hasLod1 ? 'lod1' : 'lod0';
+    showTex = hasLod2;
   }
 
   render();
   if (vertexModeRequested) setVertexMode(true);
   info.textContent =
-    `${bldg.buildingID || bldg.gid}　${t('viewer.height_label', 'height')} ${bldg.height} m` +
-    (hasLod2 ? `　${t('viewer.lod2_faces_label', 'LOD2 faces')} ${bldg.lod2.length}` : `　${t('viewer.no_lod2_label', '(no LOD2)')}`);
+    `${bldg.buildingID || bldg.gid} ${t('viewer.height_label')} ${bldg.height} m` +
+    (hasLod2 ? ` ${t('viewer.lod2_faces_label')} ${bldg.lod2.length}` : ` ${t('viewer.no_lod2_label')}`);
   // Stop notifications only during the initial flight so comparison views don't relay each other's moving camera.
   if (compareRole) suppressCameraMessage = true;
   try {

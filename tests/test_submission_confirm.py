@@ -9,9 +9,9 @@ explicit "Send as shown".
 from __future__ import annotations
 
 import os
-import shutil
 import unittest
 
+from tests.machine import require
 from tests.support import REPO_ROOT, TOKYO, TempHome, accounts, load_app, make_clone
 
 attr = load_app("attr_confirm", "tools/attr_editor/app.py")
@@ -19,8 +19,7 @@ attr = load_app("attr_confirm", "tools/attr_editor/app.py")
 
 class TestSubmissionInfo(unittest.TestCase):
     def setUp(self):
-        if not shutil.which("git"):
-            self.skipTest("git is not installed")
+        require("git")
         self._home = TempHome()
         home = self._home.__enter__()
         self.root = make_clone(home / "clone", TOKYO, origin="https://github.com/someone/sample-tokyo-station.git")
@@ -39,7 +38,6 @@ class TestSubmissionInfo(unittest.TestCase):
     def test_with_the_citys_account_everything_is_named(self):
         accounts.save_account("tester", "tok", 42)
         accounts.bind_city_login(TOKYO, "tester")
-        accounts.apply_clone_identity(self.root, "tester", 42)
         info = attr.Repo(self.root).submission_info()
         self.assertEqual(info["account"], "tester")
         self.assertEqual(info["identity"], {"name": "tester", "email": "42+tester@users.noreply.github.com"})
@@ -53,10 +51,12 @@ class TestSubmissionInfo(unittest.TestCase):
         accounts.bind_city_login(TOKYO, "fromhub")
         self.assertEqual(attr.Repo(self.root).submission_info()["account"], "fromhub")
 
-    def test_tex_editor_inherits_the_confirmation(self):
+    def test_tex_editor_shares_the_confirmation(self):
         tex = load_app("tex_confirm", "tools/tex_editor/app.py")
-        self.assertTrue(issubclass(tex.TexHandler, tex.attr.Handler))  # /api/submission is served by the base
-        self.assertIn("submission_info", attr.Handler.route_get.__code__.co_names)
+        paths = lambda routes: [row[1].pattern for row in routes(lambda: None, lambda: {"chooser": "/choose/", "tools": []})]   # noqa: E731
+        self.assertIn("/api/submission", paths(attr.routes))        # served once, at the root, for both editors' pages
+        self.assertNotIn("/api/submission", paths(tex.routes))
+        self.assertTrue(issubclass(tex.TexRepo, tex.attr.Repo))   # submission_info is the base's
 
 
 class TestConfirmationScreens(unittest.TestCase):

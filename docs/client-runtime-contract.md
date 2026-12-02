@@ -105,13 +105,13 @@ Shared settings file (`~/.citygml_attr_editor.json`):
 
 ## 4. Ports and discovery
 
-- Hub: `8760`, then `+2` while taken by another city. Editors: `8765`
-  (attribute), `8766` (texture), same rule.
-- Before starting anything on a port, a process asks the port's owner which
-  clone it serves and reuses it when it is the same clone:
-  hub `GET /api/status` → `{"repo": "<clone path>", "hubTag": …, "sync": …}`;
-  editors `GET /api/repo` → `{"root": "<clone path>"}`. These two responses
-  are part of the contract.
+- One local server per city clone: the hub, on `8760`, then `+2` while taken
+  by another city. The editors are pages of the same server (`/attr/`, `/tex/`);
+  they have no port of their own.
+- Before starting on a port, the hub asks the port's owner which clone it
+  serves and reuses it when it is the same clone:
+  `GET /api/status` → `{"repo": "<clone path>", "hubTag": …, "sync": …}`. This
+  response is part of the contract.
 - Starting a second process for the same clone is avoided (the existing
   page is opened instead) — for the same version only. A hub of another version
   left running for the clone (an update, or hub-v1.0.x reporting no `hubTag`) is
@@ -164,7 +164,6 @@ Shared settings file (`~/.citygml_attr_editor.json`):
 | Endpoint | Owner | Stable fields |
 |---|---|---|
 | `GET /api/status` | hub | `repo`, `branch`, `nwo`, `hubTag`, `sync.state`, `github.login` |
-| `GET /api/repo` | editors | `root` |
 | `GET /api/update` | hub | `running`, `latest`, `available`, `minHub`, `minHubOk`, `fetch.state` |
 | `POST /api/update/fetch` | hub | starts the verified download; `fetch.state` reports progress |
 | `POST /api/shortcut` | hub | creates the desktop launcher for the bound city |

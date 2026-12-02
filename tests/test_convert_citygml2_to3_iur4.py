@@ -1,7 +1,5 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-import importlib.util
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,11 +7,9 @@ from pathlib import Path
 from lxml import etree
 
 
-MODULE_PATH = Path(__file__).parents[1] / "dialects/plateau/convert_citygml2_to3_iur4.py"
-SPEC = importlib.util.spec_from_file_location("convert_citygml2_to3_iur4", MODULE_PATH)
-MODULE = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = MODULE
-SPEC.loader.exec_module(MODULE)
+from tests.support import load_app
+
+MODULE = load_app("convert_citygml2_to3_iur4", "dialects/plateau/convert_citygml2_to3_iur4.py", register=True)
 
 
 SOURCE = """<?xml version="1.0"?>

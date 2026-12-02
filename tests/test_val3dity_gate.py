@@ -8,16 +8,13 @@ external tools (val3dity/citygml-tools/pyproj). E2E with the tools is separate (
 """
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.val3dity_gate import find_regressions, render  # noqa: E402
 from scripts.citygml_constants import VAL3DITY_MARKER  # noqa: E402
+from tests.machine import require
 
 
 def V(valid, codes=()):
@@ -131,10 +128,7 @@ class TestCityCrs(unittest.TestCase):
     """The gate projects to meters only when the city's CRS is not already a metric projection."""
 
     def setUp(self):
-        try:
-            import pyproj  # noqa: F401
-        except Exception:
-            self.skipTest("pyproj not installed")
+        require("pyproj")
 
     @staticmethod
     def _root(corner: str):

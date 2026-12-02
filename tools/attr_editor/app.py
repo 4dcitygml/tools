@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""CityGML attribute editor — local server.
+"""CityGML attribute editor: routes of the hub's server (page /attr/).
 
-Runs a lightweight HTTP server on top of a local clone of a city repository, and
-lets the browser UI (index.html / viewer.html) browse/edit building attributes
-and send proposals.
+Serves the browser UI (index.html / viewer.html) over the hub's city clone, to
+browse/edit building attributes and send proposals.
 
 - GML parsing happens server-side; the browser only gets lightweight JSON (memory cache).
 - Edits never re-serialize the XML: only leaf values in the original byte stream
@@ -14,31 +13,25 @@ and send proposals.
 - A change proposal is a commit (Building: trailer) on a branch of the clone; the kit
   (kit/, interface A) sends it to the city as an issue that carries it as a git bundle,
   with the account the hub connected for the city (never the computer's GitHub CLI).
-
-Usage:
-    python app.py --repo ~/<city clone> [--port <port>] [--no-browser]   # runtime.EDITOR_PORTS
-    # --repo may be omitted when placed inside the clone (tools/attr_editor/ etc.; auto-detected)
-
-Distributed as plain .py with a bundled Python (PythonPortable) on Windows
-(decision 2026-08-28 — no frozen executable).
-The clone location is remembered in ~/.citygml_attr_editor.json.
 """
 from __future__ import annotations
 
-import argparse
 import contextlib
+import html
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+from array import array
 from datetime import datetime, timezone
+from typing import Callable, NamedTuple
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import quoteattr
 
 APP_DIR = Path(__file__).resolve().parent
 # The shared runtime (program/runtime.py in the bundle, tools/runtime.py in the source
@@ -57,14 +50,14 @@ import dialects  # noqa: E402
 import citygml_dialect  # noqa: E402
 import codelists as codelist_files  # noqa: E402
 import citygml_faces  # noqa: E402
-import pr_markers  # noqa: E402
 import pr_reason  # noqa: E402
 import judge_change  # noqa: E402  (how the city's checks judge a change, #106)
 import accounts  # noqa: E402
 import git_sync  # noqa: E402
+from attr_editor import copies  # noqa: E402  (the copies of the sends, both editors')
 from interfaces import handover_app, handover_issue, handover_pull_request  # noqa: E402  (the kit, put on sys.path by runtime)
 from proposer import propose  # noqa: E402
-from shared.gh_client import GitHub  # noqa: E402
+from shared.gh_client import LONGEST_WAIT, GitHub  # noqa: E402
 
 
 tr = runtime.translator("attr_editor")          # server-generated text in the display language
@@ -79,13 +72,13 @@ _OSM = {"url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png", "maxZoom": 19,
 
 def _gsi(layer: str, ext: str = "png") -> dict:
     return {"url": f"https://cyberjapandata.gsi.go.jp/xyz/{layer}/{{z}}/{{x}}/{{y}}.{ext}", "maxZoom": 18,
-            "attribution": tr("editor.gsi_attribution", "GSI Tiles")}
+            "attribution": tr("editor.gsi_attribution")}
 
 
 def basemaps(tiles: "str | None") -> dict:
     """The background layers of the screens for a city's `map.tiles`: `plan` under the editors'
     2D map, `street` and `photo` (None: no aerial layer) in the 3D view. OpenStreetMap unless the
-    city declares GSI's tiles, which cover Japan only (V6: before, each page had its own copy)."""
+    city declares GSI's tiles, which cover Japan only."""
     if tiles == "gsi":
         return {"plan": _gsi("pale"), "street": _gsi("std"), "photo": _gsi("seamlessphoto", "jpg")}
     return {"plan": _OSM, "street": _OSM, "photo": None}
@@ -113,10 +106,6 @@ def city_map_config(repo_root) -> dict:
 # ---- Language pack (tools/i18n/i18n_loader.py via runtime; a broken catalog falls back to English) ----
 
 
-norm_repo_lang = runtime.norm_lang   # the city's `lang` as a catalog language
-read_repo_lang = runtime.repo_lang   # the city's working language from its 4dcitygml.json
-
-
 def created_by_trailer(root: "Path | str", app: str) -> str:
     """Client-identification commit trailer (exchange contract Part B, SHOULD).
 
@@ -139,8 +128,6 @@ def sync_upstream_main(root) -> "str | None":
     not a clone leaves the data as it is. Returns the new main commit when an
     update happened, else None.
     """
-    if not runtime.git_exe():
-        return None
     result = git_sync.sync_main(Path(root).resolve(), runtime.upstream_url(root),
                                 accounts.store_for(accounts.login_for_clone(root)), log=print)
     return result.get("head") if result.get("state") in ("updated", "ref-moved") else None
@@ -151,8 +138,8 @@ crs_transformer = citygml_dialect.crs_transformer
 ns_for_root = citygml_dialect.ns_for_root
 
 
-# For QName reconstruction (namespace URI → conventional prefix), both CityGML versions (D-3b4).
-# Used for source-note keys (R2-2)
+# For QName reconstruction (namespace URI → conventional prefix), both CityGML versions.
+# Used for source-note keys
 PREFIX_BY_URI = {
     **{uri: prefix for ns in (citygml_dialect.NS, citygml_dialect.NS10) for prefix, uri in ns.items()},
     "http://www.opengis.net/citygml/relief/2.0": "dem",
@@ -183,7 +170,6 @@ def _change_key(change: dict) -> str:
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(tr(
             "editor.err_change_ident",
-            "The changed attribute could not be identified. Please reload the page",
         )) from exc
 
 
@@ -205,38 +191,33 @@ def validate_source_selections(
         if not key:
             raise ValueError(tr(
                 "editor.err_source_target_ident",
-                "The attribute for this source could not be identified. Please reload the page",
             ))
         if key in selected:
             raise ValueError(tr(
                 "editor.err_source_duplicate",
-                "Multiple sources are specified for the same attribute",
             ))
         if not code or code not in code_table:
             raise ValueError(tr(
                 "editor.err_source_not_in_list",
-                "The selected source is not in the code list. Please reload the page",
             ))
         if code in not_sources:
             raise ValueError(tr(
                 "editor.err_source_unknown_code",
-                '"Unknown" or "Not created" cannot be chosen as the source of a changed attribute',
             ))
         selected[key] = {"code": code, "label": str(code_table[code])}
 
-    missing = [str(c.get("label") or c.get("tag") or tr("editor.attr_fallback", "attribute"))
+    missing = [str(c.get("label") or c.get("tag") or tr("editor.attr_fallback"))
                for c in leaf_changes if _change_key(c) not in selected]
     if missing:
         raise ValueError(tr(
             "editor.err_source_missing",
-            "Choose a source for the changed attributes: {list}",
-            list=tr("editor.list_sep", ", ").join(dict.fromkeys(missing)),
+            list=tr("editor.list_sep").join(dict.fromkeys(missing)),
         ))
     return selected
 
 
 def _md_text(value: object) -> str:
-    """Make user input safe as a single-line string embedded in normal PR text."""
+    """Make user input safe as a single-line string embedded in the proposal text."""
     return (
         str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         .replace("\r", " ").replace("\n", " ").strip()
@@ -247,22 +228,22 @@ def _md_cell(value: object, blank: str = "(blank)") -> str:
     return _md_text(value).replace("|", "\\|") or blank
 
 
-def _pr_change_label(lang: str, change: dict) -> str:
+def _change_label(lang: str, change: dict) -> str:
     """Repo-language label of a change row (known tags translate; data names pass through)."""
     tag = str(change.get("tag") or "")
     return _md_text(label_in(lang, tag, str(change.get("label") or tag)))
 
 
-def pr_summary(
+def proposal_summary(
     leaf_changes: list[dict],
     selected_sources: dict[str, dict[str, str]],
     lang: str = "en",
 ) -> str:
-    """Human summary paragraphs of the PR body.
+    """Human summary paragraphs of the proposal text.
 
-    Shared by build_pr_body() and the send-dialog preview endpoint, so the
-    preview is rendered by the same code as the posted PR and cannot drift."""
-    blank = tr_lang(lang, "pr.blank", "(blank)")
+    Shared by proposal_text() and the send-dialog preview endpoint, so the
+    preview is rendered by the same code as the text that is sent and cannot drift."""
+    blank = tr_lang(lang, "proposal.blank")
     grouped: dict[str, dict] = {}
     for change in leaf_changes:
         src = selected_sources[_change_key(change)]
@@ -278,20 +259,16 @@ def pr_summary(
         if len(grouped_changes) == 1:
             change = grouped_changes[0]
             summary_parts.append(tr_lang(
-                lang, "pr.checked_one",
-                'Checked "{source}" and corrected "{label}" from "{old}" to "{new}".',
-                source=src_label, label=_pr_change_label(lang, change),
-                old=_md_text(change["old"]) or blank,
+                lang, "proposal.corrected_one",
+                source=src_label, label=_change_label(lang, change),
                 new=_md_text(change["new"]) or blank,
             ))
         else:
-            lines = [tr_lang(lang, "pr.checked_many",
-                             'Checked "{source}" and corrected the following:',
+            lines = [tr_lang(lang, "proposal.checked_many",
                              source=src_label)]
             lines.extend(
-                tr_lang(lang, "pr.checked_item", '- "{label}": from "{old}" to "{new}"',
-                        label=_pr_change_label(lang, c),
-                        old=_md_text(c["old"]) or blank,
+                tr_lang(lang, "proposal.corrected_item",
+                        label=_change_label(lang, c),
                         new=_md_text(c["new"]) or blank)
                 for c in grouped_changes
             )
@@ -307,25 +284,25 @@ def reason_text(
     lang: str = "en",
 ) -> str:
     """The proposal's reason, as the server writes it (R1, BC15): a sentence for each source the proposer chose
-    ("Checked <source> and corrected <item> from <old> to <new>"), or, when only sources are recorded and no
+    ("Checked <source> and corrected <item> to <new>"), or, when only sources are recorded and no
     value changes, a sentence for each of them; then the proposer's own notes, which are optional. In a city
     that records no source per attribute there are no sentences, and the notes are the reason (they are asked).
     The send dialog's preview and the proposal are made by this one function, so they cannot differ."""
     sourced = [c for c in leaf_changes if _change_key(c) in selected_sources]
     if sourced:
-        sentences = pr_summary(sourced, selected_sources, lang)
+        sentences = proposal_summary(sourced, selected_sources, lang)
     elif not leaf_changes:
-        blank = tr_lang(lang, "pr.blank", "(blank)")
+        blank = tr_lang(lang, "proposal.blank")
         sentences = "\n\n".join(
-            tr_lang(lang, "pr.source_recorded", 'Recorded the source "{new}" for "{label}" (before: "{old}").',
-                    label=_md_text(c["label"]), old=_md_text(c["old"]) or blank, new=_md_text(c["new"]) or blank)
+            tr_lang(lang, "proposal.source_noted",
+                    label=_md_text(c["label"]), new=_md_text(c["new"]) or blank)
             for c in src_changes)
     else:
         sentences = ""
     return "\n\n".join(part for part in (sentences, _md_text(notes)) if part)
 
 
-def build_pr_body(
+def proposal_text(
     building_id: str,
     gid: str,
     leaf_changes: list[dict],
@@ -333,7 +310,7 @@ def build_pr_body(
     r28_codes: list[str] | None = None,
     lang: str = "en",
 ) -> str:
-    """Build a PR body readable by non-engineers from the changed values and sources.
+    """Build a proposal text readable by non-engineers from the changed values and sources.
 
     Repo-facing text: all prose and known attribute labels resolve in `lang`
     (the repository's working language), independent of the editor's UI
@@ -341,9 +318,9 @@ def build_pr_body(
     writes into the text as the section the city's checks read (handover_issue.laid_out)."""
 
     def lbl(change: dict) -> str:
-        return _pr_change_label(lang, change)
+        return _change_label(lang, change)
 
-    blank = tr_lang(lang, "pr.blank", "(blank)")
+    blank = tr_lang(lang, "proposal.blank")
 
     def cell(text: str) -> str:
         return text.replace("|", "\\|") or blank
@@ -352,7 +329,7 @@ def build_pr_body(
     rows = "\n".join(
         "| " + cell(lbl(c)) + " | " + _md_cell(c["old"], blank) + " | "
         + _md_cell(c["new"], blank) + " | "
-        + (tr_lang(lang, "pr.source_cell", "{label} ({code})",
+        + (tr_lang(lang, "proposal.source_cell",
                    label=_md_cell(selected_sources[_change_key(c)]["label"], blank),
                    code=_md_cell(selected_sources[_change_key(c)]["code"], blank)) + " |" if sourced else "")
         for c in leaf_changes
@@ -361,16 +338,14 @@ def build_pr_body(
     if r28_codes:
         codes = ", ".join(dict.fromkeys(r28_codes))
         source_note = "\n" + tr_lang(
-            lang, "pr.source_added",
-            "Because the selected source was not in this building's source"
-            " list, source code(s) {codes} were also added.", codes=codes) + "\n"
+            lang, "proposal.source_added", codes=codes) + "\n"
     return (
-        f"## {tr_lang(lang, 'pr.heading_target', 'Target building')}\n\n"
-        + f"- {tr_lang(lang, 'pr.label_building_id', 'Building ID')}: {_md_text(building_id)}\n"
-        + f"- {tr_lang(lang, 'pr.label_internal_id', 'Internal data ID')}: `{_md_text(gid)}`\n\n"
-        + f"## {tr_lang(lang, 'pr.heading_details', 'Details')}\n\n"
-        + (tr_lang(lang, "pr.details_columns", "| Item | Before | After | Confirmed source |") + "\n|---|---|---|---|\n"
-           if sourced else tr_lang(lang, "pr.details_columns3", "| Item | Before | After |") + "\n|---|---|---|\n")
+        f"## {tr_lang(lang, 'proposal.heading_target')}\n\n"
+        + f"- {tr_lang(lang, 'proposal.label_building_id')}: {_md_text(building_id)}\n"
+        + f"- {tr_lang(lang, 'proposal.label_internal_id')}: `{_md_text(gid)}`\n\n"
+        + f"## {tr_lang(lang, 'proposal.heading_details')}\n\n"
+        + (tr_lang(lang, "proposal.details_columns") + "\n|---|---|---|---|\n"
+           if sourced else tr_lang(lang, "proposal.details_columns3") + "\n|---|---|---|\n")
         + rows
         + "\n"
         + source_note
@@ -378,8 +353,7 @@ def build_pr_body(
 
 
 def _english_labels(prefix: str) -> dict:
-    """Display names in English: the catalog's label.* entries, their one owner (V10: the code
-    kept a second copy). Undefined tags display the tag name as-is."""
+    """Display names in English: the catalog's label.* entries, their one owner. Undefined tags display the tag name as-is."""
     try:
         en = json.loads((runtime.i18n_loader.CATALOG_DIR / "attr_editor" / "en.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):   # a broken catalog shows tag names, never stops the editor
@@ -422,7 +396,7 @@ def label_in(lang: str, tag: str, fallback: str = "") -> str:
     """Attribute display name in an explicit language.
 
     Used with lang="en" for commit messages (history stays greppable English)
-    and with the repo language for PR text. Unknown tags keep the caller's
+    and with the repo language for the proposal text. Unknown tags keep the caller's
     fallback (data-derived names are not translated)."""
     if tag in LABELS:
         return tr_lang(lang, f"label.{tag}", LABELS[tag])
@@ -433,6 +407,64 @@ def label_in(lang: str, tag: str, fallback: str = "") -> str:
 # Byte spans and leaf-value replacement (same approach as reconstruct_minimal.py)
 # --------------------------------------------------------------------------
 building_spans = building_identity.building_spans   # gml:id -> [start, end) of each member
+
+# The appearance's parts, found in the bytes (as building_spans finds the members): the namespace prefix is the file's
+_TEXTURE = re.compile(rb"<((?:[\w.-]+:)?)ParameterizedTexture\b([^>]*)>")
+_IMAGE = re.compile(rb"<(?:[\w.-]+:)?imageURI\b[^>]*>([^<]*)<")
+_TARGET = re.compile(rb"<((?:[\w.-]+:)?)target\b([^>]*)>")
+_URI = re.compile(rb"""\buri\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def texture_spans(raw: bytes) -> list:
+    """[(image, [(target polygon id, start, end of its target element), ...]), ...] of each ParameterizedTexture that
+    names an image, in file order (what citygml_faces.textures yields, with where each target is)."""
+    out = []
+    for m in _TEXTURE.finditer(raw):
+        if m.group(2).endswith(b"/"):
+            continue
+        end = raw.find(b"</" + m.group(1) + b"ParameterizedTexture>", m.end())
+        if end < 0:
+            break
+        uri = _IMAGE.search(raw, m.end(), end)
+        img = html.unescape(uri.group(1).decode("utf-8")).strip() if uri else ""
+        if img:
+            targets = []
+            for t in _TARGET.finditer(raw, m.end(), end):
+                u = _URI.search(t.group(2))
+                pid = html.unescape((u.group(1) or u.group(2) or b"").decode("utf-8")).lstrip("#") if u else ""
+                close = b"</" + t.group(1) + b"target>"
+                targets.append((pid, t.start(), t.end() if t.group(2).endswith(b"/") else raw.index(close, t.end()) + len(close)))
+            out.append((img, targets))
+    return out
+
+
+def _wrapper(declared: dict, inner: bytes) -> bytes:
+    """`inner` (a part of a file) as a document of its own, with the file root's namespace declarations."""
+    names = "".join(f" xmlns{':' + p if p else ''}={quoteattr(uri)}" for p, uri in declared.items())
+    return f"<w{names}>".encode("utf-8") + inner + b"</w>"
+
+# A building's footprint: the first ring's posList below the first of these that has one (LoD2-only data such as
+# munich/newyork has only the ground surface). The full parse and the chooser's streaming read both take it from here.
+FOOTPRINT_SOURCES = ("lod0RoofEdge", "lod1Solid", "GroundSurface")
+
+
+def footprint(pos_text: "str | None", tf) -> list[list[float]]:
+    """The footprint [[lat, lon], ...] of a ring's posList text; [] for an unknown CRS (no map), never lat/lon."""
+    coords: list[list[float]] = []
+    if pos_text:
+        nums = [float(x) for x in pos_text.split()]
+        if tf is not None:
+            coords = [[round(v, 7) for v in tf(nums[i], nums[i + 1])] for i in range(0, len(nums) - 2, 3)]
+    return coords
+
+
+def footprint_center(coords: list) -> "list[float] | None":
+    """The middle of a footprint's bounding box, None without a footprint."""
+    if not coords:
+        return None
+    lats = [c[0] for c in coords]
+    lons = [c[1] for c in coords]
+    return [round((min(lats) + max(lats)) / 2, 7), round((min(lons) + max(lons)) / 2, 7)]
 
 
 def _xml_escape(text: str) -> bytes:
@@ -448,7 +480,7 @@ def _local(elem: ET.Element) -> str:
 
 def _qname(elem: ET.Element, prefixes: "dict | None" = None) -> str:
     """The element's QName (prefix:local) by `prefixes` (PREFIX_BY_URI and the dialect pack's).
-    Used for source-note keys (R2-2)."""
+    Used for source-note keys."""
     tag = elem.tag
     if not isinstance(tag, str):
         return ""
@@ -481,8 +513,19 @@ class Edit:
         self.can_shrink = can_shrink    # False: an image the edit adds cannot be made smaller (a replacement keeps the size of the image it replaces)
 
 
-class NoCopy(LookupError):
-    """The copy a page was asked to open on cannot be opened (not kept on this computer, made by the other editor, no longer readable)."""
+class Kind(NamedTuple):
+    """What one editor brings to the one send and the copy store: the kind of its copies (and branches); `prepare(repo,
+    body)` -> (the words the proposer typed, as (label, text); apply(), which writes the edit inside the send lock and
+    returns an Edit); `reopen(repo, copy, commit)` -> what its page needs to open on a copy."""
+    name: str
+    prepare: Callable
+    reopen: Callable
+
+
+def commit_message(lines: list, reason: str, building_id: str, rights: str, root, client: str) -> str:
+    """A proposal's commit message: the editor's lines, the proposal's reason, and the trailers both editors write."""
+    return "\n".join([*lines, *([reason, ""] if reason else []), f"Building: {building_id}",
+                      building_identity.rights_text_trailer(rights), created_by_trailer(root, client)])
 
 
 class SendError(RuntimeError):
@@ -506,8 +549,6 @@ def row_label(row: dict) -> str:
 
 
 class Repo:
-    COPY_KIND = "attribute"   # the kind of copy this editor opens (send_proposal's `kind`)
-
     def __init__(self, root: Path, data: str | None = None):
         self.root = root.resolve()
         # The data folders the city declares (data_dirs); inside one, its dialect pack may keep the
@@ -523,8 +564,6 @@ class Repo:
         if not candidates:
             raise RuntimeError(tr(
                 "editor.err_no_bldg_data",
-                "No building data in {root}: the city's 4dcitygml.json declares no data_dirs folder "
-                "with CityGML files (or --data names none of them)",
                 root=self.root,
             ))
         # With multiple packages, use the one with the most data (total .gml bytes) (--data can override)
@@ -537,15 +576,14 @@ class Repo:
         self.data_root = packages[self.bldg_dir]
         if len(candidates) > 1:
             print(f"Data package candidates: {', '.join(d.name for d in packages.values())}\n  → using "
-                  f"{self.data_root.name} (override with --data)")
+                  f"{self.data_root.name}")
         # City metadata (4dcitygml.json): building ID type and display-language default
         meta = runtime.city_meta(self.root)
         self._id_rule = building_identity.rule_from_config(meta)
         self._crs = runtime.city(self.root).crs           # the files' CRS when they name none
         # Repo working language (4dcitygml.json "lang"): the language of repo-facing
-        # generated text (PR title/body). UI labels follow the user's language via tr().
-        self._repo_lang = runtime.norm_lang(meta.get("lang"))
-        self.tex_override: "Path | None" = None  # --textures: for displaying swapped-in textures
+        # generated text (the proposal's title and text). UI labels follow the user's language via tr().
+        self._repo_lang = runtime.repo_lang(self.root)
         self.codelists_dir = self.data_root / "codelists"
         self._tile_cache: dict[str, dict] = {}
         self._tile_locks: dict[str, threading.Lock] = {}
@@ -555,6 +593,13 @@ class Repo:
     # ---- File listing ----
     def tile_files(self) -> dict[str, Path]:
         return runtime.tile_files(self.bldg_dir, self._pack)
+
+    def tile_path(self, code: str) -> Path:
+        """The file of tile `code`; FileNotFoundError when the clone has no such tile."""
+        path = self.tile_files().get(code)
+        if path is None:
+            raise FileNotFoundError(code)
+        return path
 
     def _tile_bounds(self, code: str, path: Path) -> "list[float] | None":
         """The tile's frame: the dialect pack's frame of a tile it names (a mesh cell), else the
@@ -596,14 +641,16 @@ class Repo:
         return [round(min(s, n), 7), round(min(w, e), 7),
                 round(max(s, n), 7), round(max(w, e), 7)]
 
+    def map_config(self) -> dict:
+        """The map the chooser opens on (city_map_config of this clone)."""
+        return city_map_config(self.root)
+
     def tiles_json(self) -> list[dict]:
         return [
             {
                 "code": code,
-                "file": p.name,
                 "size": p.stat().st_size,
                 "bounds": self._tile_bounds(code, p),
-                "loaded": code in self._tile_cache,
             }
             for code, p in self.tile_files().items()
         ]
@@ -647,74 +694,175 @@ class Repo:
             return None
         return st.st_mtime_ns, st.st_size
 
-    def _cached_tile(self, code: str) -> "dict | None":
-        """A parsed tile while its file is as parsed: the hub's sync and the other editor run in
-        other processes and change files without telling this one (D-3c9)."""
-        cached = self._tile_cache.get(code)
+    def _cached_tile(self, key: tuple) -> "dict | None":
+        """A read of a tile (key: (what, code, ...)) while its file is as read: the hub's sync and the other editor
+        change files without telling this one."""
+        cached = self._tile_cache.get(key)
         if cached is None or cached["_stamp"] != self._stamp(self.root / cached["relpath"]):
             return None
         return cached
 
-    def tile(self, code: str) -> dict:
-        cached = self._cached_tile(code)
+    def _read_once(self, key: tuple, read) -> dict:
+        """`read(*key[1:])`, cached under `key` by the stamp of tile key[1]'s file; one read at a time per key (a second
+        caller waits for the first one's result instead of reading again)."""
+        cached = self._cached_tile(key)
         if cached is not None:
             return cached
         with self._locks_guard:
-            lock = self._tile_locks.setdefault(code, threading.Lock())
+            lock = self._tile_locks.setdefault(key, threading.Lock())
         with lock:
-            cached = self._cached_tile(code)
+            cached = self._cached_tile(key)
             if cached is None:
-                path = self.tile_files().get(code)
-                stamp = self._stamp(path) if path is not None else None   # before reading: a change meanwhile reparses
-                cached = {**self._parse_tile(code), "_stamp": stamp}
-                self._tile_cache[code] = cached
+                path = self.tile_files().get(key[1])
+                stamp = self._stamp(path) if path is not None else None   # before reading: a change meanwhile reads again
+                cached = {**read(*key[1:]), "_stamp": stamp}
+                self._tile_cache[key] = cached
             return cached
 
-    def _parse_tile(self, code: str) -> dict:
-        path = self.tile_files().get(code)
-        if path is None:
-            raise FileNotFoundError(code)
+    def _forget(self, code: str) -> None:
+        """Drop every read of tile `code` (its file was just written)."""
+        for key in [k for k in self._tile_cache if k[1] == code]:
+            self._tile_cache.pop(key, None)
+
+    def building(self, code: str, gid: str) -> dict:
+        """One building of a tile (geometry, attributes, and the code lists outside <data_root>/codelists its values
+        name: "codelists"), parsed from its own bytes: no tile is read into a tree. KeyError: no such building."""
+        return self._read_once(("building", code, gid), self._read_building)
+
+    def footprints(self, code: str) -> dict:
+        """The tile as the chooser draws it, from one streaming read of the file (no tree is kept)."""
+        return self._read_once(("footprints", code), self._read_footprints)
+
+    def textures(self, code: str) -> dict:
+        """The tile's appearance index, from a byte scan: "targets": image -> the polygon ids it textures (the texture
+        editor's shared-atlas check), and "spans": image -> (target ids, where each target element starts in the
+        file, where each ends). No texture coordinates are kept: texmap reads those of the faces it is asked for."""
+        return self._read_once(("textures", code), self._read_textures)
+
+    def texmap(self, code: str, faces: list) -> dict:
+        """Face id -> {img, uv[, holes]} of these faces, by the face's own rings (scripts/citygml_faces.py): only
+        the target elements naming these faces are parsed, in file order (so texture_rings' precedence holds)."""
+        t = self.textures(code)
+        ids = {f["id"] for f in faces}
+        chosen = sorted((start, end, img) for img, (pids, starts, ends) in t["spans"].items()
+                        for pid, start, end in zip(pids, starts, ends) if pid in ids)
+        if not chosen:
+            return {}
+        path = self.root / t["relpath"]
+        _, ns, declared = self._head(path)
+        frags = []
+        with path.open("rb") as f:
+            parts = [(f.seek(start), f.read(end - start))[1] for start, end, _img in chosen]
+        for part in parts:
+            own = _TARGET.match(part).group(1)[:-1].decode("utf-8")   # the target's prefix, declared as the appearance namespace where the root does not
+            frags.append(b"<n" + (b"" if declared.get(own) == ns["app"] else f" xmlns{':' + own if own else ''}={quoteattr(ns['app'])}".encode("utf-8"))
+                         + b">" + part + b"</n>")
+        doc = safe_xml.fromstring(_wrapper(declared, b"".join(frags)))
+        by_ring: dict = {}
+        by_poly: dict = {}
+        for (_start, _end, img), n in zip(chosen, doc):
+            texture = ET.Element(f"{{{ns['app']}}}ParameterizedTexture")
+            ET.SubElement(texture, f"{{{ns['app']}}}imageURI").text = img
+            texture.extend(n)
+            citygml_faces.texture_rings(texture, ns, by_ring, by_poly)
+        return {f["id"]: tex for f in faces
+                if (tex := citygml_faces.face_texture(f, by_ring, by_poly)) is not None}
+
+    @staticmethod
+    def _head(path: Path) -> tuple:
+        """(root, ns, the root's namespace declarations) from the file's head, streamed up to its first member (a
+        DOCTYPE is refused); the root holds its Envelope."""
+        root, ns, depth, declared = None, NS, 0, {}
+        for event, el in safe_xml.iterparse(path, events=("start-ns", "start", "end")):
+            if event == "start-ns":
+                if root is None:
+                    declared.setdefault(*el)
+            elif event == "end":
+                depth -= 1
+            else:
+                depth += 1
+                if root is None:
+                    root, ns = el, ns_for_root(el)
+                elif depth == 2 and el.tag != f"{{{ns['gml']}}}boundedBy":
+                    break
+        return root, ns, declared
+
+    def _read_building(self, code: str, gid: str) -> dict:
+        path = self.tile_path(code)
         raw = path.read_bytes()
         spans = building_spans(raw)
-        root = safe_xml.fromstring(raw)
-        ns = ns_for_root(root)
-        # Files in projected systems (UTM, state plane, etc.) are converted to WGS84 lat/lon before returning
+        if gid not in spans:
+            raise KeyError(gid)
+        root, ns, declared = self._head(path)
+        if root is None:
+            raise KeyError(gid)
+        # Projected systems (UTM, state plane, etc.) are converted to WGS84 lat/lon
         tf = citygml_dialect.file_transformer(root, ns, self._crs or "")
-
-        buildings: dict[str, dict] = {}
-        order: list[str] = []
+        s, e = spans[gid]
+        member = safe_xml.fromstring(_wrapper(declared, raw[s:e]))[0]
+        bel = member.find(f"{{{ns['bldg']}}}Building")
+        if bel is None or bel.get(f"{{{ns['gml']}}}id", "") != gid:
+            raise KeyError(gid)
         outside: dict[str, dict] = {}   # the lists the values name that are not under <data_root>/codelists
-        list_keys: dict = {}            # codeSpace -> key, found once per tile (a building names hundreds)
-        for member in root.findall(f"{{{ns['core']}}}cityObjectMember"):
-            bel = member.find(f"{{{ns['bldg']}}}Building")
-            if bel is None:
-                continue
-            gid = bel.get(f"{{{ns['gml']}}}id", "")
-            if not gid or gid not in spans:
-                continue
-            s, e = spans[gid]
-            b = self._parse_building(bel, raw[s:e], ns, tf, path.parent, outside, list_keys)
-            buildings[gid] = b
-            order.append(gid)
-        # appearance: face id -> {img, uv[, holes]}, by the face's own rings (scripts/citygml_faces.py)
-        by_ring, by_poly = citygml_faces.texture_rings(root, ns)
-        texmap: dict[str, dict] = {}
-        for b in buildings.values():
-            for f in b["lod2"]:
-                tex = citygml_faces.face_texture(f, by_ring, by_poly)
-                if tex is not None:
-                    texmap[f["id"]] = tex
+        b = self._parse_building(bel, raw[s:e], ns, tf, path.parent, outside, {})
+        return {**b, "relpath": self._rel(path), "codelists": outside}
 
-        return {
-            "code": code,
-            "file": path.name,
-            "relpath": self._rel(path),
-            "bounds": self._tile_bounds(code, path),
-            "order": order,
-            "buildings": buildings,
-            "texmap": texmap,
-            "codelists": outside,
-        }
+    def _read_footprints(self, code: str) -> dict:
+        """{code, relpath, bounds, buildings: [{gid, buildingID, footprint, center}] in file order}, the same values
+        the building's own read gives (_parse_building), with each element dropped once it has ended."""
+        path = self.tile_path(code)
+        raw = path.read_bytes()
+        spans = building_spans(raw)
+        stack: list[str] = []
+        root = None
+        found = None   # in a building: source tag -> its first ring's posList text
+        rings: list[tuple] = []   # (gid, posList text) of each building, in file order
+        for event, el in safe_xml.iterparse(raw, events=("start", "end")):
+            if event == "start":
+                if root is None:
+                    root, ns = el, ns_for_root(el)
+                    member, building = f"{{{ns['core']}}}cityObjectMember", f"{{{ns['bldg']}}}Building"
+                    ring, pos, bounded = (f"{{{ns['gml']}}}{t}" for t in ("LinearRing", "posList", "boundedBy"))
+                    sources = [f"{{{ns['bldg']}}}{s}" for s in FOOTPRINT_SOURCES]
+                stack.append(el.tag)
+                if len(stack) == 3 and stack[1] == member and el.tag == building:
+                    found = {}
+                continue
+            if found is not None:
+                if el.tag == pos and stack[-2] == ring:
+                    for s in sources:
+                        if s not in found and s in stack[3:-2]:   # below the building, above the ring
+                            found[s] = el.text
+                elif len(stack) == 3:   # the building ends
+                    gid = el.get(f"{{{ns['gml']}}}id", "")
+                    if gid and gid in spans:
+                        rings.append((gid, next((found[s] for s in sources if s in found), None)))
+                    found = None
+            stack.pop()
+            if len(stack) == 1 and el.tag != bounded:
+                root.remove(el)   # a member read: nothing of it is kept
+            elif len(stack) > 1 and stack[1] != bounded:
+                el.clear()
+        tf = citygml_dialect.file_transformer(root, ns, self._crs or "")   # the root keeps only its Envelope
+        buildings = []
+        for gid, text in rings:
+            coords = footprint(text, tf)
+            s, e = spans[gid]
+            buildings.append({"gid": gid, "buildingID": self.stable_id(raw[s:e], gid),
+                              "footprint": coords, "center": footprint_center(coords)})
+        return {"code": code, "relpath": self._rel(path), "bounds": self._tile_bounds(code, path), "buildings": buildings}
+
+    def _read_textures(self, code: str) -> dict:
+        path = self.tile_path(code)
+        spans: dict = {}
+        for img, targets in texture_spans(path.read_bytes()):
+            pids, starts, ends = spans.setdefault(img, ([], array("q"), array("q")))
+            for pid, start, end in targets:
+                pids.append(pid)
+                starts.append(start)
+                ends.append(end)
+        return {"relpath": self._rel(path), "spans": spans,
+                "targets": {img: list(dict.fromkeys(pids)) for img, (pids, *_) in spans.items()}}
 
     def _parse_building(self, bel: ET.Element, span: bytes, ns: dict = NS,
                         tf=None, gml_dir: "Path | None" = None, outside: "dict | None" = None,
@@ -731,26 +879,9 @@ class Repo:
                 pass
 
         zs = getattr(tf, "z_scale", 1.0) if tf is not None else 1.0
-        pos_el = bel.find(
-            f".//{{{ns['bldg']}}}lod0RoofEdge//{{{ns['gml']}}}LinearRing/{{{ns['gml']}}}posList"
-        )
-        if pos_el is None:
-            pos_el = bel.find(
-                f".//{{{ns['bldg']}}}lod1Solid//{{{ns['gml']}}}LinearRing/{{{ns['gml']}}}posList"
-            )
-        if pos_el is None:
-            # LoD2-only data (munich/newyork etc.) uses the ground surface as the footprint
-            pos_el = bel.find(
-                f".//{{{ns['bldg']}}}GroundSurface//{{{ns['gml']}}}LinearRing/{{{ns['gml']}}}posList"
-            )
-        coords: list[list[float]] = []
-        if pos_el is not None and pos_el.text:
-            nums = [float(x) for x in pos_el.text.split()]
-            if tf is not None:   # an unknown CRS gives no footprint (no map), never lat/lon
-                coords = [
-                    [round(v, 7) for v in tf(nums[i], nums[i + 1])]
-                    for i in range(0, len(nums) - 2, 3)
-                ]
+        pos_el = next((el for source in FOOTPRINT_SOURCES if (el := bel.find(
+            f".//{{{ns['bldg']}}}{source}//{{{ns['gml']}}}LinearRing/{{{ns['gml']}}}posList")) is not None), None)
+        coords = footprint(pos_el.text if pos_el is not None else None, tf)
 
         base = 0.0
         lod1_pos = bel.find(
@@ -860,7 +991,7 @@ class Repo:
             if not ln or ln.startswith("lod") or ln == "boundedBy":
                 continue
             if sources and ln == "genericAttributeSet" and top.get("name") == sources.set_name:
-                # Source-note set (R2-1): not shown on cards; feeds the resolution rule.
+                # Source-note set: not shown on cards; feeds the resolution rule.
                 # Consume leaf indexes (keeps edit addresses of later same-tag leaves correct)
                 for entry in top:
                     name = entry.get("name") or ""
@@ -885,7 +1016,7 @@ class Repo:
                 title = tr(f"label.risk_{child_ln}",
                            _RISK_TITLES.get(child_ln, child_ln))
             elif ln == "address":
-                title = tr("editor.addr_group", "Address")
+                title = tr("editor.addr_group")
             leaves: list[dict] = []
             if len(top) == 0:   # direct leaves (class / usage / creationDate etc.)
                 leaves.append(leaf(top))
@@ -897,20 +1028,11 @@ class Repo:
             if leaves:
                 items.append({"group": group, "title": title, "leaves": leaves})
 
-        center = None
-        if coords:
-            lats = [c[0] for c in coords]
-            lons = [c[1] for c in coords]
-            center = [
-                round((min(lats) + max(lats)) / 2, 7),
-                round((min(lons) + max(lons)) / 2, 7),
-            ]
-
         return {
             "gid": gid,
-            "buildingID": self.stable_id(span, gid),   # the city's rule, as the send uses (D-3b3)
+            "buildingID": self.stable_id(span, gid),   # the city's rule, as the send uses
             "footprint": coords,
-            "center": center,
+            "center": footprint_center(coords),
             "height": height,
             "base": base,
             "lod1top": lod1top,
@@ -935,29 +1057,12 @@ class Repo:
 
     # ---- Response shaping ----
     def tile_json(self, code: str) -> dict:
-        t = self.tile(code)
-        return {
-            "code": t["code"],
-            "file": t["file"],
-            "relpath": t["relpath"],
-            "bounds": t["bounds"],
-            "codelists": t["codelists"],     # the lists outside <data_root>/codelists that its values name
-            "buildings": [
-                {k: b[k] for k in ("gid", "buildingID", "footprint", "center", "height", "items", "src")}
-                for b in (t["buildings"][g] for g in t["order"])
-            ],
-        }
+        """A tile as the chooser draws it: its frame and its buildings' footprints."""
+        t = self.footprints(code)
+        return {k: t[k] for k in ("code", "bounds", "buildings")}
 
     def building_json(self, code: str, gid: str) -> dict:
-        t = self.tile(code)
-        b = t["buildings"].get(gid)
-        if b is None:
-            raise KeyError(gid)
-        tex = {
-            f["id"]: t["texmap"][f["id"]]
-            for f in b["lod2"]
-            if f["id"] in t["texmap"]
-        }
+        b = self.building(code, gid)
         return {
             "tile": code,
             "gid": gid,
@@ -968,7 +1073,10 @@ class Repo:
             "base": b["base"],
             "lod1top": b["lod1top"],
             "lod2": [citygml_faces.public_face(f) for f in b["lod2"]],
-            "tex": tex,
+            "tex": self.texmap(code, b["lod2"]),
+            "items": b["items"],             # the attribute editor's cards
+            "src": b["src"],
+            "codelists": b["codelists"],     # the lists outside <data_root>/codelists that its values name
         }
 
     # ---- Editing (byte-preserving leaf replacement + source-note insert/update) ----
@@ -980,9 +1088,7 @@ class Repo:
         source_selections: list[dict] | None = None,
     ) -> "tuple[Path, bytes, list[str]]":
         """Assemble the post-edit byte stream in memory (the file is not written yet)."""
-        path = self.tile_files().get(code)
-        if path is None:
-            raise FileNotFoundError(code)
+        path = self.tile_path(code)
         raw = path.read_bytes()
         spans = building_spans(raw)
         if gid not in spans:
@@ -1001,22 +1107,19 @@ class Repo:
             old = str(ch["old"])
             new = str(ch["new"])
             if tag in READONLY_TAGS or tag in GEOMETRY_TAGS or (tag, idx) == id_leaf:
-                raise ValueError(tr("editor.err_readonly", "{tag} is read-only", tag=tag))
+                raise ValueError(tr("editor.err_readonly", tag=tag))
             if new == old:
                 continue
             matches = list(building_identity.leaf_pattern(tag).finditer(span))
             if idx >= len(matches):
                 raise ValueError(tr(
                     "editor.err_leaf_not_found",
-                    "{tag}[{idx}] was not found (the file may have been modified)",
                     tag=tag, idx=idx,
                 ))
             m = matches[idx]
             if m.group(2) != _xml_escape(old):
                 raise ValueError(tr(
                     "editor.err_leaf_mismatch",
-                    "The current value of {tag}[{idx}] does not match (expected: {old})."
-                    " Please reload the page",
                     tag=tag, idx=idx, old=repr(old),
                 ))
             span = span[: m.start(2)] + _xml_escape(new) + span[m.end(2) :]
@@ -1031,7 +1134,7 @@ class Repo:
                 r28.append(str(ch["new"]))
 
         # Attributes with duplicate QNames cannot get a per-item note, but the selected
-        # code is always reflected in the building-level source list. The item mapping itself remains in the PR body.
+        # code is always reflected in the building-level source list. The item mapping itself remains in the proposal text.
         for selection in source_selections or []:
             code_value = str(selection.get("code") or "")
             if not code_value:
@@ -1045,7 +1148,6 @@ class Repo:
         if set(building_spans(new_raw)) != set(spans):
             raise RuntimeError(tr(
                 "editor.err_postedit_verify",
-                "Verification after editing failed (apply aborted)",
             ))
         return path, new_raw, r28
 
@@ -1064,11 +1166,10 @@ class Repo:
         except ET.ParseError as exc:
             raise RuntimeError(tr(
                 "editor.err_postedit_xml",
-                "XML verification after editing failed (apply aborted): {exc}",
                 exc=exc,
             ))
         path.write_bytes(new_raw)
-        self._tile_cache.pop(code, None)  # invalidate cache (re-parse next time)
+        self._forget(code)  # its reads are read again next time
         return {
             "ok": True,
             "relpath": self._rel(path),
@@ -1081,8 +1182,8 @@ class Repo:
         return building_identity.stable_id(span, gid, self._id_rule)
 
     def _other_data_changes(self, rel: str) -> list[str]:
-        """Tracked files other than `rel` changed under any declared data folder (D-3b2: one
-        folder was looked at, git's quoted names were missed, a Windows `rel` never matched)."""
+        """Tracked files other than `rel` changed under any declared data folder (all
+        declared folders, names read with -z, `rel` compared with forward slashes)."""
         folders = [d.relative_to(self.root).as_posix() for d in runtime.data_dirs(self.root)]
         if not folders:
             return []
@@ -1112,43 +1213,38 @@ class Repo:
             })
 
         add(
-            "changes", tr("editor.check_changes_label", "Changes"), bool(changes),
-            tr("editor.check_changes_pass", "There are {n} changed item(s)", n=len(changes))
-            if changes else tr("editor.check_changes_fail", "There are no items to change"),
+            "changes", tr("editor.check_changes_label"), bool(changes),
+            tr("editor.check_changes_pass", n=len(changes))
+            if changes else tr("editor.check_changes_fail"),
         )
 
         path = self.tile_files().get(code)
         if path is None:
-            add("building", tr("editor.check_building_label", "Target building"), False,
-                tr("editor.check_building_missing", "The target building data was not found"))
+            add("building", tr("editor.check_building_label"), False,
+                tr("editor.check_building_missing"))
             return {"ok": True, "passed": False, "checks": checks}
         rel = self._rel(path)
         source_selections = [dict(s) for s in (body.get("sourceSelections") or [])]
         try:
-            tile = self.tile(code)
-            building = tile["buildings"].get(gid)
-            if building is None:
-                raise KeyError(gid)
+            building = self.building(code, gid)
             source_table = self._source_table(building)
             validate_source_selections(changes, source_selections, source_table, self._not_sources)
             if not source_table:   # nothing to write the reason from: it is asked (R1; the reason is the record of this city's edits)
                 add(
-                    "reason", tr("editor.check_reason_label", "Reason and evidence"),
+                    "reason", tr("editor.check_reason_label"),
                     pr_reason.filled(reason),
-                    tr("editor.check_reason_pass", "Your reason is what the city's people read as the reason for the change")
+                    tr("editor.check_reason_pass")
                     if pr_reason.filled(reason)
-                    else tr("editor.check_reason_fail", "Write why you changed the value and what you checked"),
+                    else tr("editor.check_reason_fail"),
                 )
             checks.append({
                 "key": "source",
-                "label": tr("editor.th_source", "Source"),
+                "label": tr("editor.th_source"),
                 "status": "pass" if source_table else "na",
                 "detail": tr(
                     "editor.check_source_pass",
-                    "A document you checked is selected for every changed attribute; the reason is written from them",
                 ) if source_table else tr(
                     "editor.check_source_none",
-                    "This city's data records no source per attribute; your reason is the record",
                 ),
             })
             _path, new_raw, r28 = self._edited_bytes(
@@ -1158,49 +1254,44 @@ class Repo:
             building_id = gid
             if gid in spans:
                 building_id = self.stable_id(new_raw[slice(*spans[gid])], gid)
-            add("building", tr("editor.check_building_label", "Target building"),
+            add("building", tr("editor.check_building_label"),
                 gid in spans,
                 tr("editor.check_building_pass",
-                   "Only the single building with building ID {id} is targeted",
                    id=building_id))
         except (KeyError, TypeError, ValueError, RuntimeError) as exc:
             if not any(item["key"] == "source" for item in checks):
                 checks.append({
                     "key": "source",
-                    "label": tr("editor.th_source", "Source"),
+                    "label": tr("editor.th_source"),
                     "status": "fail",
                     "detail": str(exc),
                 })
-            add("building", tr("editor.check_building_label", "Target building"),
+            add("building", tr("editor.check_building_label"),
                 False, str(exc))
             return {"ok": True, "passed": False, "checks": checks}
 
         others = self._other_data_changes(rel)
         add(
-            "scope", tr("editor.check_scope_label", "Changed file scope"), not others,
-            tr("editor.check_scope_pass", "Only the target building's file will be sent")
+            "scope", tr("editor.check_scope_label"), not others,
+            tr("editor.check_scope_pass")
             if not others
-            else tr("editor.check_scope_fail",
-                    "Other building data also has unorganized changes"),
+            else tr("editor.check_scope_fail"),
         )
         if r28:
             checks.append({
                 "key": "source-sync",
-                "label": tr("editor.check_srcsync_label", "Source list sync"),
+                "label": tr("editor.check_srcsync_label"),
                 "status": "pass",
                 "detail": tr(
                     "editor.check_srcsync_pass",
-                    "The item-specific source note and the building-level source code"
-                    " are updated together",
                 ),
             })
         else:
             checks.append({
                 "key": "source-sync",
-                "label": tr("editor.check_srcsync_label", "Source list sync"),
+                "label": tr("editor.check_srcsync_label"),
                 "status": "na",
-                "detail": tr("editor.check_srcsync_na",
-                             "No source note needs to be added this time"),
+                "detail": tr("editor.check_srcsync_na"),
             })
         passed = all(item["status"] in ("pass", "na") for item in checks)
         return {
@@ -1210,26 +1301,23 @@ class Repo:
             "buildingID": building_id,
             "note": tr(
                 "editor.pretest_server_note",
-                "Detailed schema checks and more run again in the automated checks"
-                " after you send",
             ),
         }
 
     def pretest(self, body: dict) -> dict:
-        with git_sync.clone_lock(self.root):   # one lock with the other editor and the hub's sync (D18)
+        with git_sync.clone_lock(self.root):   # one lock with the other editor and the hub's sync
             return self._pretest(body)
 
     def _apply_src_change(self, raw: bytes, span: bytes, qname: str, old: str, new: str) -> bytes:
         """Replace the source-note value (the pack's set of notes), or insert one per convention if absent.
 
-        - R2-1: the set has the pack's fixed name, at most 1 per building (append to an existing one)
-        - R2-5: with no set, insert immediately after core:creationDate
+        - the set has the pack's fixed name, at most 1 per building (append to an existing one)
+        - with no set, insert immediately after core:creationDate
         - Indentation and line endings are copied from surrounding lines (consistent with byte preservation)
         """
         if not re.fullmatch(r"[A-Za-z_][\w.-]*(:[\w.-]+)?", qname):
             raise ValueError(tr(
                 "editor.err_src_qname",
-                "The attribute name for the source note is invalid: {qname}",
                 qname=repr(qname),
             ))
         eol = b"\r\n" if b"\r\n" in span else b"\n"
@@ -1249,16 +1337,12 @@ class Repo:
                 if m.group(2) != _xml_escape(old):
                     raise ValueError(tr(
                         "editor.err_src_mismatch",
-                        "The current value of the source note ({qname}) does not match"
-                        " (expected: {old}). Please reload the page",
                         qname=qname, old=repr(old),
                     ))
                 return span[: m.start(2)] + newb + span[m.end(2) :]
             if old:
                 raise ValueError(tr(
                     "editor.err_src_not_found",
-                    "The source note ({qname}) was not found"
-                    " (the file may have been modified)",
                     qname=qname,
                 ))
             # Insert the entry just before the existing set's closing tag (line start incl. indentation)
@@ -1276,19 +1360,15 @@ class Repo:
         if old:
             raise ValueError(tr(
                 "editor.err_src_not_found",
-                "The source note ({qname}) was not found"
-                " (the file may have been modified)",
                 qname=qname,
             ))
         anchor = _CREATION_RE.search(span)
         if anchor is None:
             raise ValueError(tr(
                 "editor.err_src_no_creation",
-                "Adding a source note to a building without creationDate"
-                " is not supported",
             ))
         indent = _line_indent(span, anchor.start())
-        xmlns = (   # the generics module of the file's own version (D-3b4: always 2.0)
+        xmlns = (   # the generics module of the file's own version (always 2.0)
             b""
             if b"xmlns:gen=" in raw[: raw.find(building_identity.member_markers(raw)[0])]
             else b' xmlns:gen="' + citygml_dialect.ns_for_bytes(raw)["gen"].encode("utf-8") + b'"'
@@ -1303,7 +1383,7 @@ class Repo:
         return span[: anchor.end()] + eol + block + span[anchor.end() :]
 
     def _sync_upper_src(self, span: bytes, code: str) -> "tuple[bytes, bool]":
-        """R2-8: append the note code to the upper thematicSrcDesc if missing (within the same PR).
+        """Append the note code to the upper thematicSrcDesc if missing (within the same proposal).
 
         Clones an existing thematicSrcDesc element (prefix, codeSpace) as the template.
         Does nothing for buildings lacking the container (DataQualityAttribute) itself.
@@ -1324,11 +1404,11 @@ class Repo:
         )
         return span[: last.end()] + eol + indent + new_el + span[last.end() :], True
 
-    # ---- git / PR ----
+    # ---- git / send ----
     @property
     def login(self) -> "str | None":
         """The account this editor works as for this clone (accounts.login_for_clone), read
-        fresh, except in a sending thread: one account for the fetch, the commit and the send (D-3c6)."""
+        fresh, except in a sending thread: one account for the fetch, the commit and the send."""
         pinned = getattr(_sending, "login", None)
         return pinned[0] if pinned else accounts.login_for_clone(self.root)
 
@@ -1344,13 +1424,12 @@ class Repo:
         finally:
             _sending.login = None
 
-    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        r = runtime.git(self.root, *args)   # local only: the fetch goes through git_sync, the send through the kit
+    def _git(self, *args: str, check: bool = True, **how) -> subprocess.CompletedProcess:
+        r = runtime.git(self.root, *args, **how)   # local only: the fetch goes through git_sync, the send through the kit
         if check and r.returncode != 0:
-            raise RuntimeError(tr(
-                "editor.err_git_failed", "git {args} failed:\n{stderr}",
-                args=" ".join(args[:1]), stderr=self._scrub(r.stderr.strip()),
-            ))
+            stderr = r.stderr if isinstance(r.stderr, str) else r.stderr.decode("utf-8", "replace")
+            raise RuntimeError(tr("editor.err_git_failed", args=" ".join(args[:1]),
+                                  stderr=self._scrub(stderr.strip())))
         return r
 
     def _fetch_upstream_main(self) -> "str | None":
@@ -1360,8 +1439,8 @@ class Repo:
         transfer needs; only a stalled transfer is cut (git_sync's low-speed abort)."""
         return git_sync.fetch_main(self.root, runtime.upstream_url(self.root), accounts.store_for(self.login), log=print)
 
-    def _fresh_pr_base(self, rel: str) -> "str | None":
-        """Commit to cut the edit branch from, so the PR base is never stale.
+    def _fresh_base(self, rel: str) -> "str | None":
+        """Commit to cut the edit branch from, so the proposal's base is never stale.
 
         None (offline etc.) falls back to branching from the local HEAD as
         before; GitHub's out-of-date notice then remains the after-the-fact net.
@@ -1378,8 +1457,6 @@ class Repo:
             self._tile_cache.clear()
             raise ValueError(tr(
                 "editor.err_upstream_advanced",
-                "This building's file has been updated in the city's repository."
-                " Please reload the page and redo the edit on the latest data.",
             ))
         return base
 
@@ -1388,11 +1465,7 @@ class Repo:
         when it fails. `env`: variables added for this one command (a temporary index). `text` reaches git as UTF-8
         bytes exactly as given, and git's answer is read as UTF-8: in bytes, so neither depends on the computer's
         encoding or line ends."""
-        r = subprocess.run([*runtime.git_args(), "-C", str(self.root), *args], input=None if text is None else text.encode("utf-8"),
-                           capture_output=True, env={**os.environ, **(env or {})})
-        if r.returncode != 0:
-            raise RuntimeError(tr("editor.err_git_failed", "git {args} failed:\n{stderr}", args=" ".join(args[:1]),
-                                  stderr=self._scrub(r.stderr.decode("utf-8", "replace").strip())))
+        r = self._git(*args, binary=True, input=None if text is None else text.encode("utf-8"), env=env)
         return r.stdout.decode("utf-8", "replace").strip()
 
     def _rel(self, path: Path) -> str:
@@ -1408,7 +1481,12 @@ class Repo:
     def _write_commit(self, base: str, branch: str, paths: "list[str]", message: str) -> str:
         """The proposal's commit, built without touching the person's index, working tree or branch: a temporary index
         read from `base`, the edit's paths taken from the working tree into it, a tree written from it, a commit on
-        `base` and the new branch pointing at it (`update-ref` refuses a name that exists). Nothing needs rolling back."""
+        `base` and the new branch pointing at it (`update-ref` refuses a name that exists). Nothing needs rolling back.
+        The commit's author and committer are the sending account's name and noreply address, given to this one
+        `commit-tree` (accounts.commit_identity); no configuration is written or read for them."""
+        who = accounts.commit_identity(self.login)
+        identity = {"GIT_AUTHOR_NAME": who["name"], "GIT_AUTHOR_EMAIL": who["email"],
+                    "GIT_COMMITTER_NAME": who["name"], "GIT_COMMITTER_EMAIL": who["email"]}
         tmp = Path(tempfile.mkdtemp(prefix="citygml-index-"))
         try:
             env = {"GIT_INDEX_FILE": str(tmp / "index")}
@@ -1416,10 +1494,10 @@ class Repo:
             self._plumb("update-index", "--add", "--remove", "--", *paths, env=env)
             tree = self._plumb("write-tree", env=env)
             if tree == self._plumb("rev-parse", base + "^{tree}"):
-                raise ValueError(tr("editor.err_nothing_changed", "The edit changes nothing in the data: there is no change to send."))
+                raise ValueError(tr("editor.err_nothing_changed"))
             lines = [ln.rstrip() for ln in message.strip().splitlines()]
             clean = "\n".join(ln for i, ln in enumerate(lines) if ln or (lines[i - 1] if i else "")) + "\n"   # as `git commit -m` leaves it
-            commit = self._plumb("commit-tree", tree, "-p", base, text=clean)
+            commit = self._plumb("commit-tree", tree, "-p", base, text=clean, env=identity)
             self._plumb("update-ref", f"refs/heads/{branch}", commit, "")
             return commit
         finally:
@@ -1468,68 +1546,8 @@ class Repo:
         print(f"A send that did not finish left changes in {rel} and its folder; they are put back before this send.")
         self._put_back(rel, before)
 
-    def _copy(self, commit: str) -> dict:
-        """The copy kept of a send (runtime.update_copy) that this editor can open; NoCopy, one sentence, when there is none."""
-        copy = runtime.read_copies(runtime.github_nwo(runtime.city_of(self.root))).get(commit) if re.fullmatch(r"[0-9a-f]{40}", commit or "") else None
-        if not isinstance(copy, dict):
-            raise NoCopy(tr("editor.err_no_copy", "This computer holds no copy of that proposal: a copy is kept only on the computer that sent it."))
-        if copy.get("kind") != self.COPY_KIND:
-            raise NoCopy(tr("editor.err_copy_other_editor", "That copy was made by the other editor."))
-        return copy
-
-    def copy_json(self, commit: str) -> dict:
-        """What the page needs to open on a copy (batch 2; nothing is written, not to the clone either): the copy's
-        building, the proposer's notes, and each change and source of it that still fits today's data. A value
-        that no longer matches (the data now says something else, or the value is gone) is left out and named in
-        `left`, never put back silently."""
-        copy = self._copy(commit)
-        body = copy.get("input") or {}
-        try:
-            building = self.tile(str(copy["tile"]))["buildings"][str(copy["building"])]
-        except (KeyError, FileNotFoundError) as exc:
-            raise NoCopy(tr("editor.err_copy_building", "The building of that proposal is no longer in your copy of the city data.")) from exc
-        today = {f"{lf['tag']}#{lf['index']}": lf for item in building["items"] for lf in item["leaves"]
-                 if lf.get("index") is not None and not lf.get("readonly")}
-        notes = (building.get("src") or {}).get("specific") or {}
-        keep, left, owned = [], [], []
-        for change in body.get("changes") or []:
-            if not isinstance(change, dict):
-                continue
-            if change.get("kind") == "src":
-                owned.append(change)   # a source's note follows the change that chose it; one chosen alone is judged below
-                continue
-            try:
-                now = today[_change_key(change)]["value"]
-            except (KeyError, ValueError):
-                now = None
-            if now is not None and now == str(change.get("old") or ""):
-                keep.append(change)
-            else:
-                left.append({"label": str(change.get("label") or change.get("tag") or ""), "old": str(change.get("old") or ""),
-                             "new": str(change.get("new") or ""), "now": now})
-        kept_keys = {_change_key(c) for c in keep}
-        for change in owned:
-            alone = not change.get("ownerKey")
-            if alone and str(notes.get(str(change.get("qname")) or "") or "") == str(change.get("old") or ""):
-                keep.append(change)
-            elif alone:
-                left.append({"label": str(change.get("label") or ""), "old": str(change.get("old") or ""),
-                             "new": str(change.get("new") or ""), "now": str(notes.get(str(change.get("qname")) or "") or "")})
-            elif change["ownerKey"] in kept_keys and str(notes.get(str(change.get("qname")) or "") or "") == str(change.get("old") or ""):
-                keep.append(change)    # its source is chosen again with the change; where the note changed meanwhile the send writes it anew
-        return {"ok": True, "tile": copy["tile"], "building": copy["building"], "reason": str(body.get("reason") or ""),
-                "changes": keep, "left": left,
-                "sourceSelections": [s for s in body.get("sourceSelections") or [] if isinstance(s, dict) and s.get("key") in kept_keys]}
-
-    def git_status(self) -> dict:
-        branch = self._git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        dirty = [
-            ln for ln in self._git("status", "--porcelain").stdout.splitlines() if ln.strip()
-        ]
-        return {"branch": branch, "dirty": dirty}
-
     def submission_info(self) -> dict:
-        """What a send would do, for the confirmation shown before it (hub-v1.2.1).
+        """What a send would do, for the confirmation shown before it.
 
         Everything here is read from the clone and the account store; nothing is
         guessed from the computer's global Git configuration."""
@@ -1537,9 +1555,9 @@ class Repo:
         return {
             "ok": True,
             "account": login,
-            "identity": accounts.clone_identity(self.root),
+            "identity": accounts.commit_identity(login),
             "upstream": runtime.upstream_nwo(self.root),
-            "blocked": runtime.not_moved(self.root) or self._send_blocked(login),
+            "blocked": runtime.min_hub_refusal(self.root) or runtime.not_moved(self.root) or self._send_blocked(login),
             "policy": self.policy(),   # what the person agrees to by sending: the city's own text, and the version the send records
         }
 
@@ -1566,24 +1584,17 @@ class Repo:
                 text = ""
         version = building_identity.policy_version(text)
         if not version:
-            raise RuntimeError(tr("editor.err_no_policy_version", "This city's data contribution policy ({path}) has no line \"version: <date>\", so your agreement cannot be recorded and no proposal can be sent to this city from here. Tell the city that its policy needs a \"version:\" line.", path=building_identity.POLICY_PATH))
+            raise RuntimeError(tr("editor.err_no_policy_version", path=building_identity.POLICY_PATH))
         return version
 
     def _send_blocked(self, login: "str | None") -> str:
         """Why nothing can be sent yet ("" when a send can go): the one rule the confirmation shows
-        and the send itself checks under its lock (V6, P1). A send therefore never goes without an
-        account or without that account's author in the clone, whose name is the login (a rebind
-        mid-way left the other account's: the intake takes a commit from its sender only). The city
-        it goes to is the clone's own, checked before; where the clone was cloned from plays no part."""
-        identity = accounts.clone_identity(self.root)
-        if not (login and all(identity.values()) and identity["name"].lower() == login.lower()):
-            return tr("editor.confirm_blocked", "Nothing can be sent yet. Open the hub, choose the GitHub account for this "
-                      "city (Settings → GitHub account), then open this screen again.")
-        account = accounts.load_account(login) or {}
-        if identity["email"].lower() != accounts.noreply_email(login, account.get("id")).lower():
-            return tr("editor.confirm_blocked_email", "The email address set for your copy of the city data is not the GitHub "
-                      "noreply address of the account, so it would be published with your proposal. Open the hub, choose the GitHub "
-                      "account for this city again (Settings → GitHub account), then open this screen again.")
+        and the send itself checks under its lock: a send never goes without an account. The commit
+        carries that account's name and noreply address (_write_commit), so it is the sender's whatever
+        the clone's or the computer's git configuration says. The city it goes to is the clone's own,
+        checked before; where the clone was cloned from plays no part."""
+        if not login:
+            return tr("editor.confirm_blocked")
         try:
             self.rights_version()
         except RuntimeError as exc:
@@ -1598,32 +1609,29 @@ class Repo:
         for line in head.splitlines():
             key, _, rest = line.partition(" ")
             if key in ("gpgsig", "gpgsig-sha256"):
-                return tr("editor.err_commit_signature", "The proposal's commit would carry a signature, which is not published. "
-                          "Turn off commit signing for your copy of the city data and send again.")
+                return tr("editor.err_commit_signature")
             if key in ("author", "committer"):
                 found = re.search(r"<([^>]*)>", rest)
                 if not found or found.group(1).lower() != expected:
-                    return tr("editor.err_commit_email", "The proposal's commit would carry an email address that is not the account's "
-                              "GitHub noreply address. Nothing was sent. Open the hub, choose the GitHub account for this city again, "
-                              "and make sure no email address is set in the environment of this program.")
+                    return tr("editor.err_commit_email")
         return None
 
-    def preview_pr(self, body: dict) -> dict:
+    def send_preview(self, body: dict) -> dict:
         """Dry-run of the proposal's reason for the send dialog.
 
         Rendered by the same reason_text() as the proposal's reason (repo
         language), so the preview cannot drift from the real text. Lenient by
-        design: changes without a selected source are skipped here; create_pr
+        design: changes without a selected source are skipped here; send
         still enforces full validation before anything is sent."""
         code = str(body.get("tile") or "")
         gid = str(body.get("gid") or "")
         changes = [c for c in (body.get("changes") or []) if isinstance(c, dict)]
         selections = [s for s in (body.get("sourceSelections") or [])
                       if isinstance(s, dict)]
-        rlang = getattr(self, "_repo_lang", "en")
+        rlang = self._repo_lang
         source_table: dict = {}
         try:
-            building = self.tile(code)["buildings"].get(gid) or {}
+            building = self.building(code, gid)
             source_table = self._source_table(building)
         except Exception:
             pass  # preview only: missing context degrades to code-only source names
@@ -1665,16 +1673,17 @@ class Repo:
     def judge(self, base: str, commit: str, title: str, text: str) -> list:
         """The rows the city's analysis judges from the commit alone, on the commit before it is sent
         (scripts/judge_change.py, in a worktree of its own beside the clone)."""
-        return judge_change.judge_commit(self.root, commit, base, title, text, git=runtime.git_exe(), as_proposal=True)
+        return judge_change.judge_commit(self.root, commit, base, title, text, as_proposal=True)
 
     def kit_send(self, request: dict, token: str, say) -> None:
         """The kit's send (interface A), the one place an editor reaches GitHub: tests hand in the
-        kit's in-memory GitHub and a wait that does not sleep."""
-        propose.run(request, GitHub(token), say)
+        kit's in-memory GitHub and a wait that does not sleep. It keeps the pauses GitHub asks for, up to the
+        client's limit for one action (GitHubBusy), as the hub does."""
+        propose.run(request, GitHub(token, longest=LONGEST_WAIT), say)
 
     @runtime.keep_awake()   # a send takes minutes: idle sleep would cut the page's request
     def send_proposal(self, kind: str, code: str, gid: str, rel: str, apply, body: "dict | None" = None) -> dict:
-        """The one way both editors send a proposal (S10). Under the send lock: a base fetched just now, no other
+        """The one way both editors send a proposal. Under the send lock: a base fetched just now, no other
         change in the data folders, `apply()` validates and writes the edit and returns an Edit; a branch named by
         `kind`; a path-limited commit with the Building and Rights-Text trailers; the copy of the send (the
         editor's input, kept beside the settings and never deleted); back on the branch the clone was on. Any
@@ -1687,56 +1696,52 @@ class Repo:
         stands for the copy it named itself)."""
         runtime.require_min_hub(self.root)
         city = runtime.github_nwo(runtime.city_of(self.root))
-        if not city:   # V1, D-3c1: a clone that names no city sends nowhere
-            raise RuntimeError(tr("editor.no_city", "This copy of the city data does not name its city (4dcitygml.json repo), so it cannot send a proposal. Open your copy of the city data from the hub."))
+        if not city:   # a clone that names no city sends nowhere
+            raise RuntimeError(tr("editor.no_city"))
         not_moved = runtime.not_moved(self.root)   # before anything is fetched or written (B1)
         if not_moved:
             raise RuntimeError(not_moved)
         body = dict(body or {})
-        copies = runtime.read_copies(city)
+        held = copies.read(city)
 
         def same(name) -> "dict | None":
             """The copy of that name; only one this computer holds for this city, of this very building and editor, can be taken
             the place of: the page may still name the copy it was opened on after the person went on to another building."""
-            copy = copies.get(name) if re.fullmatch(r"[0-9a-f]{40}", str(name or "")) else None
-            return copy if isinstance(copy, dict) and [copy.get(k) for k in ("kind", "tile", "building")] == [kind, code, gid] else None
+            copy = held.get(str(name or ""))
+            return copy if copy and [copy.get(k) for k in ("kind", "tile", "building")] == [kind, code, gid] else None
         named = body.pop("earlier", "")
         past = same(named) or {}
         earlier = named = named if past else ""   # `named` is kept in this send's copy, `earlier` and `past` are what the kit is told
-        for _ in copies:   # a copy of which nothing was sent stands for the one it followed: back to the send GitHub may hold
+        for _ in held:   # a copy of which nothing was sent stands for the one it followed: back to the send GitHub may hold
             if past.get("receipt") or not (past.get("stopped") or past.get("not_sent")) or not same(past.get("earlier")):
                 break
             earlier, past = past["earlier"], same(past["earlier"])
         body.pop("images", None)
-        with git_sync.clone_lock(self.root), self._one_account():   # one lock with the other editor and the hub's sync (D18)
+        with git_sync.clone_lock(self.root), self._one_account():   # one lock with the other editor and the hub's sync
             self._recover()   # a send that was killed after it wrote the edit: put right before this one looks at the folders
             # The edit branch is cut from the freshly fetched upstream main, so the
             # proposal's base cannot be stale (the practice repo rewrites main every day).
-            pr_base = self._fresh_pr_base(rel)
+            fresh = self._fresh_base(rel)
             # Working-tree check: no tracked file in the data folders changed other than the target
             # (the commit takes only its own paths, so other and untracked changes are tolerated)
             others = self._other_data_changes(rel)
             if others:
                 raise RuntimeError(tr(
                     "editor.err_data_dirty",
-                    "Files in your copy of the city data have changes you have not sent: undo or send them first:\n{list}",
                     list="\n".join(others[:10]),
                 ))
             # The tile itself holds nothing of the person's: a send never destroys what it did not write (F1)
             if self._git("status", "--porcelain", "-z", "--untracked-files=no", "--", rel).stdout.strip("\0"):
-                raise RuntimeError(tr("editor.err_tile_dirty", "This building's file ({path}) has changes of your own that are not "
-                                      "part of this proposal. Please undo or send them first, then try again.", path=rel))
+                raise RuntimeError(tr("editor.err_tile_dirty", path=rel))
             # The confirmation's rule, under the lock with the pinned account, before the edit is
-            # written (D-3b1): an account and its author in the clone (else git would put the
-            # computer's global name and e-mail into a public commit).
+            # written: an account, whose name and noreply address the commit is given.
             blocked = self._send_blocked(self.login)
             if blocked:
                 raise RuntimeError(blocked)
-            rights = self.rights_version(pr_base)   # the policy of the commit the proposal is built on
+            rights = self.rights_version(fresh)   # the policy of the commit the proposal is built on
             shown = str(body.pop("policyVersion", "") or "")   # what the dialog showed: the person agreed to that text
             if shown and shown != rights:
-                raise RuntimeError(tr("editor.err_policy_changed", "The city's data contribution policy is now at version {now}, but the "
-                                      "version shown to you was {shown}. Please open this screen again, read the policy and send again.",
+                raise RuntimeError(tr("editor.err_policy_changed",
                                       now=rights, shown=shown))
 
             # What was there before the edit is written: the way back is exactly this (`_put_back`), kept in a journal
@@ -1761,23 +1766,22 @@ class Repo:
                 while self._plumb("for-each-ref", f"refs/heads/{branch}"):   # two for one building in one second (as runtime._set_aside names them)
                     n += 1
                     branch = f"{stamp}-{n}"
-                message, pr_title, pr_body, pr_reason_text = edit.describe(building_id, rights)
+                message, title, text, reason = edit.describe(building_id, rights)
                 paths = [rel] + list(edit.added) + list(edit.removed)
-                base = pr_base or self._plumb("rev-parse", "HEAD")
+                base = fresh or self._plumb("rev-parse", "HEAD")
                 commit = self._write_commit(base, branch, paths, message)
                 problem = self._identity_problem(commit, self.login, (accounts.load_account(self.login) or {}).get("id"))
                 if problem:
                     self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)   # nothing that would publish an address stays
                     raise RuntimeError(problem)
                 try:   # the copy, right after the commit and before the local checks: what a later "open again" starts from
-                    runtime.update_copy(city, commit, version=1, kind=kind, time=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    copies.update(city, commit, version=1, kind=kind, time=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                         clone=str(self.root), login=self.login, tile=code, building=gid, branch=branch, base=base,
                                         receipt=None, earlier=named or None, input=body, images=list(edit.added), removed=list(edit.removed),
                                         replaced=[{"orig": r.get("orig"), "new": r.get("new")} for r in edit.extra.get("replaced") or [] if isinstance(r, dict)])
                 except OSError as exc:
                     self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)   # no copy, no commit left behind
-                    raise RuntimeError(tr("editor.err_copy_not_kept", "Your proposal was not sent: this computer could not keep a copy of it "
-                                          "({error}). Your edits remain on this screen.", error=f"{type(exc).__name__}: {runtime.public_message(exc)}")) from exc
+                    raise RuntimeError(tr("editor.err_copy_not_kept", error=f"{type(exc).__name__}: {runtime.public_message(exc)}")) from exc
             finally:
                 self._put_back(rel, before)   # on success too: the edit is the branch's commit now, not the tree's
             token = accounts.token_for(self.login)
@@ -1786,7 +1790,7 @@ class Repo:
         # request (#106): a row that would fail there stops the send, and the clone is as after any
         # send that did not go; a row's note is shown with the result.
         try:
-            rows = self.judge(base, commit, pr_title, handover_issue.laid_out(handover_issue.words(pr_title, pr_body, pr_reason_text)))
+            rows = self.judge(base, commit, title, handover_issue.laid_out(handover_issue.words(title, text, reason)))
         except Exception as exc:  # noqa: BLE001 - not judged, not sent
             rows, failed = [], tr("editor.checks_not_run", judge_change.NOT_RUN, error=f"{type(exc).__name__}: {exc}")
         else:
@@ -1794,7 +1798,7 @@ class Repo:
                                            row_label) if judge_change.blocking(rows) else "")
         if failed:
             try:
-                runtime.update_copy(city, commit, stopped=True)   # nothing was sent: the list says so
+                copies.update(city, commit, stopped=True)   # nothing was sent: the list says so
             except OSError:
                 pass
             raise SendError(failed, commit)
@@ -1806,12 +1810,12 @@ class Repo:
             replies.append(reply)
             if first:
                 try:
-                    runtime.update_copy(city, commit, receipt=reply["receipt"])
+                    copies.update(city, commit, receipt=reply["receipt"])
                 except OSError:
                     pass   # the proposal is on its way; the copy is found by its commit
         self.kit_send({"op": "send", "id": branch, "repository": city, "proposal": {
             "clone": str(self.root), "branch": branch, "base": base, "tile": code, "building": gid,
-            "title": pr_title, "text": pr_body, "reason": pr_reason_text},
+            "title": title, "text": text, "reason": reason},
             **({"earlier": earlier, **({"earlier_receipt": past["receipt"]} if past.get("receipt") else {}),
                 **({"earlier_time": past["time"]} if past.get("time") else {})} if earlier else {})}, token, say)
         last = replies[-1]
@@ -1826,13 +1830,13 @@ class Repo:
                 result["arrived"] = last["arrived"]
                 if earlier and not past.get("receipt"):
                     try:
-                        runtime.update_copy(city, earlier, receipt=last["arrived"])
+                        copies.update(city, earlier, receipt=last["arrived"])
                     except OSError:
                         pass
             if last.get("closed"):
-                result["earlierNote"] = tr("editor.earlier_closed", "Your earlier proposal (No. {n}) was closed: this one takes its place.", n=last["closed"])
+                result["earlierNote"] = tr("editor.earlier_closed", n=last["closed"])
             elif last.get("not_closed") and (last.get("earlier_receipt") or past.get("receipt")):   # without a number there is nothing true to print
-                result["earlierNote"] = tr("editor.earlier_not_closed", "Your earlier proposal (No. {n}) was left open: {why}",
+                result["earlierNote"] = tr("editor.earlier_not_closed",
                                            n=last.get("earlier_receipt") or past.get("receipt"), why=last["not_closed"])
             return result
         own = next((r["receipt"] for r in replies if r["kind"] != "error" and r.get("receipt")), None)   # an issue of THIS send
@@ -1842,36 +1846,27 @@ class Repo:
             if not own and last.get("receipt"):   # the issue exists, told by the error only: the copy keeps it as a progress reply's
                 own = last["receipt"]
                 try:
-                    runtime.update_copy(city, commit, receipt=own)
+                    copies.update(city, commit, receipt=own)
                 except OSError:
                     pass
-            raise SendError(tr("editor.err_send_unknown_number_replace", "The connection was lost while sending. Your proposal may have arrived "
-                               "(No. {n}). Your edits remain on this screen. Wait a few minutes and look under \"My proposals\" in the hub before "
-                               "you send it again: sending again makes a new proposal, and No. {n} may stay open.",
+            raise SendError(tr("editor.err_send_unknown_number_replace",
                                n=own) if own else
-                            tr("editor.err_send_unknown_look", "The connection was lost while sending. Your proposal may have arrived. Your edits remain "
-                               "on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: sending "
-                               "again makes a new proposal."), commit)
+                            tr("editor.err_send_unknown_look"), commit)
         try:
-            runtime.update_copy(city, commit, not_sent=True)   # nothing was sent: a later send that names this copy follows the one before it
+            copies.update(city, commit, not_sent=True)   # nothing was sent: a later send that names this copy follows the one before it
         except OSError:
             pass
         if looked:   # nothing was sent now, and whether the earlier send arrived is not known
-            raise SendError(tr("editor.err_send_look_failed", "Nothing was sent this time: this computer could not find out whether your earlier proposal "
-                               "(No. {n}) arrived. Your edits remain on this screen. Look under \"My proposals\" in the hub, or send again anyway: "
-                               "sending again makes a new proposal.",
+            raise SendError(tr("editor.err_send_look_failed",
                                n=past["receipt"]), commit)
         if "size" in last:
             if edit.can_shrink:
-                raise SendError(tr("editor.err_too_large", "This proposal is too large to send ({size} KB; at most "
-                                   "{limit} KB can be sent).", size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
-            raise SendError(tr("editor.err_too_large_replacement", "This proposal is too large to send ({size} KB; at most "
-                               "{limit} KB can be sent). A replacement image keeps the size of the image it replaces and cannot be made smaller here.",
+                raise SendError(tr("editor.err_too_large", size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
+            raise SendError(tr("editor.err_too_large_replacement",
                                size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
         if last["code"] == handover_app.GITHUB:
             raise SendError(tr(
                 "editor.err_push_failed",
-                'Could not send to GitHub; nothing was sent. Your edits remain on this screen. Send again in a moment; if it keeps failing, tell the city. (Detail: {stderr})',
                 stderr=self._scrub(last["message"]),
             ), commit)
         raise SendError(last["message"], commit)
@@ -1881,371 +1876,325 @@ class Repo:
         kit's gate refuses a message that closes an issue or names an account, so the editor asks the kit's own two
         functions and names the field, at once, before anything is written."""
         for label, text in fields:
-            label = label if label is not None else tr("editor.field_reason", "The reason")   # None: the reason
+            label = label if label is not None else tr("editor.field_reason")   # None: the reason
             if handover_pull_request.closes_an_issue(text):
-                raise ValueError(tr("editor.err_words_closes", "{field}: words like \"fixes #12\" would close an issue on GitHub "
-                                    "when the proposal is taken up. Please write it without the word before the number.", field=label))
+                raise ValueError(tr("editor.err_words_closes", field=label))
             if handover_pull_request.mentions(text):
-                raise ValueError(tr("editor.err_words_mention", "{field}: an @ followed by a name would notify that GitHub account. "
-                                    "Please take the @ out.", field=label))
+                raise ValueError(tr("editor.err_words_mention", field=label))
 
-    def create_pr(self, body: dict) -> dict:
-        code = body["tile"]
-        gid = body["gid"]
-        changes = [dict(c) for c in (body.get("changes") or [])]
-        source_selections = [dict(s) for s in (body.get("sourceSelections") or [])]
-        reason = (body.get("reason") or "").strip()
-        if not changes:
-            raise ValueError(tr("editor.err_no_changes", "There are no changes"))
-        self._check_words([(None, reason)] + [
-            (str(c.get("label") or c.get("tag") or c.get("qname") or ""), str(c.get("new") or "")) for c in changes])
+    def send(self, kind: Kind, body: dict) -> dict:
+        """A proposal from either editor's page: what its editor makes of the input (`kind.prepare`), the words the
+        proposer typed checked, then the one send of its tile."""
+        fields, apply = kind.prepare(self, body)
+        self._check_words(fields)
+        path = self.tile_path(body["tile"])
+        return self.send_proposal(kind.name, body["tile"], body["gid"], self._rel(path), apply, body)
 
-        path = self.tile_files().get(code)
-        if path is None:
-            raise FileNotFoundError(code)
-        rel = self._rel(path)
-
-        def apply() -> Edit:
-            # inside the send lock, on the freshly fetched base: validate, then write the edit
-            pretest = self._pretest(body)
-            if not pretest.get("passed"):
-                failed = [
-                    item.get("detail") or item.get("label")
-                    or tr("editor.check_needed", "Needs attention")
-                    for item in pretest.get("checks", [])
-                    if item.get("status") == "fail"
-                ]
-                raise ValueError(tr(
-                    "editor.err_pretest_not_passed",
-                    'The check before sending has not passed: {list}',
-                    list=tr("editor.fail_sep", " / ").join(failed),
-                ))
-
-            # Value changes require an explicitly selected source. Validate here too,
-            # using real data leaves and the code table, not relying on the browser alone.
-            tile = self.tile(code)
-            building = tile["buildings"].get(gid)
-            if building is None:
-                raise KeyError(gid)
-            selected_sources = validate_source_selections(
-                changes, source_selections, self._source_table(building), self._not_sources
-            )
-            leaf_lookup: dict[str, dict] = {}
-            qname_counts: dict[str, int] = {}
-            for item in building["items"]:
-                for leaf in item["leaves"]:
-                    if leaf.get("index") is not None:
-                        leaf_lookup[f"{leaf['tag']}#{leaf['index']}"] = leaf
-                    qname = str(leaf.get("qname") or "")
-                    if qname:
-                        qname_counts[qname] = qname_counts.get(qname, 0) + 1
-
-            leaf_changes = [c for c in changes if c.get("kind") != "src"]
-            normalized_selections: list[dict] = []
-            existing_src_changes = {
-                str(c.get("qname") or ""): c
-                for c in changes if c.get("kind") == "src"
-            }
-            for change in leaf_changes:
-                key = _change_key(change)
-                leaf = leaf_lookup.get(key)
-                if leaf is None or leaf.get("readonly"):
-                    raise ValueError(tr(
-                        "editor.err_not_editable",
-                        "{label} cannot be edited. Please reload the page",
-                        label=change.get("label") or change.get("tag")
-                        or tr("editor.attr_fallback", "attribute"),
-                    ))
-                # Display name and edit address are fixed from the current building, never trusting user input.
-                change.update(
-                    key=key,
-                    tag=leaf["tag"],
-                    index=leaf["index"],
-                    label=leaf["label"],
-                )
-                source = selected_sources.get(key)
-                if source is None:
-                    continue   # the city records no sources
-                qname = str(leaf.get("qname") or "")
-                normalized_selections.append(
-                    {"key": key, "code": source["code"], "qname": qname}
-                )
-
-                # For uniquely addressable attributes, the server also fills in the gen "出典" note.
-                # With duplicate names, apply_edits reflects it in the upper source list, and the mapping stays in the PR.
-                if qname and qname_counts.get(qname) == 1:
-                    original = str(building["src"]["specific"].get(qname) or "")
-                    present = existing_src_changes.get(qname)
-                    if present and str(present.get("new") or "") != source["code"]:
-                        raise ValueError(tr(
-                            "editor.err_source_conflict",
-                            'The source specified for "{label}" does not match',
-                            label=leaf["label"],
-                        ))
-                    if original != source["code"] and present is None:
-                        generated = {
-                            "kind": "src",
-                            "qname": qname,
-                            "old": original,
-                            "new": source["code"],
-                            # English on purpose: this label surfaces in the commit body (history contract)
-                            "label": f"Source ({label_in('en', leaf['tag'], leaf['label'])})",
-                        }
-                        changes.append(generated)
-                        existing_src_changes[qname] = generated
-
-            # Apply the changes (preserving original bytes)
-            applied = self.apply_edits(code, gid, changes, normalized_selections)
-
-            def describe(building_id: str, rights: str) -> "tuple[str, str, str, str]":
-                # Commit message: Update attributes (<attr name>): <old> → <new>, plus a Building: trailer.
-                # History stays English (greppable, language-independent contract), so labels
-                # resolve as "en" here even when the repo/UI language differs.
-                def commit_label(c: dict) -> str:
-                    return label_in("en", str(c.get("tag") or ""),
-                                    str(c.get("label") or c.get("tag") or ""))
-
-                described_changes = leaf_changes or changes
-                first = described_changes[0]
-                if len(described_changes) == 1:
-                    subject = (f"Update attributes ({commit_label(first)}):"
-                               f" {first['old']} → {first['new']}")
-                else:
-                    subject = (f"Update attributes ({commit_label(first)}"
-                               f" and {len(described_changes) - 1} more)")
-                lines = [subject, ""]
-                if len(changes) > 1:
-                    lines += [f"- {commit_label(c)}: {c['old']} → {c['new']}" for c in changes]
-                    lines.append("")
-                # The proposal's reason is written here, once, in the repository's working language: the
-                # sentences of the sources the proposer chose and, under them, the proposer's own notes.
-                # The commit message carries it, and the proposal's `reason` field is the same text.
-                rlang = getattr(self, "_repo_lang", "en")
-                reason_out = reason_text(leaf_changes, selected_sources, [c for c in changes if c.get("kind") == "src"], reason, rlang)
-                if reason_out:
-                    lines += [reason_out, ""]
-                lines.append(f"Building: {building_id}")
-                lines.append(building_identity.rights_text_trailer(rights))
-                lines.append(created_by_trailer(self.root, "citygml-attr-editor"))
-                message = "\n".join(lines)
-
-                # PR title and body are repo-facing: both resolve in the repository's
-                # working language (4dcitygml.json "lang"), independent of the UI
-                # language. Classification stays safe in any language via the edit/
-                # branch prefix; the ja/de title prefixes also match hub/CI title
-                # fallbacks for manual PRs. Commit subject stays English (above).
-                if leaf_changes:
-                    title_label = label_in(rlang, str(first.get("tag") or ""),
-                                           str(first.get("label") or ""))
-                    if len(leaf_changes) > 1:
-                        pr_title = tr_lang(rlang, "pr.title_attr_many",
-                                           "Update building info: {label} and {n} more",
-                                           label=title_label, n=len(leaf_changes) - 1)
-                    else:
-                        pr_title = tr_lang(rlang, "pr.title_attr",
-                                           "Update building info: {label}",
-                                           label=title_label)
-                    pr_body = build_pr_body(
-                        building_id,
-                        gid,
-                        leaf_changes,
-                        selected_sources,
-                        applied.get("r28") or [],
-                        lang=rlang,
-                    )
-                else:
-                    # Keep the legacy operation of only maintaining source notes without changing values.
-                    legacy_label = str(first.get("label") or "")
-                    if len(changes) == 1:
-                        pr_title = tr_lang(rlang, "pr.title_source_only",
-                                           "Update attributes ({label}): {old} → {new}",
-                                           label=legacy_label,
-                                           old=first["old"], new=first["new"])
-                    else:
-                        pr_title = tr_lang(rlang, "pr.title_source_only_many",
-                                           "Update attributes ({label} and {n} more)",
-                                           label=legacy_label, n=len(changes) - 1)
-                    blank = tr_lang(rlang, "pr.blank", "(blank)")
-                    rows = "\n".join(
-                        f"| {_md_cell(c['label'], blank)} | {_md_cell(c['old'], blank)} |"
-                        f" {_md_cell(c['new'], blank)} |"
-                        for c in changes
-                    )
-                    pr_body = (
-                        f"## {tr_lang(rlang, 'pr.heading_source_update', 'Source information update')}"
-                        f" ({_md_text(building_id)} / `{_md_text(gid)}`)\n\n"
-                        + tr_lang(rlang, "pr.details_columns3", "| Item | Before | After |")
-                        + f"\n|---|---|---|\n{rows}\n"
-                    )
-                return message, pr_title, pr_body, reason_out
-
-            return Edit(describe)
-
-        return self.send_proposal("attribute", code, gid, rel, apply, body)
-
-# --------------------------------------------------------------------------
-# HTTP server (the hub starts the editor with --repo <clone>)
-# --------------------------------------------------------------------------
+    def reopen(self, kind: Kind, commit: str) -> dict:
+        """What the page of `kind`'s editor needs to open on a copy of a send (nothing is written, not to the clone either)."""
+        return kind.reopen(self, copies.kept(self.root, commit, kind.name), commit)
 
 
-class Handler(runtime.LocalHandler):
-    APP_ID = "attr_editor"  # selects the language catalog (tex_editor overrides in its subclass)
-    repo: "Repo | None" = None  # set at startup
-    hub: "str | None" = None    # the hub's address when the hub launched this editor
-
-    @property
-    def root(self) -> "Path | None":
-        return self.repo.root if self.repo is not None else None
-
-    def page_transform(self, data: bytes) -> bytes:
-        """Both editors' screens get what they share, inline like common.js / common.css: editor.css first
-        in the head (the page's own style wins over it), editor.js (only definitions the pages call)."""
-        data = runtime.after_head_start(data, b'<style id="citygml-editor-style">\n'
-                                        + (APP_DIR / "editor.css").read_bytes() + b"</style>\n")
-        return data.replace(b"</head>", b'<script id="citygml-editor">\n'
-                            + (APP_DIR / "editor.js").read_bytes().replace(b"</", b"<\\/") + b"</script>\n</head>", 1)
-
-    def _file(self, path: Path, values: "dict | None" = None) -> None:
-        self.serve_file(path, {"map": city_map_config(self.root), "hub": self.hub, **(values or {})})
-
-    # ---- Routing ----
-    def do_GET(self) -> None:
-        try:
-            if not self.route_get(urlparse(self.path).path):
-                self._error("not found", 404)
-        except NoCopy as e:
-            self._error(runtime.public_message(e), 404)
-        except FileNotFoundError as e:
-            self._error(tr("editor.err_tile_not_found", "Tile not found: {exc}", exc=e), 404)
-        except KeyError as e:
-            self._error(tr("editor.err_building_not_found",
-                           "Building not found: {exc}", exc=e), 404)
-        except BrokenPipeError:
-            pass
-        except Exception as e:  # noqa: BLE001 — returned as an API response
-            self._error(f"{type(e).__name__}: {runtime.public_message(e)}", 500)
-
-    def route_get(self, path: str) -> bool:
-        """Answer one GET; False for a path this tool does not serve (the texture editor adds
-        its own paths over these and shares the error answers of do_GET)."""
-        if path in ("/", "/index.html"):
-            self._file(APP_DIR / "index.html")
-        elif path == "/viewer.html":
-            self._file(APP_DIR / "viewer.html")
-        elif path == "/city-logo":
-            self._city_logo()
-        elif path == "/api/tiles":
-            self._json(
-                {
-                    "ok": True,
-                    "tiles": self.repo.tiles_json(),
-                    "resources": self.repo.resources_json(),
-                }
-            )
-        elif path == "/api/codelists":
-            self._json(self.repo.codelists())
-        elif path == "/api/status":
-            self._json({"ok": True, **self.repo.git_status()})
-        elif path == "/api/submission":
-            self._json(self.repo.submission_info())
-        elif path.startswith("/api/copy/"):
-            self._json(self.repo.copy_json(path.rsplit("/", 1)[-1]))
-        elif path == "/api/repo":
-            # Self-report so the hub can check which city the editor on this port serves
-            self._json({"ok": True, "root": str(self.repo.root),
-                        "app": self.APP_ID})
-        elif path.startswith("/api/tile/"):
-            code = path.rsplit("/", 1)[-1]
-            self._json({"ok": True, "tile": self.repo.tile_json(code)})
-        elif path.startswith("/api/building/"):
-            parts = path.split("/")
-            if len(parts) != 5:
-                self._error("bad path")
-                return True
-            self._json({"ok": True, "building": self.repo.building_json(parts[3], unquote(parts[4]))})
-        elif path.startswith("/textures/"):
-            rel = path[len("/textures/"):]
-            p = None
-            if self.repo.tex_override is not None:
-                cand = self._safe_child(self.repo.tex_override, rel)
-                if cand is not None and cand.is_file():
-                    p = cand  # use the variant if present, else fall back to the original
-            if p is None:
-                p = self._safe_child(self.repo.bldg_dir, rel)
-            self._file(p) if p else self._error("forbidden", 403)
-        elif path.startswith("/raw/"):
-            # /raw/specification/... /raw/metadata/... (primary evidence documents)
-            p = self._safe_child(self.repo.data_root, path[len("/raw/"):])
-            self._file(p) if p else self._error("forbidden", 403)
-        else:
-            return False
-        return True
-
-    def do_POST(self) -> None:
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-            path = urlparse(self.path).path
-            if path == "/api/pretest":
-                self._json(self.repo.pretest(body))
-            elif path == "/api/pr-preview":
-                self._json(self.repo.preview_pr(body))
-            elif path == "/api/pr":
-                self._json(self.repo.create_pr(body))
-            else:
-                self._error("not found", 404)
-        except (ValueError, RuntimeError) as e:
-            self._json({"ok": False, "error": runtime.public_message(e), **({"copy": e.commit} if isinstance(e, SendError) else {})}, 400)
-        except FileNotFoundError as e:
-            self._error(tr("editor.err_tile_not_found", "Tile not found: {exc}", exc=e), 404)
-        except KeyError as e:
-            self._error(tr("editor.err_missing_field",
-                           'The editor did not get everything it needs ({exc}). Reload the page and try again.', exc=e), 400)
-        except BrokenPipeError:
-            pass
-        except Exception as e:  # noqa: BLE001
-            self._error(f"{type(e).__name__}: {runtime.public_message(e)}", 500)
-
-
-def main(handler=None, repo_class=None, app: str = "attr_editor", title: str = "CityGML attribute editor") -> None:
-    """Either editor's start (the texture editor passes its handler, Repo, app id and title)."""
-    handler, repo_class = handler or Handler, repo_class or Repo
-    runtime.console_safe()
-    accounts.scrub_git_env()   # the shell's git overrides never reach the clone
-    parser = argparse.ArgumentParser(description=sys.modules[handler.__module__].__doc__)
-    parser.add_argument("--repo", type=Path, help="local clone of the city repository (can be omitted when run from inside the clone)")
-    parser.add_argument("--data", help="substring of data package name (to select if multiple exist; e.g., 13101)")
-    parser.add_argument("--textures", type=Path,
-                        help="texture replacement directory (for 3D tone variant comparison; missing images show originals)")
-    parser.add_argument("--port", type=int, default=runtime.EDITOR_PORTS[app])
-    parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("--hub", help="the hub's address (the hub passes it; the screen links back to it)")
-    args = parser.parse_args()
-
-    handler.repo, handler.hub = open_repo(repo_class, args), args.hub
-    runtime.serve(handler, args.port, [title + ": {url}", f"  Data: {handler.repo.bldg_dir}"],
-                  open_browser=not args.no_browser)
-
-
-def open_repo(repo_class, args):
-    """The clone an editor serves: --repo (the hub always passes it), else the clone this runs
-    inside, else the last one used. The hub clones and keeps main in line with the city; an editor
-    neither clones (its own first-run setup was never reached from the hub, S12) nor syncs at start
-    (it raced the hub's sync on the same clone); a send fetches the city's main itself."""
-    runtime.migrate_config()   # the hub has done it already; a standalone start does it here (S18)
-    accounts.migrate_tokens()  # TEMPORARY (V2): remove in v1.7.0, once every hub has started once on v1.6
-    repo_root = args.repo or runtime.detect_repo() or runtime.last_clone()
-    if repo_root is None:
-        sys.exit("Error: no clone found. Start the editors from the hub, or pass --repo <clone>.")
+def _attribute_reopen(repo: Repo, copy: dict, commit: str) -> dict:
+    """The attribute editor's page opens on a copy (Kind.reopen) with the copy's
+    building, the proposer's notes, and each change and source of it that still fits today's data. A value
+    that no longer matches (the data now says something else, or the value is gone) is left out and named in
+    `left`, never put back silently."""
+    body = copy.get("input") or {}
     try:
-        repo = repo_class(repo_root, args.data)
-    except RuntimeError as e:
-        sys.exit(f"Error: {e}")
-    if args.textures:
-        repo.tex_override = args.textures.resolve()
-        print(f"  Texture replacement: {repo.tex_override}")
-    return repo
+        building = repo.building(str(copy["tile"]), str(copy["building"]))
+    except (KeyError, FileNotFoundError) as exc:
+        raise copies.NoCopy(tr("common.err_copy_building")) from exc
+    today = {f"{lf['tag']}#{lf['index']}": lf for item in building["items"] for lf in item["leaves"]
+             if lf.get("index") is not None and not lf.get("readonly")}
+    notes = (building.get("src") or {}).get("specific") or {}
+    keep, left, owned = [], [], []
+    for change in body.get("changes") or []:
+        if not isinstance(change, dict):
+            continue
+        if change.get("kind") == "src":
+            owned.append(change)   # a source's note follows the change that chose it; one chosen alone is judged below
+            continue
+        try:
+            now = today[_change_key(change)]["value"]
+        except (KeyError, ValueError):
+            now = None
+        if now is not None and now == str(change.get("old") or ""):
+            keep.append(change)
+        else:
+            left.append({"label": str(change.get("label") or change.get("tag") or ""), "old": str(change.get("old") or ""),
+                         "new": str(change.get("new") or ""), "now": now})
+    kept_keys = {_change_key(c) for c in keep}
+    for change in owned:
+        alone = not change.get("ownerKey")
+        if alone and str(notes.get(str(change.get("qname")) or "") or "") == str(change.get("old") or ""):
+            keep.append(change)
+        elif alone:
+            left.append({"label": str(change.get("label") or ""), "old": str(change.get("old") or ""),
+                         "new": str(change.get("new") or ""), "now": str(notes.get(str(change.get("qname")) or "") or "")})
+        elif change["ownerKey"] in kept_keys and str(notes.get(str(change.get("qname")) or "") or "") == str(change.get("old") or ""):
+            keep.append(change)    # its source is chosen again with the change; where the note changed meanwhile the send writes it anew
+    return {"ok": True, "tile": copy["tile"], "building": copy["building"], "reason": str(body.get("reason") or ""),
+            "changes": keep, "left": left,
+            "sourceSelections": [s for s in body.get("sourceSelections") or [] if isinstance(s, dict) and s.get("key") in kept_keys]}
 
 
-if __name__ == "__main__":
-    main()
+def _attribute_send(repo: Repo, body: dict) -> tuple:
+    """The attribute editor's proposal (Kind.prepare): its changes, their sources and the reason, written by apply()."""
+    code = body["tile"]
+    gid = body["gid"]
+    changes = [dict(c) for c in (body.get("changes") or [])]
+    source_selections = [dict(s) for s in (body.get("sourceSelections") or [])]
+    reason = (body.get("reason") or "").strip()
+    if not changes:
+        raise ValueError(tr("editor.err_no_changes"))
+
+    def apply() -> Edit:
+        # inside the send lock, on the freshly fetched base: validate, then write the edit
+        pretest = repo._pretest(body)
+        if not pretest.get("passed"):
+            failed = [
+                item.get("detail") or item.get("label")
+                or tr("editor.check_needed")
+                for item in pretest.get("checks", [])
+                if item.get("status") == "fail"
+            ]
+            raise ValueError(tr(
+                "editor.err_pretest_not_passed",
+                list=tr("editor.fail_sep").join(failed),
+            ))
+
+        # Value changes require an explicitly selected source. Validate here too,
+        # using real data leaves and the code table, not relying on the browser alone.
+        building = repo.building(code, gid)
+        selected_sources = validate_source_selections(
+            changes, source_selections, repo._source_table(building), repo._not_sources
+        )
+        leaf_lookup: dict[str, dict] = {}
+        qname_counts: dict[str, int] = {}
+        for item in building["items"]:
+            for leaf in item["leaves"]:
+                if leaf.get("index") is not None:
+                    leaf_lookup[f"{leaf['tag']}#{leaf['index']}"] = leaf
+                qname = str(leaf.get("qname") or "")
+                if qname:
+                    qname_counts[qname] = qname_counts.get(qname, 0) + 1
+
+        leaf_changes = [c for c in changes if c.get("kind") != "src"]
+        normalized_selections: list[dict] = []
+        existing_src_changes = {
+            str(c.get("qname") or ""): c
+            for c in changes if c.get("kind") == "src"
+        }
+        for change in leaf_changes:
+            key = _change_key(change)
+            leaf = leaf_lookup.get(key)
+            if leaf is None or leaf.get("readonly"):
+                raise ValueError(tr(
+                    "editor.err_not_editable",
+                    label=change.get("label") or change.get("tag")
+                    or tr("editor.attr_fallback"),
+                ))
+            # Display name and edit address are fixed from the current building, never trusting user input.
+            change.update(
+                key=key,
+                tag=leaf["tag"],
+                index=leaf["index"],
+                label=leaf["label"],
+            )
+            source = selected_sources.get(key)
+            if source is None:
+                continue   # the city records no sources
+            qname = str(leaf.get("qname") or "")
+            normalized_selections.append(
+                {"key": key, "code": source["code"], "qname": qname}
+            )
+
+            # For uniquely addressable attributes, the server also fills in the gen "出典" note.
+            # With duplicate names, apply_edits reflects it in the upper source list, and the mapping stays in the proposal text.
+            if qname and qname_counts.get(qname) == 1:
+                original = str(building["src"]["specific"].get(qname) or "")
+                present = existing_src_changes.get(qname)
+                if present and str(present.get("new") or "") != source["code"]:
+                    raise ValueError(tr(
+                        "editor.err_source_conflict",
+                        label=leaf["label"],
+                    ))
+                if original != source["code"] and present is None:
+                    generated = {
+                        "kind": "src",
+                        "qname": qname,
+                        "old": original,
+                        "new": source["code"],
+                        # English on purpose: this label surfaces in the commit body (history contract)
+                        "label": f"Source ({label_in('en', leaf['tag'], leaf['label'])})",
+                    }
+                    changes.append(generated)
+                    existing_src_changes[qname] = generated
+
+        # Apply the changes (preserving original bytes)
+        applied = repo.apply_edits(code, gid, changes, normalized_selections)
+
+        def describe(building_id: str, rights: str) -> "tuple[str, str, str, str]":
+            # Commit message: Update attributes (<attr name>): <new>, a line "- <attr name>: <new>" for each
+            # change when there are several, the reason, and the trailers (Building: ...). No value from before
+            # the edit is in it: the data may hold words the city's gate refuses in a message (an @name, "fix #3"),
+            # which only the values the proposer typed are checked for (_check_words); the issue's table shows
+            # them. History stays English (greppable, language-independent contract), so labels
+            # resolve as "en" here even when the repo/UI language differs.
+            def commit_label(c: dict) -> str:
+                return label_in("en", str(c.get("tag") or ""),
+                                str(c.get("label") or c.get("tag") or ""))
+
+            described_changes = leaf_changes or changes
+            first = described_changes[0]
+            if len(described_changes) == 1:
+                subject = f"Update attributes ({commit_label(first)}): {first['new']}"
+            else:
+                subject = (f"Update attributes ({commit_label(first)}"
+                           f" and {len(described_changes) - 1} more)")
+            lines = [subject, ""]
+            if len(changes) > 1:
+                lines += [f"- {commit_label(c)}: {c['new']}" for c in changes]
+                lines.append("")
+            # The proposal's reason is written here, once, in the repository's working language: the
+            # sentences of the sources the proposer chose and, under them, the proposer's own notes.
+            # The commit message carries it, and the proposal's `reason` field is the same text.
+            rlang = repo._repo_lang
+            reason_out = reason_text(leaf_changes, selected_sources, [c for c in changes if c.get("kind") == "src"], reason, rlang)
+            message = commit_message(lines, reason_out, building_id, rights, repo.root, "citygml-attr-editor")
+
+            # The proposal's title and text are repo-facing: both resolve in the repository's
+            # working language (4dcitygml.json "lang"), independent of the UI
+            # language. Classification stays safe in any language via the edit/
+            # branch prefix; the ja/de title prefixes also match hub/CI title
+            # fallbacks for manual PRs. Commit subject stays English (above).
+            if leaf_changes:
+                title_label = label_in(rlang, str(first.get("tag") or ""),
+                                       str(first.get("label") or ""))
+                if len(leaf_changes) > 1:
+                    title = tr_lang(rlang, "proposal.title_attr_many",
+                                       label=title_label, n=len(leaf_changes) - 1)
+                else:
+                    title = tr_lang(rlang, "proposal.title_attr",
+                                       label=title_label)
+                text = proposal_text(
+                    building_id,
+                    gid,
+                    leaf_changes,
+                    selected_sources,
+                    applied.get("r28") or [],
+                    lang=rlang,
+                )
+            else:
+                # Keep the legacy operation of only maintaining source notes without changing values.
+                legacy_label = str(first.get("label") or "")
+                if len(changes) == 1:
+                    title = tr_lang(rlang, "proposal.title_source_only",
+                                       label=legacy_label,
+                                       old=first["old"], new=first["new"])
+                else:
+                    title = tr_lang(rlang, "proposal.title_source_only_many",
+                                       label=legacy_label, n=len(changes) - 1)
+                blank = tr_lang(rlang, "proposal.blank")
+                rows = "\n".join(
+                    f"| {_md_cell(c['label'], blank)} | {_md_cell(c['old'], blank)} |"
+                    f" {_md_cell(c['new'], blank)} |"
+                    for c in changes
+                )
+                text = (
+                    f"## {tr_lang(rlang, 'proposal.heading_source_update')}"
+                    f" ({_md_text(building_id)} / `{_md_text(gid)}`)\n\n"
+                    + tr_lang(rlang, "proposal.details_columns3")
+                    + f"\n|---|---|---|\n{rows}\n"
+                )
+            return message, title, text, reason_out
+
+        return Edit(describe)
+
+    return [(None, reason)] + [(str(c.get("label") or c.get("tag") or c.get("qname") or ""), str(c.get("new") or ""))
+                               for c in changes], apply
+
+
+ATTRIBUTE = Kind("attribute", _attribute_send, _attribute_reopen)
+
+
+# --------------------------------------------------------------------------
+# Routes: the hub's server serves them for its clone (`repo()` is the clone's Repo)
+# --------------------------------------------------------------------------
+
+
+PAGE = "/attr/"   # the attribute editor's page on the hub's server
+
+
+def page_transform(data: bytes) -> bytes:
+    """Both editors' screens get what they share, inline like common.js / common.css: editor.css first
+    in the head (the page's own style wins over it), editor.js (only definitions the pages call)."""
+    data = runtime.after_head_start(data, b'<style id="citygml-editor-style">\n'
+                                    + (APP_DIR / "editor.css").read_bytes() + b"</style>\n")
+    return data.replace(b"</head>", b'<script id="citygml-editor">\n'
+                        + (APP_DIR / "editor.js").read_bytes().replace(b"</", b"<\\/") + b"</script>\n</head>", 1)
+
+
+def screen(h, path: Path, app: str, values: "dict | None" = None) -> None:
+    """A screen of the editors (or a file one shows): the city's map and what both editors share."""
+    h.serve_file(path, {"map": city_map_config(h.root), **(values or {})}, app, page_transform)
+
+
+def _get_failed(h, e: Exception) -> bool:
+    if isinstance(e, copies.NoCopy):
+        h._error(runtime.public_message(e), 404)
+    elif isinstance(e, FileNotFoundError):
+        h._error(tr("editor.err_tile_not_found", exc=e), 404)
+    elif isinstance(e, KeyError):
+        h._error(tr("editor.err_building_not_found", exc=e), 404)
+    else:
+        return False
+    return True
+
+
+def _post_failed(h, e: Exception) -> bool:
+    if isinstance(e, (ValueError, RuntimeError)):
+        h._json({"ok": False, "error": runtime.public_message(e), **({"copy": e.commit} if isinstance(e, SendError) else {})}, 400)
+    elif isinstance(e, FileNotFoundError):
+        h._error(tr("editor.err_tile_not_found", exc=e), 404)
+    elif isinstance(e, KeyError):
+        h._error(tr("editor.err_missing_field", exc=e), 400)
+    else:
+        return False
+    return True
+
+
+def GET(path: str, function) -> tuple:
+    """A route row of the editors' GETs (their error answers)."""
+    return runtime.route("GET", path, function, _get_failed)
+
+
+def POST(path: str, function) -> tuple:
+    """A route row of the editors' POSTs (their error answers)."""
+    return runtime.route("POST", path, function, _post_failed)
+
+
+def _file_in(h, base: Path, rel: str) -> None:
+    """A file below `base` (the buildings' folder; the data package for the documents resources_json links), never above it."""
+    p = h._safe_child(base, rel)
+    h.serve_file(p) if p else h._error("forbidden", 403)
+
+
+def routes(repo, nav) -> list:
+    """The attribute editor's page and send, and the city's data both editors read (served once, at the root);
+    `nav()` is the chooser and the tools the editors' headers link to."""
+    return [
+        GET(PAGE, lambda h, m: screen(h, APP_DIR / "index.html", "attr_editor", {"hub": "/", "nav": nav()})),
+        GET(r"/viewer\.html", lambda h, m: screen(h, APP_DIR / "viewer.html", "attr_editor")),
+        GET(r"/api/codelists", lambda h, m: h._json(repo().codelists())),
+        GET(r"/api/submission", lambda h, m: h._json(repo().submission_info())),
+        GET(r"/api/copy/attr/([^/]+)", lambda h, m: h._json(repo().reopen(ATTRIBUTE, m[1]))),
+        GET(r"/api/building/([^/]+)/([^/]+)", lambda h, m: h._json({"ok": True, "building": repo().building_json(m[1], unquote(m[2])),
+                                                                   "resources": repo().resources_json()})),
+        GET(r"/textures/(.+)", lambda h, m: _file_in(h, repo().bldg_dir, m[1])),
+        GET(r"/raw/(.+)", lambda h, m: _file_in(h, repo().data_root, m[1])),
+        POST(r"/api/pretest", lambda h, m: h._json(repo().pretest(h.body()))),
+        POST(r"/api/send-preview", lambda h, m: h._json(repo().send_preview(h.body()))),
+        POST(r"/api/send/attr", lambda h, m: h._json(repo().send(ATTRIBUTE, h.body()))),
+    ]

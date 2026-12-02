@@ -17,6 +17,7 @@ See docs/client-runtime-contract.md.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import mimetypes
 import os
@@ -30,9 +31,7 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timezone
@@ -140,7 +139,7 @@ def read_json(path, default=None):
 
 def version_tuple(tag) -> "tuple | None":
     """(X, Y, Z) of a hub tag (scripts/release_tags.py; a lab prerelease's suffix is ordered with
-    its version: D-5-1, such a running hub had no version, so its banner never cleared)."""
+    its version)."""
     return release_tags.version_key(str(tag or "").strip(), "hub")
 
 
@@ -173,12 +172,11 @@ def fetch_latest_hub(run=subprocess.run) -> str:
     tag = lines[-1] if lines else ""
     if r.returncode != 0 or not version_tuple(tag):
         detail = [ln for ln in ((r.stderr or "") + "\n" + (r.stdout or "")).splitlines() if ln.strip()]
-        raise RuntimeError(detail[-1] if detail else
-                           "The launcher could not install the latest version. Check the internet connection and press \"Get it now\" again.")
+        raise RuntimeError(detail[-1] if detail else tr("hub", "hub.update_fetch_failed"))
     return tag
 
 
-# ---- git and python ----
+# ---- git and python; git_exe ... scrub_git_env: the tools' one git runner (which git, its environment, credentials, UTF-8) ----
 
 _git_exe_cache: "str | None" = None
 
@@ -186,12 +184,16 @@ _git_exe_cache: "str | None" = None
 def git_exe() -> "str | None":
     """The git to use: the bundled MinGit (Windows zip) when present, else the one on PATH.
 
-    The person's other Git work is not consulted: identity is written into the clone
-    and credentials are handed over per command, so any git serves."""
+    The person's other Git work is not consulted: identity is given to each commit
+    and credentials are handed over per command, so any git serves. The kit's and the scripts' own
+    runners (kept for the city's workflows) are handed the same program."""
     global _git_exe_cache
     if _git_exe_cache is None:
         bundled = SHARED_DIR / "PortableGit" / "cmd" / ("git.exe" if WINDOWS else "git")
         _git_exe_cache = str(bundled) if bundled.is_file() else (shutil.which("git") or "")
+        for name in ("shared.git_client", "repo_git", "scripts.repo_git"):   # scripts/ is reached under both names
+            with contextlib.suppress(ImportError):
+                importlib.import_module(name).use(_git_exe_cache)
     return _git_exe_cache or None
 
 
@@ -201,7 +203,7 @@ def git_bundled() -> bool:
 
 
 def python_exe() -> str:
-    """The python that runs child tools: the bundled portable one when present."""
+    """The bundled portable python when present (the launcher runs the hub with it), else this one."""
     for rel in ("python.exe", "pythonw.exe", "bin/python3", "python3"):
         cand = SHARED_DIR / "PythonPortable" / rel
         if cand.is_file():
@@ -213,10 +215,7 @@ def python_bundled() -> bool:
     return "PythonPortable" in Path(python_exe()).parts
 
 
-def reset_caches() -> None:
-    """Forget the resolved executables (tests, or after an install)."""
-    global _git_exe_cache
-    _git_exe_cache = None
+git_exe()   # before the kit's or the scripts' first git call
 
 
 def git_args(*, net: bool = False, store=None) -> list:
@@ -237,24 +236,63 @@ def git_args(*, net: bool = False, store=None) -> list:
     return args
 
 
-def git(root, *args: str, net: bool = False, store=None, timeout=None) -> subprocess.CompletedProcess:
-    """Run git in a clone (root=None: outside any clone). Captured text output, read as UTF-8
-    whatever the computer's own encoding is (git writes file names and messages in UTF-8);
-    raises like subprocess.run."""
+def git(root, *args: str, net: bool = False, store=None, timeout=None, binary: bool = False,
+        input: "bytes | None" = None, env: "dict | None" = None) -> subprocess.CompletedProcess:
+    """Run git in a clone (root=None: outside any clone); raises like subprocess.run. Output is text read as UTF-8 (git
+    writes names and messages in UTF-8), or bytes with `binary`, `input` then reaching git exactly as given (no encoding,
+    no line ends of the computer). env: variables added for this one command. FileNotFoundError when there is no git
+    (git_exe): no program is started, on any system, and the callers take it as the OSError they take already."""
+    if not git_exe():
+        raise FileNotFoundError("git")
     where = ["-C", str(root)] if root is not None else []
-    return subprocess.run([*git_args(net=net, store=store), *where, *args],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    return subprocess.run([*git_args(net=net, store=store), *where, *args], input=input, capture_output=True,
+                          timeout=timeout, env=None if env is None else {**os.environ, **env},
+                          **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
 
 
 def git_output(root, *args: str, timeout: int = 60) -> str:
     """stdout of a local git command, or '' when git is missing or the command fails."""
-    if not git_exe():
-        return ""
     try:
         r = git(root, *args, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def clone_state(root) -> dict:
+    """The clone's git state, its one owner (the hub's /api/status, which the attribute editor's page reads, and the
+    sync): the branch checked out ("HEAD" when none), the lines `git status --porcelain` lists (untracked files too)
+    and `tracked`: a tracked file has changes (the sync then leaves the working tree alone)."""
+    dirty = [line for line in git_output(root, "status", "--porcelain").splitlines() if line.strip()]
+    return {"branch": git_output(root, "rev-parse", "--abbrev-ref", "HEAD"), "dirty": dirty,
+            "tracked": any(not line.startswith("??") for line in dirty)}
+
+
+GIT_ENV_OVERRIDES = (
+    # identity: these outrank every config file, so the clone-local noreply name would be lost
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL",
+    # credentials: an askpass program (VS Code's terminal sets one) can answer with the
+    # computer's GitHub sign-in even though the credential helpers are reset
+    "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+    # transport: an SSH command or proxy from the shell would authenticate as the person's other identity
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND",
+    # repository routing: a shell that exports these would point git elsewhere
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE",
+)
+
+
+def scrub_git_env(env=None) -> dict:
+    """Remove the shell's git overrides from env (the process environment by default, which every git the tools start
+    inherits) and forbid interactive prompts. Every GIT_CONFIG* variable goes too, so git reads the person's own
+    configuration files where git keeps them (system and global), the clone's config, and the account's store.
+
+    Returns the environment that was scrubbed (a copy when env is given)."""
+    target = os.environ if env is None else dict(env)
+    for key in list(target):
+        if key in GIT_ENV_OVERRIDES or key.startswith("GIT_CONFIG"):
+            target.pop(key, None)
+    target["GIT_TERMINAL_PROMPT"] = "0"
+    return target
 
 
 # ---- the shared settings file (contract §3): merge, atomic replace, one writer at a time ----
@@ -387,36 +425,11 @@ def update_config(mutate) -> dict:
     return update_json(config_path(), mutate)
 
 
-# ---- the copies of what was sent (one file per city, beside the settings) ----
-
-def copies_path(city) -> Path:
-    """What the tools keep of every send to a city, so that the editor can open on it again: a file
-    of its own per city (copies[<commit>]), under the person's files like the settings."""
-    return home() / ".citygml" / "copies" / (str(city).lower().replace("/", "__") + ".json")
-
-
-def read_copies(city) -> dict:
-    """The copies of a city, commit id -> record ({} when there are none)."""
-    copies = read_json(copies_path(city)).get("copies")
-    return copies if isinstance(copies, dict) else {}
-
-
-def update_copy(city, commit: str, **fields) -> dict:
-    """Merge fields into the copy of `commit` (made when new), under the file's lock, atomically.
-    OSError when the file cannot be written: a copy that is not kept is told, never ignored.
-    Copies are never deleted."""
-    def mutate(data: dict) -> None:
-        copies = data.setdefault("copies", {})
-        copies[commit] = {**(copies.get(commit) if isinstance(copies.get(commit), dict) else {}), **fields}
-    return update_json(copies_path(city), mutate, tell=True, valid=lambda data: isinstance(data.get("copies", {}), dict),
-                       private=True)["copies"][commit]
-
-
 CONFIG_VERSION = 2
 
 
 def migrate_config() -> bool:
-    """Bring the settings file to the current form, once (S18; maintainer, 2026-09-30).
+    """Bring the settings file to the current form, once.
 
     Version 2: the city entries (`cities[<owner/repo>]`, keys in lower case) are the one place
     for a city's clone and account; the single `repo` slot of hub-v1.0 to v1.3 ("the last used
@@ -483,8 +496,7 @@ def normalize_upstream(value) -> "str | None":
 
 def github_nwo(value) -> "str | None":
     """owner/repo of a GitHub repository given as owner/repo, https URL or ssh URL, case kept
-    (for API paths and links); None otherwise. One parser for the hub and the editors (S11: two
-    lenient copies returned "a/b/" for a URL with a trailing slash)."""
+    (for API paths and links); None otherwise. One parser for the hub and the editors."""
     url = normalize_upstream(value)
     return url.split("github.com/", 1)[1] if url else None
 
@@ -517,27 +529,28 @@ def below_min_hub(root) -> "str | None":
     return required if required and running and version_tuple(required) > version_tuple(running) else None
 
 
-def require_min_hub(root) -> None:
-    """Refuse to send for a city whose `min_hub` this program does not meet (maintainer,
-    2026-09-30: from hub-v1.5.0 on, an older hub can view but cannot send or request a retry).
-    One rule for the hub and both editors."""
+def min_hub_refusal(root) -> str:
+    """Why this program may not send to the city ("" when it may): its `min_hub` is newer (an older
+    hub can view but cannot send or request a retry). One rule for the hub, both editors and the
+    send dialog."""
     required = below_min_hub(root)
-    if required:
-        raise RuntimeError(tr("hub", "hub.min_hub_blocked",
-                              "This city accepts proposals from {tag} on; this is {running}. Update the "
-                              "editing tools from the hub (Get it now), then start them again.",
-                              tag=required, running=running_hub_tag()))
+    return tr("hub", "hub.min_hub_blocked", tag=required, running=running_hub_tag()) if required else ""
+
+
+def require_min_hub(root) -> None:
+    """Refuse to send for a city whose `min_hub` this program does not meet."""
+    refusal = min_hub_refusal(root)
+    if refusal:
+        raise RuntimeError(refusal)
 
 
 def not_moved(root) -> str:
     """Why nothing can be sent to this city ("" when it can): these tools send a proposal as an
     issue, which only a city that has moved to v3 takes in (city_declaration `takes_issues`, the
-    rule the connector reads too; B1). Viewing and editing stay possible. Both editors ask it."""
+    rule the connector reads too). Viewing and editing stay possible. Both editors ask it."""
     if city(root).takes_issues:
         return ""
-    return tr("hub", "hub.city_not_moved",
-              "This city does not take proposals from this version of the tool yet. You can view and "
-              "edit; sending will work once the city has moved to version 3; ask the city when.")
+    return tr("hub", "hub.city_not_moved")
 
 
 def clone_city(root) -> "str | None":
@@ -573,15 +586,15 @@ def requested_city() -> "str | None":
 def city_of(root) -> "str | None":
     """The city a clone belongs to, as the URL of its repository: only the clone's own
     4dcitygml.json (`repo`) says it. None for a clone that names no city: it is synced to
-    nothing and sends nowhere (V1; D-3c1: such a clone was reset to the practice city)."""
+    nothing and sends nowhere."""
     return normalize_upstream(city(root).repo)
 
 
 def upstream_url(root=None) -> "str | None":
     """URL of the city repository: with a clone, the clone's own city (city_of; None when it
     names none); before a clone exists, the city the launcher asked for (CITYGML_UPSTREAM; the
-    launcher chooses a practice city by language when none is given, 5-14: the hub had a default
-    of its own), else None. The environment never picks the city of an existing clone (V1)."""
+    launcher chooses a practice city by language when none is given), else None.
+    The environment never picks the city of an existing clone."""
     if root is not None:
         return city_of(root)
     return normalize_upstream(os.environ.get("CITYGML_UPSTREAM", ""))
@@ -595,7 +608,7 @@ def upstream_nwo(root=None) -> "str | None":
 def tile_files(folder, pack) -> "dict[str, Path]":
     """The tiles of a buildings folder by their code: the dialect pack's tile names when the
     folder has such files (only those), else every CityGML file by its name (munich's
-    690_5335_1.gml). The one rule of the editors and the hub (V7: the hub had its own copy)."""
+    690_5335_1.gml). The one rule of the editors and the hub."""
     files = sorted(Path(folder).glob("*.gml"))
     if pack.tile_name:
         named = {m.group(1): p for p in files if (m := re.fullmatch(pack.tile_name, p.name))}
@@ -626,7 +639,7 @@ def detect_repo() -> "Path | None":
 
 def city_entry(city, *, forget: bool = False, **changes) -> dict:
     """The one writer of a city's entry in the settings (cities[<owner/repo>], the key in lower
-    case; 3c-1: it was written in four places): changes are merged into the entry (a value None
+    case): changes are merged into the entry (a value None
     removes that key), or forget=True removes the whole entry. Merged, never replaced, so a key
     another tool wrote survives. Returns the entry as written ({} when forgotten or no city)."""
     key = str(city or "").lower()
@@ -680,9 +693,6 @@ def last_clone() -> "Path | None":
 
 
 # ---- GitHub over HTTPS (no CLI) ----
-
-USER_AGENT = "4dcitygml-tools"
-
 
 def certificate_diagnostics() -> str:
     """Public-issue report: fixed keys, enums and numbers only; never raw errors.
@@ -740,24 +750,8 @@ def is_certificate_error(error: BaseException) -> bool:
             or isinstance(getattr(error, "reason", None), ssl.SSLCertVerificationError))
 
 
-def request(url: str, *, method: str = "GET", headers=None, body=None,
-            timeout: int = 30) -> "tuple[int, bytes, str]":
-    """One HTTP exchange → (status, body bytes, content type). An HTTP error status is
-    returned, not raised; being unable to reach the host raises URLError / OSError."""
-    req = urllib.request.Request(url, data=body, method=method)
-    req.add_header("User-Agent", USER_AGENT)
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=gh_client.https_context()) as r:
-            return r.status, r.read(), r.headers.get_content_type()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read() or b"", e.headers.get_content_type() if e.headers else ""
-
-
 def _json_body(raw: bytes) -> "dict | list":
-    """The JSON of a response: an object or a list (GitHub's list endpoints — pulls,
-    files, comments, reviews, commits — answer with a list). Anything else is {}."""
+    """The JSON of a response: an object or a list (GitHub's list endpoints answer with a list). Anything else is {}."""
     try:
         data = json.loads(raw.decode("utf-8") or "{}")
     except ValueError:
@@ -765,49 +759,40 @@ def _json_body(raw: bytes) -> "dict | list":
     return data if isinstance(data, (dict, list)) else {}
 
 
-def github_api(path: str, token: str, method: str = "GET", payload=None,
-               timeout: int = 30) -> "tuple[int, dict | list]":
-    """GitHub REST / GraphQL with a token → (HTTP status, JSON object or list)."""
-    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}"}
-    body = None
-    if payload is not None:
-        body = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    status, raw, _ = request("https://api.github.com" + path, method=method, headers=headers,
-                             body=body, timeout=timeout)
-    return status, _json_body(raw)
+def github_api(path: str, token: str, method: str = "GET", payload=None) -> "tuple[int, dict | list]":
+    """GitHub REST with a token through the one client (gh_client), for the hub's own checks -> (HTTP status, JSON object
+    or list; {} for anything else). A check is not asked again after a failed connection (the screen repeats it): that
+    raises OSError. A pause GitHub asks for is kept; GitHubBusy when it is too long."""
+    try:
+        data = gh_client.GitHub(token, again=False, longest=gh_client.LONGEST_WAIT).rest(method, path, payload)
+    except gh_client.GitHubBusy:
+        raise
+    except gh_client.GitHubError as exc:
+        if exc.status == 0:
+            raise OSError(str(exc)) from exc
+        return exc.status, {}
+    return 200, data if isinstance(data, (dict, list)) else {}
 
 
-def github_raw(path: str, token: str, timeout: int = 30) -> "tuple[int, bytes, str]":
-    """A file's bytes from the GitHub Contents API → (status, bytes, content type)."""
-    headers = {"Accept": "application/vnd.github.raw", "Authorization": f"Bearer {token}"}
-    status, raw, ctype = request("https://api.github.com" + path, headers=headers, timeout=timeout)
-    return status, (raw if status == 200 else b""), (ctype if status == 200 else "application/octet-stream")
-
-
-def post_form(url: str, fields: dict, timeout: int = 15) -> dict:
-    """A form POST expecting JSON (GitHub's device flow)."""
-    _, raw, _ = request(url, method="POST", headers={"Accept": "application/json"},
-                        body=urllib.parse.urlencode(fields).encode("utf-8"), timeout=timeout)
+def post_form(url: str, fields: dict) -> dict:
+    """A form POST expecting JSON (GitHub's device flow), on the one exchange with GitHub."""
+    _, raw, _ = gh_client.exchange(url, "POST", {"Accept": "application/json"}, urllib.parse.urlencode(fields).encode("utf-8"))
     return _json_body(raw)
 
 
 def github_user_status(token: str) -> "tuple[int, dict | None]":
     """(HTTP status, user) for a token. 401 means GitHub no longer accepts it; 0 means the
-    question could not be asked (offline) — never mistaken for a revocation."""
+    question could not be asked (offline) — never mistaken for a revocation. GitHubBusy is raised: the screen names it.
+    The hub asks it through AuthManager.who, which remembers the answer."""
     if not token:
         return 0, None
     try:
         code, user = github_api("/user", token)
-    except (urllib.error.URLError, OSError):
+    except gh_client.GitHubBusy:
+        raise
+    except (OSError, gh_client.GitHubError):
         return 0, None
     return code, (user if code == 200 and isinstance(user, dict) and user.get("login") else None)
-
-
-def download(url: str, dest, timeout: int = 60) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout, context=gh_client.https_context()) as r, open(dest, "wb") as fh:
-        shutil.copyfileobj(r, fh)
 
 
 # ---- language and theme of the screens ----
@@ -817,21 +802,15 @@ def ui_lang() -> str:
     return i18n_loader.resolve_lang(read_config().get("lang"))
 
 
-def tr(app: str, key: str, default: str, *, lang: "str | None" = None, **params) -> str:
+def tr(app: str, key: str, default: "str | None" = None, *, lang: "str | None" = None, **params) -> str:
     """Server-generated text in the display language (or an explicit lang for
-    repository-facing text). Fail-open: a broken catalog yields the English default."""
-    try:
-        return i18n_loader.translate(app, key, default, lang=lang or ui_lang(), **params)
-    except Exception:
-        s = default
-        for k, v in params.items():
-            s = s.replace("{" + k + "}", str(v))
-        return s
+    repository-facing text), from the catalogs (i18n_loader.translate)."""
+    return i18n_loader.translate(app, key, default, lang=lang or ui_lang(), **params)
 
 
 def translator(app: str):
-    """tr() bound to one app: `tr(key, default, **params)` in the display language."""
-    def bound(key: str, default: str, **params) -> str:
+    """tr() bound to one app: `tr(key[, default], **params)` in the display language."""
+    def bound(key: str, default: "str | None" = None, **params) -> str:
         return tr(app, key, default, **params)
     return bound
 
@@ -839,7 +818,7 @@ def translator(app: str):
 def translator_in(app: str):
     """tr() bound to one app, in an explicit language: `tr_lang(lang, key, default, **params)`
     for repository-facing text (PR title and body follow the city's working language)."""
-    def bound(lang: str, key: str, default: str, **params) -> str:
+    def bound(lang: str, key: str, default: "str | None" = None, **params) -> str:
         return tr(app, key, default, lang=lang, **params)
     return bound
 
@@ -930,7 +909,7 @@ class Memo:
         self.set(None, 0)
 
 
-# ---- the local HTTP server every tool is ----
+# ---- the one local HTTP server of the tools ----
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -949,24 +928,51 @@ def media_type(name) -> str:
             or "application/octet-stream")
 
 
-def api_error(code: int, data) -> str:
-    """GitHub's message of a failed API call, else the HTTP status (V5: written out eleven times)."""
-    return str((data.get("message") if isinstance(data, dict) else "") or f"HTTP {code}")
-
-
-FOREIGN_REQUEST = ("common.err_foreign_request", "This request did not come from this tool's own page, so it was refused.")
+def route(method: str, path: str, function, fail=None) -> tuple:
+    """One row of a server's route table: `path` is a pattern the whole request path matches; `function(handler,
+    match)` answers; `fail(handler, exc)` answers the errors a screen names itself (True when it did), any other
+    error is a 500."""
+    return method, re.compile(path), function, fail
 
 
 class LocalHandler(BaseHTTPRequestHandler):
-    """What the hub's and the editors' request handlers share: JSON and file answers, the
-    clone's logo, no access log (a token must never reach a log stream). Subclasses set
-    APP_ID (the language catalog) and `root` (the clone they serve, or None)."""
+    """The one local server's request handler: its answers are the rows of `ROUTES` (see `route`); the
+    first row whose method and path match answers, unless its function returns False (the next row
+    tries). No row: 404. No access log (a token must never reach a log stream). Subclasses set `root`
+    (the clone they serve, or None)."""
 
     APP_ID = "hub"
+    ROUTES: list = []
 
     @property
     def root(self) -> "Path | None":
         return None
+
+    def do_GET(self) -> None:
+        self.answer("GET")
+
+    def do_POST(self) -> None:
+        self.answer("POST")
+
+    def answer(self, method: str) -> None:
+        path, fail = urllib.parse.urlsplit(self.path).path, None
+        try:
+            for verb, pattern, function, fail in self.ROUTES:
+                match = verb == method and pattern.fullmatch(path)
+                if match and function(self, match) is not False:
+                    return
+            self._error("not found", 404)
+        except BrokenPipeError:
+            pass
+        except Exception as e:  # noqa: BLE001  returned as the answer
+            if fail is None or not fail(self, e):
+                self._error(f"{type(e).__name__}: {public_message(e)}", 500)
+
+    def body(self) -> dict:
+        """The JSON a POST carries ({} when empty)."""
+        if not hasattr(self, "_body"):
+            self._body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        return self._body
 
     def parse_request(self) -> bool:
         """The one place a request is let in: only this server's own pages ask it anything (see `_foreign`)."""
@@ -974,15 +980,15 @@ class LocalHandler(BaseHTTPRequestHandler):
             return False
         if self._foreign():
             self.close_connection = True
-            self._error(tr(self.APP_ID, *FOREIGN_REQUEST), 403)
+            self._error(tr(self.APP_ID, "common.err_foreign_request"), 403)
             return False
         return True
 
     def _foreign(self) -> bool:
         """Whether the request did not come from a page of this very server. `Host` is this server's own address (a page of
         another site that points its name at this computer is refused: DNS rebinding); a request with an `Origin` has this server's
-        own; anything but GET and HEAD has an `Origin`, or else a `Referer`, of this server, and a JSON body. No other tool's port
-        is let in: no page of one tool asks another tool's server. No CORS header is ever sent, so no other site reads an answer."""
+        own; anything but GET and HEAD has an `Origin`, or else a `Referer`, of this server, and a JSON body. No CORS header is ever
+        sent, so no other site reads an answer."""
         port = self.server.server_address[1]
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         if (self.headers.get("Host") or "").strip().lower() not in hosts:
@@ -998,10 +1004,6 @@ class LocalHandler(BaseHTTPRequestHandler):
             if f"{referer.scheme}://{referer.netloc}".lower() not in own:
                 return True
         return self.headers.get_content_type() != "application/json"
-
-    def page_transform(self, data: bytes) -> bytes:
-        """A hook for an app-specific rewrite of a page before theme, values and language."""
-        return data
 
     def log_message(self, fmt, *args):
         pass
@@ -1025,9 +1027,10 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def serve_file(self, path, values: "dict | None" = None) -> None:
-        """A file of the program: a screen (with theme, values and language applied; never
-        cached, so updates arrive) or a static file (cached for an hour)."""
+    def serve_file(self, path, values: "dict | None" = None, app: "str | None" = None, transform=None) -> None:
+        """A file of the program: a screen (with theme, values and the language of `app` applied,
+        after the screen's own `transform`; never cached, so updates arrive) or a static file
+        (cached for an hour)."""
         path = Path(path)
         if not path.is_file():
             self._error("not found", 404)
@@ -1035,7 +1038,7 @@ class LocalHandler(BaseHTTPRequestHandler):
         data = path.read_bytes()
         html = path.suffix.lower() == ".html"
         if html:
-            data = page(self.page_transform(data), self.APP_ID, self.root, values)
+            data = page(transform(data) if transform else data, app or self.APP_ID, self.root, values)
         self._bytes(data, CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"),
                     cache="no-cache" if html else "max-age=3600")
 
@@ -1055,7 +1058,7 @@ class LocalHandler(BaseHTTPRequestHandler):
 
 
 def serve(handler, port: int, banner: list, open_browser: bool = True) -> None:
-    """Run a tool's local server on 127.0.0.1:port until Ctrl-C. banner lines may carry {url}."""
+    """Run the local server on 127.0.0.1:port until Ctrl-C. banner lines may carry {url}."""
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
     url = f"http://localhost:{port}/"
     for line in banner:
@@ -1066,6 +1069,8 @@ def serve(handler, port: int, banner: list, open_browser: bool = True) -> None:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nExiting")
+    finally:
+        server.server_close()   # the port is free at once (a restart starts the next server from this process)
 
 
 # ---- console, ports, messages ----
@@ -1093,11 +1098,6 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.25)
         return s.connect_ex((host, port)) == 0
-
-
-# The editors' first ports: the hub starts them there (or on the next free one) and a
-# hand-started editor uses them by default (V8: written in the hub and in each editor)
-EDITOR_PORTS = {"attr_editor": 8765, "tex_editor": 8766}
 
 
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
@@ -1140,12 +1140,11 @@ def keep_awake():
                 pass
 
 
-def free_port(start: int, step: int = 2, tries: int = 20, accept=None) -> int:
-    """First port from start (stepping by step) that nothing listens on, or that accept(port)
-    takes as it is (the hub: its own city's editor already listening). The one port search."""
+def free_port(start: int, step: int = 2, tries: int = 20) -> int:
+    """First port from start (stepping by step) that nothing listens on. The one port search."""
     port = start
     for _ in range(tries):
-        if not port_open(port) or (accept is not None and accept(port)):
+        if not port_open(port):
             return port
         port += step
     return port
@@ -1160,12 +1159,12 @@ def free_port(start: int, step: int = 2, tries: int = 20, accept=None) -> int:
 # running hub is never modified; the launcher picks the newest installed version at
 # the next start. A city may declare `min_hub` in 4dcitygml.json: an older hub can view
 # but cannot send or request a retry (require_min_hub, from hub-v1.5.0 on); the
-# banner says why and stays. It is judged when the clone opens and again after the sync,
-# since the sync may bring the city's new min_hub.
+# banner says why and stays. It is read from the clone at every look at the state, since any
+# sync may bring the city's new min_hub. A newer version already installed next to the running
+# one is "ready" without asking GitHub (offline after a restart too).
 def releases_api() -> str:
     """The latest release the launcher installs: CITYGML_RELEASES_API, else CITYGML_TOOLS_REPO's, else
-    4dcitygml/tools (the same order as install/release/citygml.sh and citygml.ps1; D10: the check
-    used to look at 4dcitygml/tools while "Get it now" fetched from the overridden repository)."""
+    4dcitygml/tools (the same order as install/release/citygml.sh and citygml.ps1)."""
     if os.environ.get("CITYGML_RELEASES_API"):
         return os.environ["CITYGML_RELEASES_API"]
     repo = os.environ.get("CITYGML_TOOLS_REPO") or ""
@@ -1183,10 +1182,7 @@ def latest_hub_release(release) -> "dict | None":
 
 
 def fetch_releases(url: "str | None" = None) -> dict:
-    status, raw, _ = request(url or releases_api(), headers={"Accept": "application/vnd.github+json"}, timeout=20)
-    if status != 200:
-        raise RuntimeError(f"GitHub releases API answered HTTP {status}")   # rate limit, outage: named, not "up to date"
-    data = json.loads(raw.decode("utf-8"))
+    data = gh_client.GitHub("", longest=gh_client.LONGEST_WAIT).rest("GET", url or releases_api())   # rate limit, outage: GitHubError, named, not "up to date"
     return data if isinstance(data, dict) else {}
 
 
@@ -1198,21 +1194,39 @@ class UpdateManager:
             "notesUrl": "", "minHub": None, "minHubOk": True, "minHubFinal": False, "error": "",
             "fetch": {"state": "idle", "tag": None, "message": ""},
         }
+        self._clone = None        # the clone whose min_hub is judged (set_min_hub)
+        ready = self._installed_newer()
+        if ready:
+            self._state.update(latest=ready, available=True, fetch={"state": "done", "tag": ready, "message": ""})
+
+    def _installed_newer(self) -> "str | None":
+        """The newest version installed next to the running one and newer than it (the launcher
+        starts it at the next start), else None. A program that does not run as an installed
+        version has none."""
+        running = version_tuple(self._state["running"])
+        try:
+            tags = [d.name for d in hubs_dir().iterdir() if (d / "program" / "hub.py").is_file()] if running else []
+        except OSError:
+            tags = []
+        return max((t for t in tags if (version_tuple(t) or ()) > running), key=version_tuple, default=None)
 
     def snapshot(self) -> dict:
         with self._lock:
-            return json.loads(json.dumps(self._state))
+            state, clone = json.loads(json.dumps(self._state)), self._clone
+        if clone is not None:     # read now: the last sync (the hub's or an editor's) may have changed it
+            state.update(minHub=min_hub(clone), minHubOk=below_min_hub(clone) is None)
+        return state
 
     def _set(self, **kw) -> None:
         with self._lock:
             self._state.update(kw)
 
     def set_min_hub(self, clone_root, final: bool = False) -> None:
-        """Judge the city's min_hub against the running version: locally, without the network.
-        Called when the clone opens and (final) after the sync."""
-        required = min_hub(clone_root)
-        self._set(minHub=required, minHubOk=below_min_hub(clone_root) is None,
-                  minHubFinal=final or self._state["minHubFinal"])
+        """Judge this clone's min_hub against the running version (locally, without the network,
+        at every snapshot). Called when the clone opens and (final) after the sync."""
+        with self._lock:
+            self._clone = clone_root
+            self._state["minHubFinal"] = final or self._state["minHubFinal"]
 
     def check_async(self, fetch_json=None) -> None:
         def work():
@@ -1222,13 +1236,19 @@ class UpdateManager:
                 self._set(checked=True, error=str(e))
                 return
             running = version_tuple(self._state["running"])
-            newest = version_tuple(latest["tag"]) if latest else None
-            available = bool(newest and (running is None or newest > running))
+            ready = self._installed_newer()
+            tag = max(filter(None, [(latest or {}).get("tag"), ready]), key=version_tuple, default=None)
+            available = bool(tag and (running is None or version_tuple(tag) > running))
             fetch = dict(self._state["fetch"])
-            if latest and (hubs_dir() / latest["tag"] / "program" / "hub.py").is_file() and available:
-                fetch = {"state": "done", "tag": latest["tag"], "message": ""}
-            self._set(checked=True, latest=latest["tag"] if latest else None,
-                      notesUrl=(latest or {}).get("notesUrl", ""), available=available, fetch=fetch)
+            if fetch["state"] != "running":
+                if ready and ready == tag:
+                    fetch = {"state": "done", "tag": ready, "message": ""}
+                elif fetch["state"] == "done":     # a newer release than the one fetched: offered again
+                    fetch = {"state": "idle", "tag": None, "message": ""}
+            self._set(checked=True, error="", latest=tag,
+                      notesUrl=latest["notesUrl"] if latest and latest["tag"] == tag else "",
+                      available=available, fetch=fetch)
+        self._set(checked=False)     # a check started again is answered again: the page asks while `checked` is false
         threading.Thread(target=work, name="citygml-update-check", daemon=True).start()
 
     def fetch_async(self, fetch=None) -> dict:
@@ -1239,7 +1259,7 @@ class UpdateManager:
             if self._state["fetch"]["state"] == "running":
                 return dict(self._state["fetch"])
             if not tag:
-                return {"state": "failed", "tag": None, "message": "No newer version is known"}
+                return {"state": "failed", "tag": None, "message": tr("hub", "hub.update_none_known")}
             self._state["fetch"] = {"state": "running", "tag": tag, "message": ""}
 
         def work():

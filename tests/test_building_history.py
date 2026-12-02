@@ -13,26 +13,26 @@ from pathlib import Path
 from scripts.building_history import aliases_of, history, write_index
 from scripts.provenance_manifest import manifest_ref
 from tests.test_bulk_manifest import EXAMPLE
-from tests.test_commit_building_scope import GitRepo
-from tests.test_commit_scope_identity import _gml_members
+from tests.citygml import PLATEAU_CITY, plateau_tile
+from tests.repos import GitRepo
 
 
 class BuildingHistoryTest(unittest.TestCase):
     def test_timeline_follows_the_building_across_an_id_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            repo = GitRepo(t)
-            repo.commit_text(_gml_members([("13101-bldg-1", "13101", 3), ("13101-bldg-2", "13101", 4)]),
+            repo = GitRepo(t, city=PLATEAU_CITY)
+            repo.commit_text(plateau_tile([("13101-bldg-1", "13101", 3), ("13101-bldg-2", "13101", 4)]),
                              "Record the official dataset\n\nChange-Type: source-baseline\n")
-            repo.commit_text(_gml_members([("13101-bldg-1", "13101", 5), ("13101-bldg-2", "13101", 4)]),
+            repo.commit_text(plateau_tile([("13101-bldg-1", "13101", 5), ("13101-bldg-2", "13101", 4)]),
                              "Correct storeys of 13101-bldg-1\n\nBuilding: 13101-bldg-1\n")
-            repo.commit_text(_gml_members([("13101-bldg-1", "13101", 5), ("13101-bldg-2", "13101", 7)]),
+            repo.commit_text(plateau_tile([("13101-bldg-1", "13101", 5), ("13101-bldg-2", "13101", 7)]),
                              "Correct storeys of 13101-bldg-2\n\nBuilding: 13101-bldg-2\n")
             m = json.loads(json.dumps(EXAMPLE)); m["evidence"]["links"] = [{**m["evidence"]["links"][0], "from": "13101-bldg-1", "to": "13101-bldg-21"}]
             (t / "provenance/identity-baseline").mkdir(parents=True)
             data = (json.dumps(m) + "\n").encode(); (t / "provenance/identity-baseline/x.json").write_bytes(data)
             repo.run("add", "provenance")
-            repo.commit_text(_gml_members([("13101-bldg-21", "13101", 5), ("13101-bldg-2", "13101", 7)]),
+            repo.commit_text(plateau_tile([("13101-bldg-21", "13101", 5), ("13101-bldg-2", "13101", 7)]),
                              "Unify buildingID\n\nChange-Type: identity-baseline\nBuilding-ID-From: 13101-bldg-1\nBuilding-ID-To: 13101-bldg-21\n"
                              f"Provenance-Manifest: {manifest_ref('provenance/identity-baseline/x.json', data)}\n")
             self.assertEqual(aliases_of(t, "HEAD", "13101-bldg-21"), ["13101-bldg-1", "13101-bldg-21"])
@@ -60,14 +60,14 @@ class BuildingHistoryTest(unittest.TestCase):
         # commit without one read as "proposal"; U10: history() and the index were two engines
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            repo = GitRepo(t)
-            repo.commit_text(_gml_members([("13101-bldg-1", "13101", 3)]), "Baseline\n\nChange-Type: source-baseline\n")
-            repo.commit_text(_gml_members([("13101-bldg-1", "13101", 4)]), "Storeys\n\nBuilding: 13101-bldg-1\n")
+            repo = GitRepo(t, city=PLATEAU_CITY)
+            repo.commit_text(plateau_tile([("13101-bldg-1", "13101", 3)]), "Baseline\n\nChange-Type: source-baseline\n")
+            repo.commit_text(plateau_tile([("13101-bldg-1", "13101", 4)]), "Storeys\n\nBuilding: 13101-bldg-1\n")
             m = json.loads(json.dumps(EXAMPLE))
             (t / "provenance/source-update").mkdir(parents=True)
             data = (json.dumps(m) + "\n").encode(); (t / "provenance/source-update/x.json").write_bytes(data)
             repo.run("add", "provenance")
-            repo.commit_text(_gml_members([("13101-bldg-1", "13101", 6)]),
+            repo.commit_text(plateau_tile([("13101-bldg-1", "13101", 6)]),
                              "Update\n\nBuilding: 13101-bldg-1\n"
                              f"Provenance-Manifest: {manifest_ref('provenance/source-update/x.json', data)}\n")
             (t / "mesh").mkdir()
@@ -95,7 +95,7 @@ class AnyCityTest(unittest.TestCase):
     know only PLATEAU's uro:buildingID, and found no building in a CityGML 1.0 city)."""
 
     def _city(self, t: Path, rule: dict) -> GitRepo:
-        repo = GitRepo(t)
+        repo = GitRepo(t, city=PLATEAU_CITY)
         (t / "4dcitygml.json").write_text(json.dumps({"building_id": rule}), encoding="utf-8")
         repo.run("add", "4dcitygml.json")
         return repo

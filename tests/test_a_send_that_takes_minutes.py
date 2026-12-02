@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from tests.support import REAL_HOLD_AWAKE, REPO_ROOT, load_app, runtime
+from tests.machine import require
+from tests.support import REAL_HOLD_AWAKE, REPO_ROOT, english_t, load_app, runtime
 
 SENTENCE = ('No answer came back from the editor. Your proposal may have been sent, or may still be on its way. '
             'Wait a few minutes and look under "My proposals" in the hub before you send it again.')
@@ -84,16 +84,14 @@ class TestTheComputerStaysAwake(unittest.TestCase):
 
 class TestASendWithoutAnAnswer(unittest.TestCase):
     def test_only_a_request_without_an_answer_is_called_so(self):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("Node.js is required")
+        node = require("node")
         common = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
         editor = (REPO_ROOT / "tools" / "attr_editor" / "editor.js").read_text(encoding="utf-8")
         stubs = """
 globalThis.window = globalThis;
 globalThis.addEventListener = () => {};
 globalThis.location = {search: ''};
-globalThis.t = (key, text) => text;
+""" + english_t("attr_editor") + """
 let answer;
 globalThis.fetch = async () => { if (!answer) throw new TypeError('Failed to fetch'); return answer; };
 """
@@ -125,9 +123,7 @@ globalThis.fetch = async () => { if (!answer) throw new TypeError('Failed to fet
 
 class TestWhileASendRuns(unittest.TestCase):
     def test_nothing_cancels_or_sends_again_and_leaving_asks_until_it_ends(self):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("Node.js is required")
+        node = require("node")
         editor = (REPO_ROOT / "tools" / "attr_editor" / "editor.js").read_text(encoding="utf-8")
         stubs = """
 globalThis.window = globalThis;

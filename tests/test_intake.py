@@ -9,17 +9,15 @@ from __future__ import annotations
 import contextlib
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
 
-from tests.support import REPO_ROOT, accounts
+from tests.repos import git
+from tests.support import REPO_ROOT, accounts, clone_author, on_path
 
-for _folder in (REPO_ROOT / "kit", REPO_ROOT / "kit" / "tests"):
-    if str(_folder) not in sys.path:
-        sys.path.insert(0, str(_folder))
+on_path("kit", "kit/tests")
 
 from fake_github import World  # noqa: E402
 from interfaces import handover_pull_request  # noqa: E402
@@ -36,10 +34,6 @@ TITLE = "Update building info: Storeys"
 TEXT = "## Change\n\nThe storeys, corrected.\n"
 
 
-def git(where, *args) -> str:
-    return subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, check=True).stdout.strip()
-
-
 def a_city(test, tmp: str) -> tuple:
     """(src, city, base): a proposer's clone with the branches `good` and `malformed`, each one commit on the
     city's main; the city as GitHub holds it (a bare repository); the commit of its main."""
@@ -50,11 +44,11 @@ def a_city(test, tmp: str) -> tuple:
     (src / "data" / "tex").mkdir()
     (src / "data" / "tex" / "old.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 64)
     git(src, "init", "-q", "-b", "main")
-    test.assertTrue(accounts.apply_clone_identity(src, "ann", 21))      # as the editors' clones have it: ann's noreply address
+    test.assertTrue(clone_author(src, "ann", 21))      # as the editors' clones have it: ann's noreply address
     git(src, "add", ".")
     git(src, "commit", "-qm", "initial")
     base = git(src, "rev-parse", "HEAD")
-    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(city)], check=True, capture_output=True)
+    git(tmp, "clone", "-q", "--bare", str(src), str(city))
     for branch, text in (("good", GML.format(n=3)), ("malformed", GML.format(n=3)[:-5])):
         git(src, "switch", "-q", "-c", branch, base)
         (src / "data" / "t.gml").write_text(text, encoding="utf-8")
@@ -80,7 +74,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, city, base = a_city(self, tmp)
             clone, out = Path(tmp, "intake"), Path(tmp, "out")
-            subprocess.run(["git", "clone", "-q", "--no-checkout", str(city), str(clone)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", "--no-checkout", str(city), str(clone))
 
             @contextlib.contextmanager
             def passes(_clone, got, checks=None):                  # the run on the issue, stood in for: it passes every commit
@@ -130,7 +124,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, city, base = a_city(self, tmp)
             clone = Path(tmp, "intake")
-            subprocess.run(["git", "clone", "-q", "--no-checkout", str(city), str(clone)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", "--no-checkout", str(city), str(clone))
 
             @contextlib.contextmanager
             def passes(_clone, got, checks=None):                  # the run on the issue, stood in for: it passes every commit
@@ -176,7 +170,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
                 git(src, "commit", "-qam", f"Update attributes (Function): 1 -> {value}\n\nBuilding: b1\nRights-Text: 2026-11-29")
                 heads[name] = git(src, "rev-parse", "HEAD")
             bare = Path(tmp, "bare.git")
-            subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", "--bare", str(src), str(bare))
             from scripts import val3dity_gate
             seen = []
             with mock.patch.object(val3dity_gate, "_validate_ids", lambda _bytes, _ids, _work, _crs, declared: seen.append(declared) or {}):
@@ -202,7 +196,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, city, base = a_city(self, tmp)
             runner = Path(tmp, "runner")                               # the runner's checkout of the city's main
-            subprocess.run(["git", "clone", "-q", str(city), str(runner)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", str(city), str(runner))
             w = World(REPO, received=issue_receiving.received, checks=intake.checks, city=str(runner))
             result = lambda number, head: handover_run.result(                                                           # noqa: E731
                 [(c["body"], c["user"]["login"], c["user"]["type"]) for c in w.admin.comments(REPO, number)], head)
@@ -232,7 +226,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, city, base = a_city(self, tmp)
             runner = Path(tmp, "runner")
-            subprocess.run(["git", "clone", "-q", str(city), str(runner)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", str(city), str(runner))
             w = World(REPO, received=issue_receiving.received, checks=intake.checks, city=str(runner))
             number, head = send(w, src, base, "removes")
             got = handover_run.result([(c["body"], c["user"]["login"], c["user"]["type"]) for c in w.admin.comments(REPO, number)], head)
@@ -240,7 +234,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
             self.assertIn(handover_run.NOTED, got["text"])
             self.assertIn("Changed file scope: data/tex/old.jpg: removed (nothing refers to it)", got["text"])
             clone, out, said = Path(tmp, "intake"), Path(tmp, "out"), []
-            subprocess.run(["git", "clone", "-q", "--no-checkout", str(city), str(clone)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", "--no-checkout", str(city), str(clone))
             intake.main(["show", str(number), "--out", str(out), "--clone", str(clone)], gh=w.reviewer, repo=REPO, say=said.append)
             self.assertIn("ALERT: removes data/tex/old.jpg", said)
             self.assertIn("NOTE: the city's checks note this in Changed file scope; it does not hold the proposal up:", said)
@@ -257,7 +251,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src, city, base = a_city(self, tmp)
             runner = Path(tmp, "runner")
-            subprocess.run(["git", "clone", "-q", str(city), str(runner)], check=True, capture_output=True)
+            git(tmp, "clone", "-q", str(city), str(runner))
             absent = {name: str(Path(tmp, "absent", name)) for name in judge_change.TOOLCHAIN}
             w = World(REPO, received=issue_receiving.received, checks=functools.partial(intake.checks, toolchain=absent), city=str(runner))
             number, head = send(w, src, base, "good")                       # what passes on a person's computer
@@ -275,7 +269,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         # the workflow's judging step names the toolchain's commands; an empty or missing name is left to the check to look for
         for set_, toolchain in (({"CITYGML_TOOLS": "/t/citygml-tools", "VAL3DITY_CMD": "/t/val3dity"},) * 2,
                                 ({"CITYGML_TOOLS": "", "PATH": os.environ["PATH"]}, {})):
-            with mock.patch.object(issue_run, "main") as started, mock.patch.object(intake.city_intake, "main") as command_line, \
+            with mock.patch.object(issue_run, "main") as started, mock.patch.object(city_intake, "main") as command_line, \
                     mock.patch.dict(os.environ, set_, clear=True):
                 intake.main(["run", "judge"])
             started.assert_called_once_with(["judge"], load=issue_intake.load, received=issue_receiving.received,
@@ -296,7 +290,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
     def test_the_commands_push_goes_out_as_the_api_account_by_a_helper_that_reads_the_token_where_git_runs(self):
         from shared import git_client
         seen = {}
-        with mock.patch.object(intake.city_intake, "main", lambda *_a, **_k: seen.update(net=git_client._prefix("r", True))):
+        with mock.patch.object(city_intake, "main", lambda *_a, **_k: seen.update(net=git_client._prefix("r", True))):
             intake.main(["list"])
         helper = [word for word in seen["net"] if word.startswith("credential.https://github.com.helper=")]
         self.assertEqual(len(helper), 1)
@@ -307,7 +301,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
     def test_the_entry_hands_in_the_declarations_one_reader(self):
         # how many people look is read by scripts/city_declaration.py; the kit takes the number from it
         from unittest import mock
-        with mock.patch.object(intake.city_intake, "main") as started:
+        with mock.patch.object(city_intake, "main") as started:
             intake.main(["list"])
         self.assertIs(started.call_args.kwargs["reviewers"], intake.reviewers)
         self.assertIs(started.call_args.kwargs["checks"], intake.checks)

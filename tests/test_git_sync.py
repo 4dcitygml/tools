@@ -5,57 +5,38 @@
 wall-clock cut-off, fail-open, never discard local work."""
 from __future__ import annotations
 
-import importlib.util
-import shutil
-import subprocess
 import sys
 import tempfile
-import time
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests import support  # noqa: F401  (puts tools/ on sys.path: git_sync imports runtime)
+from tests import support
+from tests.repos import AUTHOR, GitRepo, git
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("git_sync", REPO_ROOT / "tools" / "git_sync.py")
-gs = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(gs)
-
-GIT = shutil.which("git")
+gs = support.load_app("git_sync", "tools/git_sync.py")
 
 
-def git(*args, cwd):
-    return subprocess.run([GIT, *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
-
-
-@unittest.skipUnless(GIT, "git not available")
 class TestSyncMain(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         tmp = Path(self._tmp.name)
         self.up = tmp / "upstream.git"
-        work = tmp / "work"
-        git("init", "-q", "-b", "main", str(work), cwd=tmp)
-        git("config", "user.email", "t@example.invalid", cwd=work)
-        git("config", "user.name", "t", cwd=work)
-        (work / "a.txt").write_text("1\n")
-        git("add", "a.txt", cwd=work)
-        git("commit", "-q", "-m", "one", cwd=work)
-        git("clone", "-q", "--bare", str(work), str(self.up), cwd=tmp)
+        self.work = GitRepo(tmp / "work", files={"a.txt": "1\n"}).root
+        git(tmp, "clone", "-q", "--bare", str(self.work), str(self.up))
         self.clone = tmp / "clone"
-        git("clone", "-q", str(self.up), str(self.clone), cwd=tmp)
-        git("config", "user.email", "t@example.invalid", cwd=self.clone)
-        git("config", "user.name", "t", cwd=self.clone)
-        self.work = work
+        git(tmp, "clone", "-q", str(self.up), str(self.clone))
+        git(self.clone, "config", "user.name", AUTHOR[0])
+        git(self.clone, "config", "user.email", AUTHOR[1])
 
     def tearDown(self):
         self._tmp.cleanup()
 
     def _push(self, text):
         (self.work / "a.txt").write_text(text)
-        git("commit", "-qam", text, cwd=self.work)
-        git("push", "-q", str(self.up), "main", cwd=self.work)
+        git(self.work, "commit", "-qam", text)
+        git(self.work, "push", "-q", str(self.up), "main")
 
     def test_up_to_date_needs_no_fetch(self):
         result = gs.sync_main(self.clone, str(self.up), None)
@@ -66,11 +47,11 @@ class TestSyncMain(unittest.TestCase):
         result = gs.sync_main(self.clone, str(self.up), None)
         self.assertEqual(result["state"], "updated")
         self.assertEqual((self.clone / "a.txt").read_text(), "2\n")
-        self.assertEqual(result["head"], git("rev-parse", "HEAD", cwd=self.clone))
+        self.assertEqual(result["head"], git(self.clone, "rev-parse", "HEAD"))
 
     def test_diverged_upstream_is_followed(self):
         # practice repositories rewrite main; the local mirror follows (old state stays in reflog)
-        git("commit", "-q", "--allow-empty", "-m", "local drift", cwd=self.clone)
+        git(self.clone, "commit", "-q", "--allow-empty", "-m", "local drift")
         self._push("3\n")
         result = gs.sync_main(self.clone, str(self.up), None)
         self.assertEqual(result["state"], "updated")
@@ -82,6 +63,17 @@ class TestSyncMain(unittest.TestCase):
         result = gs.sync_main(self.clone, str(self.up), None)
         self.assertEqual(result["state"], "dirty")
         self.assertEqual((self.clone / "a.txt").read_text(), "my edit\n")
+
+    def test_the_clones_state_has_one_owner_and_the_sync_reads_it(self):
+        (self.clone / "b.txt").write_text("not tracked\n")
+        self.assertEqual(gs.runtime.clone_state(self.clone), {"branch": "main", "dirty": ["?? b.txt"], "tracked": False})
+        self._push("6\n")
+        self.assertEqual(gs.sync_main(self.clone, str(self.up), None)["state"], "updated")   # an untracked file does not stop it
+        (self.clone / "a.txt").write_text("my edit\n")
+        state = gs.runtime.clone_state(self.clone)
+        self.assertEqual((state["branch"], len(state["dirty"]), state["tracked"]), ("main", 2, True))
+        self._push("7\n")
+        self.assertEqual(gs.sync_main(self.clone, str(self.up), None)["state"], "dirty")
 
     def test_unreachable_upstream_is_offline_not_error(self):
         result = gs.sync_main(self.clone, str(self.clone.parent / "nope"), None)
@@ -122,9 +114,9 @@ class TestTheFetchedCommit(TestSyncMain):
     without errors="replace". It merges the commit ls-remote named and runs git through runtime."""
 
     def test_an_overwritten_fetch_head_does_not_matter(self):
-        old = git("rev-parse", "HEAD", cwd=self.clone)
+        old = git(self.clone, "rev-parse", "HEAD")
         self._push("newer")
-        new = git("rev-parse", "HEAD", cwd=self.work)
+        new = git(self.work, "rev-parse", "HEAD")
         real = gs._fetch
 
         def fetch_then_overwritten(root, url, sha, store=None, log=None):
@@ -133,7 +125,7 @@ class TestTheFetchedCommit(TestSyncMain):
             return got
         with patch.object(gs, "_fetch", fetch_then_overwritten):
             result = gs.sync_main(self.clone, str(self.up), None)
-        self.assertEqual((result["state"], git("rev-parse", "main", cwd=self.clone)), ("updated", new))
+        self.assertEqual((result["state"], git(self.clone, "rev-parse", "main")), ("updated", new))
 
     def test_one_runner(self):
         src = (Path(gs.__file__)).read_text(encoding="utf-8")
@@ -155,16 +147,87 @@ class TestCloneProgress(unittest.TestCase):
     def test_the_received_amount_is_gits_own(self):
         job = gs.CloneJob(lambda event, **p: event, lambda: [sys.executable, "-c", self.GIT_TALK], lambda: True)
         with tempfile.TemporaryDirectory() as t:
+            before = set(threading.enumerate())
             job.start("file:///nowhere", str(Path(t) / "dest"))
-            for _ in range(200):
-                if not job.running:
-                    break
-                time.sleep(0.05)
+            for clone in [c for c in threading.enumerate() if c not in before and c.name == "citygml-clone"]:
+                clone.join(30)                                 # the clone's own thread ends: no polling, no pause
+                self.assertFalse(clone.is_alive(), "the clone thread did not end within 30 s")
             state = job.state()
         self.assertTrue(state["done"], state)
         self.assertEqual(state["progress"], {"percent": 45, "received": "12.30 MiB"})
         self.assertNotIn("size_note", state["log"])   # no size claimed in advance
         self.assertEqual(state["log"][0], "start")
+
+
+class TestTheCloneTakesTheLatestFiles(unittest.TestCase):
+    """A city's clone takes every commit but only main's latest files; bringing it up to date later brings the new
+    files whole, so they are there when the city's copy is gone."""
+
+    def test_only_the_latest_files_arrive_and_updates_arrive_whole(self):
+        from tests.machine import require
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            work = GitRepo(tmp / "work", files={"a.txt": "1\n"})
+            first_blob = work.run("rev-parse", "HEAD:a.txt")
+            work.commit_text("2\n", "two", "a.txt")
+            up = tmp / "upstream.git"
+            git(tmp, "clone", "-q", "--bare", str(work.root), str(up))
+            git(up, "config", "uploadpack.allowFilter", "true")   # as GitHub's server does
+            job = gs.CloneJob(lambda event, **p: event, lambda: [require("git")], lambda: True)
+            before = set(threading.enumerate())
+            job.start(up.as_uri(), str(tmp / "clone"))
+            for clone in [c for c in threading.enumerate() if c not in before and c.name == "citygml-clone"]:
+                clone.join(30)
+                self.assertFalse(clone.is_alive(), "the clone thread did not end within 30 s")
+            self.assertTrue(job.state()["done"], job.state())
+            clone = tmp / "clone"
+            missing = git(clone, "rev-list", "--objects", "--missing=print", "HEAD").split()
+            self.assertIn(f"?{first_blob}", missing, "the first commit's file was downloaded: the clone is whole")
+            self.assertEqual(git(clone, "config", "--get", "remote.origin.partialclonefilter", check=False), "",
+                             "the clone keeps a filter, so a later fetch would leave the new files on the server")
+
+            work.commit_text("3\n", "three", "a.txt")
+            git(work.root, "push", "-q", str(up), "main")
+            git(clone, "config", "user.name", AUTHOR[0])
+            git(clone, "config", "user.email", AUTHOR[1])
+            self.assertEqual(gs.sync_main(clone, up.as_uri(), None)["state"], "updated")
+            up.rename(tmp / "gone.git")                                  # no later fetch can reach it any more
+            self.assertEqual((clone / "a.txt").read_text(), "3\n")
+            self.assertEqual(git(clone, "show", "HEAD:a.txt"), "3", "the update's file did not arrive whole")
+
+
+class TestOneGitProgram(unittest.TestCase):
+    """The tools name their git in one place (runtime.git_exe); the kit's and the scripts' own runners, kept for the
+    city's workflows, are handed the same program, under both names the scripts are imported by."""
+
+    def runners(self):
+        import repo_git
+        from scripts import repo_git as scripts_repo_git
+        from shared import git_client
+        return [git_client.EXE, repo_git.EXE, scripts_repo_git.EXE]
+
+    def test_the_kit_and_the_scripts_run_the_tools_git(self):
+        with tempfile.TemporaryDirectory() as d:
+            bundled = Path(d) / "PortableGit" / "cmd" / ("git.exe" if gs.runtime.WINDOWS else "git")
+            bundled.parent.mkdir(parents=True)
+            bundled.write_text("")
+            try:
+                with patch.object(gs.runtime, "SHARED_DIR", Path(d)):
+                    support.reset_git(gs.runtime)
+                    self.assertEqual(self.runners(), [str(bundled)] * 3)
+            finally:
+                support.reset_git(gs.runtime)
+        self.assertEqual(self.runners(), [gs.runtime.git_exe() or "git"] * 3)
+
+    def test_without_git_no_program_is_started_and_the_callers_answer_as_before(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(gs.runtime, "git_exe", return_value=None), \
+                patch.object(gs.runtime.subprocess, "run", side_effect=AssertionError("a program was started")) as run:
+            with self.assertRaises(FileNotFoundError):
+                gs.runtime.git(d, "status")
+            self.assertEqual(gs.runtime.git_output(d, "status"), "", "git_output answers '' without git")
+            self.assertFalse(gs.origin_to_city(d, "https://github.com/city/data"), "origin_to_city changes nothing without git")
+            run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

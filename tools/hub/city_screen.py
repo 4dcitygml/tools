@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import posixpath
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -25,37 +26,42 @@ import runtime
 import accounts
 import building_identity
 import city_declaration
+import diff_citygml   # how the city's checks compare buildings: the item table
 import intake
 from interfaces import handover_pull_request
 from issue_stage import issue_intake, issue_receiving, issue_screen, issue_showing
-from shared.gh_client import GitHubError
-from shared import git_client
-import repo_git        # scripts/ (the modules CI shares; runtime puts the folder on the path)
+from shared.gh_client import GitHubBusy, GitHubError
+from shared import git_client   # its git program is handed over by runtime.git_exe
 import texture_check   # what an image is: its one owner
 from shared.git_client import blob
-
-repo_git.use(runtime.git_exe() or "git")
-git_client.use(runtime.git_exe() or "git")   # the tools' own git where they ship one (a bare `git` is not on a Windows computer's PATH)
 tr = runtime.translator("hub")   # server-generated text of the hub in the display language
 _SCREEN_LOCK = threading.RLock()  # its calls fill the store of what was received: one at a time; every read and write of the store (`_screen_kept`) holds it too
 HISTORY = 20                     # how many commits of a building's history are shown
 GEOMETRY = ("coords", "height", "base", "lod1top", "lod2", "tex")      # what of a building's model is its shape and textures
 EARTH = "https://earth.google.com/web/@{at},0a,300d,35y,0h,60t,0r"      # Google Earth Web at the building: a tilted view from above, 300 m away, no ground height known
+ITEMS = 200                      # buildings the item table shows at most; the line changes show the rest
+STEP = re.compile(r"/(@?)([^/\[]*)(?:\[@name=(.*?)\])?(?:\[(\d+)\])?(?=/|$)", re.S)      # a step of diff_citygml's path: /@uom, /tag, /tag[@name=x], /tag[2]
+
+
+def item_name(path: str, label) -> str:
+    """The name of an item of diff_citygml's `path`, its tags named by `label`: a generic attribute by its own name, a repeated element
+    with its number, a tag that only repeats the one above it (CityGML's property and its type) left out. A path that cannot be
+    read so stands as it is."""
+    steps, names, above = list(STEP.finditer(path)), [], ""
+    if "".join(step[0] for step in steps) != path:
+        return path
+    for at, tag, name, index in (step.groups() for step in steps):
+        if tag.lower() != above.lower() or name:
+            names.append((f"({tag})" if at else name or label(tag)) + (f" ({int(index) + 1})" if index else ""))
+        above = tag
+    return " / ".join(names)
 
 
 def attr_editor_module():
     """The attribute editor, bundled next to the hub (imported on first use: the screen borrows its
-    attribute names and its 3D model of a building)."""
+    3D model of a building)."""
     from attr_editor import app
     return app
-
-
-def attribute_labels() -> dict[str, str]:
-    """Display names of attributes: the attribute editor's dictionary, the one owner."""
-    try:
-        return {str(k): str(v) for k, v in attr_editor_module().LABELS.items()}
-    except Exception:   # a broken editor module must not stop the hub
-        return {}
 
 
 class Screen:
@@ -67,10 +73,9 @@ class Screen:
         token, login = self._session.github_login()
         nwo = runtime.upstream_nwo(getattr(self, "root", None))
         if not nwo:
-            raise RuntimeError(tr("hub.err_no_city", "This copy of the city data does not name its city (4dcitygml.json repo). "
-                                  "Open your copy of that city's data, or make a new one from the setup screen."))
+            raise RuntimeError(tr("hub.err_no_city"))
         if not token or not login:
-            raise RuntimeError(tr("hub.err_connect_first", "Connect to GitHub first"))
+            raise RuntimeError(tr("hub.err_connect_first"))
         return self.kit_github(token), login, nwo
 
     def _of_the_city(self) -> tuple:
@@ -83,7 +88,7 @@ class Screen:
                 raise
             of_the_city = False
         if not of_the_city:
-            raise RuntimeError(tr("hub.screen_not_of_the_city", "This screen is where the city's people look at proposals and give their OK. Only people who may write to the city's repository can use it; everyone else can read the proposals on GitHub, as issues of the city's repository."))
+            raise RuntimeError(tr("hub.screen_not_of_the_city"))
         return gh, login, nwo
 
     def screen_entry(self) -> dict:
@@ -105,7 +110,7 @@ class Screen:
             done = runtime.git(None, "clone", "--bare", "--no-tags", "-q", f"https://github.com/{nwo}.git", str(path),
                                net=True, store=accounts.store_for(self._session.login))
             if done.returncode:
-                raise RuntimeError(tr("hub.screen_clone_failed", "The city data could not be fetched for the screen: {why}",
+                raise RuntimeError(tr("hub.screen_clone_failed",
                                       why=done.stderr.strip()))
         return str(path)
 
@@ -156,6 +161,32 @@ class Screen:
         shown, _clone = self._screen_kit(number, issue_screen.content)
         return {"ok": True, **shown, "building": next(iter(building_identity.trailer_buildings(building_identity.trailers(shown["message"]))), "")}
 
+    def screen_items(self, number: int) -> dict:
+        """The item table: of each building the commit touches, the items whose values differ from its parent's, as the city's
+        checks compare them (diff_citygml, of the commit's own files: never the proposer's words). A repeated element is told
+        apart by its name where it has one (a generic attribute's), else by its place; the shape is one row: whether it changed.
+        At most ITEMS buildings (`more`: how many are left out); `unread`: the files that are no CityGML that can be read. The files
+        are read here, after the kit's call and outside _SCREEN_LOCK: `sources` holds them as bytes of their own."""
+        sources, _clone = self._screen_kit(number, issue_screen.sources)
+        try:
+            label = attr_editor_module().ui_label
+        except Exception:   # noqa: BLE001  a broken editor module: the tags are the names
+            label = str
+        buildings, unread = [], []
+        for path, before, after in sources["data"]:
+            try:
+                old, new = diff_citygml.load_buildings(before), diff_citygml.load_buildings(after)
+            except Exception:   # noqa: BLE001  a sender's file, or its parent, that is no CityGML: said, and the line changes show it
+                unread.append(issue_showing.shown(path, line=True))
+                continue
+            for entry in diff_citygml.diff_maps(old, new)["buildings"]:
+                (was, was_shape), (now, now_shape) = old.get(entry.get("old_id", entry["id"]), ({}, None)), new.get(entry["id"], ({}, None))
+                rows = [{"item": "gml:id", "was": entry["old_id"], "now": entry["id"]}] if "old_id" in entry else []
+                rows += [{"item": item_name(diff["path"], label), "was": diff["old"] or "", "now": diff["new"] or ""} for diff in diff_citygml.attribute_diffs(was, now)]
+                buildings.append({"id": issue_showing.shown(entry["id"], line=True), "shape": was_shape != now_shape,
+                                  "rows": [{key: issue_showing.shown(value, line=key == "item") for key, value in row.items()} for row in rows]})
+        return {"ok": True, "head": sources["head"], "buildings": buildings[:ITEMS], "more": max(0, len(buildings) - ITEMS), "unread": unread}
+
     def screen_history(self, number: int) -> dict:
         """The commits of the city's data that name the building in a `Building:` trailer (the proposal's, else the one it says it is about), newest first."""
         sources, _clone = self._screen_kit(number, issue_screen.sources)
@@ -180,6 +211,8 @@ class Screen:
             with self._git_as_account():
                 done = issue_screen.act(gh, nwo, self._intake_clone(nwo), number, action, reviewed=str(body.get("reviewed") or ""), kept=self._screen_kept,
                                         answers={str(name): str(value) for name, value in (body.get("answers") or {}).items()}, checks=intake.checks, reviewers=intake.reviewers)
+        except GitHubBusy:   # the hub's one sentence for it (app.github_busy)
+            raise
         except Exception as exc:   # noqa: BLE001  the kit's refusals and GitHub's answers end in a sentence the screen shows
             raise ValueError(issue_screen.told(exc)) from None
         return {"ok": True, **done, "outcome": self._outcome(action, done)}
@@ -189,6 +222,8 @@ class Screen:
         gh, _login, nwo = self._of_the_city()
         try:
             note = issue_intake.let_go(gh, nwo, number, int(body.get("pull") or 0))
+        except GitHubBusy:
+            raise
         except Exception as exc:   # noqa: BLE001  as screen_action: a sentence the screen shows
             raise ValueError(issue_screen.told(exc)) from None
         return {"ok": True, "note": note}
@@ -211,7 +246,7 @@ class Screen:
         with _SCREEN_LOCK:
             kept = issue_screen.find(self._screen_kept, number)
             if kept is None or kept["head"] != sources["head"]:      # an action took the proposal's entry away meanwhile: nothing to show of it
-                raise ValueError(tr("hub.err_bad_tile", "Unknown tile"))
+                raise ValueError(tr("hub.err_bad_tile"))
             if "views" in kept:
                 return kept["views"]
         tile, gid, sides = sources["tile"], sources["gid"], {}
@@ -236,7 +271,7 @@ class Screen:
                         pass
         shape = lambda side: {k: sides[side]["model"].get(k) for k in GEOMETRY}      # noqa: E731
         compare = len(sides) == 2 and (shape("before") != shape("after") or sources["images"])
-        view = lambda side, role: f"/review-viewer.html?" + urlencode({"tile": tile, "bid": gid, "from": f"/api/screen/{number}/{side}", **({"compare": role} if role else {})})   # noqa: E731
+        view = lambda side, role: "/viewer.html?" + urlencode({"tile": tile, "bid": gid, "from": f"/api/screen/{number}/{side}", **({"compare": role} if role else {})})   # noqa: E731
         shown_sides = ("before", "after") if compare else tuple(side for side in ("after", "before") if side in sides)[:1]
         center = next((sides[side]["model"].get("center") for side in ("after", "before") if side in sides), None)
         coordinates = f"{center[0]},{center[1]}" if isinstance(center, list) and len(center) == 2 else ""
@@ -245,7 +280,7 @@ class Screen:
                  "googleMapsEmbedUrl": "https://maps.google.com/maps?" + urlencode({"q": coordinates, "z": "20", "t": "k", "output": "embed"}) if coordinates else ""}
         with _SCREEN_LOCK:
             if issue_screen.find(self._screen_kept, number) is not kept:      # the commit changed while the views were made: they are of the old one
-                raise ValueError(tr("hub.err_bad_tile", "Unknown tile"))
+                raise ValueError(tr("hub.err_bad_tile"))
             kept.update(tile=tile, gid=gid, base=sources["base"], clone=clone, pictures=sources["pictures"], sides=sides, views=views)
         return views
 
@@ -253,14 +288,14 @@ class Screen:
         with _SCREEN_LOCK:
             kept = issue_screen.find(self._screen_kept, number)
             if side not in (kept or {}).get("sides", {}):
-                raise FileNotFoundError(tr("hub.err_bad_tile", "Unknown tile"))
+                raise FileNotFoundError(tr("hub.err_bad_tile"))
             return kept
 
     def screen_model(self, number: int, side: str, tile: str, gid: str) -> dict:
         """The building's model of one side of a proposal that the screen has shown, and nothing else."""
         kept = self._screen_side(number, side)
         if (tile, gid) != (kept["tile"], kept["gid"]):
-            raise ValueError(tr("hub.err_bad_building_id", "Invalid building identifier"))
+            raise ValueError(tr("hub.err_bad_building_id"))
         return kept["sides"][side]["model"]
 
     def screen_picture(self, number: int, side: str, path: str) -> tuple[bytes, str]:
@@ -270,10 +305,10 @@ class Screen:
         name = posixpath.normpath(posixpath.join(kept["sides"][side]["dir"], path))
         folder = kept["sides"][side]["dir"].rstrip("/")
         if path.startswith("/") or ".." in Path(path).parts or not texture_check.is_image(path) or not (not folder or name.startswith(folder + "/")):      # whole path components
-            raise ValueError(tr("hub.err_not_appearance", "Only facade images can be fetched"))
+            raise ValueError(tr("hub.err_not_appearance"))
         if side == "after" and name in kept["pictures"]:
             return kept["pictures"][name], runtime.media_type(name)
         try:
             return blob(kept["clone"], f"{kept['base']}:{name}"), runtime.media_type(name)
         except ValueError:
-            raise FileNotFoundError(tr("hub.err_appearance_missing", "Facade image not found")) from None
+            raise FileNotFoundError(tr("hub.err_appearance_missing")) from None

@@ -3,20 +3,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Language pack loading and HTML injection (shared by hub, attribute editor, and texture editor).
 
-Design (plan doc §5.1c):
-- **Overlay approach**: the page's source text (strings in the source) is served
-  as-is, and only keys matched by the selected language's catalog are replaced.
-  If the catalog is missing/broken, fall back to the source text (never block display)
-- Catalogs live at `catalogs/<app>/<lang>.json`: a flat dict of key -> display string
+Design:
+- The catalogs hold every text, English included: `catalogs/<app>/<lang>.json`, a flat dict of
+  key -> display string, each language laid over en (and the app's over common). A text written
+  next to its key in the code is a placeholder the catalog always wins over; a key missing from
+  the catalogs is an error tests/test_i18n.py finds, shown as the key, never blocking display
 - Replacement targets are (1) elements with `data-i18n` / `data-i18n-title` /
-  `data-i18n-placeholder` attributes, (2) `t(key, default text[, params])` calls
-  in JS. params is a substitution dict for `{name}` placeholders
-  (e.g. t('x.files', '{n} files', {n: 3})).
+  `data-i18n-placeholder` attributes, (2) `t(key[, default text][, params])` calls in JS.
+  params is a substitution dict for `{name}` placeholders (e.g. t('x.files', {n: 3})).
   Plural inflection is not handled (single form only; adjust wording in the catalog)
 - Language resolution: env var CITYGML_LANG -> config file "lang" -> OS locale -> en
-
-The source text is English (flipped in Wave 2). ja/de are overlays; the en catalog
-is kept as the fallback base layer for de etc. and as a "same as source" reference table.
 """
 from __future__ import annotations
 
@@ -27,7 +23,6 @@ from pathlib import Path
 
 CATALOG_DIR = Path(__file__).resolve().parent / "catalogs"
 SUPPORTED = ("en", "ja", "de")   # the one list of the languages the tools speak (build_bundle and tests read it)
-SOURCE_LANG = "en"  # Language of the source text (flipped from ja in Wave 2)
 
 # Keys start lowercase; camelCase is allowed after that because label.* keys
 # embed CityGML localnames verbatim (e.g. label.storeysAboveGround).
@@ -59,12 +54,10 @@ def resolve_lang(config_lang: str | None = None) -> str:
 
 
 def load_catalog(app: str, lang: str) -> dict:
-    """Return the catalog for the given language. Empty for the source language (keep source text). Layered on top of en,
-    the app's own catalog over the texts every screen shares (catalogs/common: tools/common.js)."""
-    if lang == SOURCE_LANG:
-        return {}
+    """Return the catalog for the given language, laid over en, the app's own catalog over the texts every screen shares
+    (catalogs/common: tools/common.js)."""
     merged: dict = {}
-    for name, layer in [(n, l) for n in ("common", app) for l in (("en", lang) if lang != "en" else ("en",))]:
+    for name, layer in [(n, l) for n in ("common", app) for l in dict.fromkeys(("en", lang))]:
         p = CATALOG_DIR / name / f"{layer}.json"
         if not p.is_file():
             continue
@@ -78,8 +71,9 @@ def load_catalog(app: str, lang: str) -> dict:
     return merged
 
 
-def translate(app: str, key: str, default: str, lang: str, **params) -> str:
-    """Translate server-generated (Python) text. Falls back to default if missing from/broken catalog.
+def translate(app: str, key: str, default: "str | None" = None, lang: str = "en", **params) -> str:
+    """Translate server-generated (Python) text: the catalog's, else `default` (a placeholder while the code still
+    carries one), else the key itself.
 
     - lang: the caller's (runtime.tr: the display language, ui_lang(), or the city's for repository
       text; V8: translate resolved one of its own, without the settings file)
@@ -87,9 +81,10 @@ def translate(app: str, key: str, default: str, lang: str, **params) -> str:
     - Fail-open: catalog problems never block text display
     """
     try:
-        s = load_catalog(app, lang).get(key, default)
-    except (ValueError, OSError, json.JSONDecodeError):
-        s = default
+        s = load_catalog(app, lang).get(key)
+    except (ValueError, OSError):       # json.JSONDecodeError is a ValueError
+        s = None
+    s = s if s is not None else default if default is not None else key
     for k, v in params.items():
         s = s.replace("{" + k + "}", str(v))
     return s
@@ -98,8 +93,9 @@ def translate(app: str, key: str, default: str, lang: str, **params) -> str:
 # Injected apply script. Pages only need to use data-i18n attributes or t().
 _APPLY_JS = """
 window.t = function (key, dflt, params) {
+  if (typeof dflt === 'object' && dflt !== null) { params = dflt; dflt = undefined; }
   var v = (window.I18N || {})[key];
-  var s = (v === undefined) ? dflt : v;
+  var s = (v !== undefined) ? v : (dflt !== undefined) ? dflt : key;
   if (params) {
     for (var k in params) s = s.split('{' + k + '}').join(params[k]);
   }

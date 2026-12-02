@@ -73,7 +73,8 @@ def _stub(author, body: str, login) -> bool:
 
 def _stands(receipt: int, issue: dict, comments, ask, now: "float | None" = None, city=None) -> "tuple[dict, bool]":
     """(how an issue stands, whether it is a row of the proposer's list), of what GitHub answered about it (`issue` holds its body,
-    author, state, creation time and TIED; `ask` as handover_pull_request.ours takes it). The state is handover_run.stands, the one owner.
+    author, state, creation time and TIED; `ask` as handover_pull_request.ours takes it). The state is handover_run.stands, the one owner, except
+    for an issue that is no row (handover_run.is_a_row: closed, with nothing taken up or found): `dropped`, never one that waits.
     `comments` are (text, what its writer is to the repository, its writer's login, its writer's kind, its last editor), in order; one that someone other than its writer edited last counts for nothing. "commit" is the
     commit the run judged, which is the one that was sent: said once the run has answered. A return counts when its writer is of the city by what
     the comment says of them and, where `city` (`_city`) can say it, may write to the repository: the intake's test, and never the proposer's own."""
@@ -92,12 +93,12 @@ def _stands(receipt: int, issue: dict, comments, ask, now: "float | None" = None
     outcome = got and got["outcome"]
     ours = handover_pull_request.ours(receipt, issue, ask)        # every page of them: the city's may stand on any
     pull = ours[-1] if ours else None
-    status = handover_run.stands(pull=pull and pull["state"], returned=handed_back is not None, unfinished=waiting, outcome=outcome,
-                                 created=issue.get("createdAt") or "", now=now)
+    row = handover_run.is_a_row(closed=issue.get("state") == "CLOSED", pull=pull and pull["state"], returned=handed_back is not None, outcome=outcome)
+    status = "dropped" if not row else handover_run.stands(pull=pull and pull["state"], returned=handed_back is not None, unfinished=waiting,
+                                                           outcome=outcome, created=issue.get("createdAt") or "", now=now)
     facts = {"commit": got["head"]} if got and got["head"] else {}
     facts |= {"pull_request": pull["url"]} if pull else {}
     facts |= {"reason": handed_back, "reason_codes": codes} if status == "returned" else {"reason": got["text"]} if status == "failed" else {}
-    row = handover_run.is_a_row(closed=issue.get("state") == "CLOSED", pull=pull and pull["state"], returned=handed_back is not None, outcome=outcome)
     return _said(status, **facts), row
 
 

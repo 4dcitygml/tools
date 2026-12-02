@@ -9,18 +9,15 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 import types
 import unittest
 from unittest.mock import patch
 
-from tests.support import TOKYO, TempHome, kit_fake, load_app, runtime
+from tests.support import TOKYO, TempHome, kit_fake, load_app, on_path, runtime
 
 hub = load_app("hub_city_screen_app", "tools/hub/app.py")
 screen = hub.city_screen
-for folder in (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kit", "tests"),):
-    if folder not in sys.path:
-        sys.path.insert(0, folder)
+on_path("kit", "kit/tests")
 from issue_stage import issue_intake  # noqa: E402
 from shared import git_client  # noqa: E402
 from intake_world import REPO, Intake  # noqa: E402  (the kit's world: a proposer's and the city's hands)
@@ -55,7 +52,7 @@ class TestCityScreen(unittest.TestCase):
         self.screen = FakeScreen(self.world, self.world.reviewer)
         self.patches = [patch.object(runtime, "upstream_nwo", lambda _root=None: REPO),
                         patch.object(screen.issue_screen.issue_receiving, "report",
-                                     lambda _clone, got, _checks=None: report_of(head=got["head"], texts=[("city/a.gml", "<n>Old</n>", "<n>New</n>")],
+                                     lambda _clone, got, _checks=None: report_of(head=got["head"], texts=[("city/a.gml", [("<n>Old</n>", "<n>New</n>")])],
                                                                                  facts={"message": "Update\n\nBuilding: 13101-bldg-1\n"})),
                         patch.object(screen.issue_screen.issue_receiving, "declared", lambda _clone, reviewers: reviewers('{"proposal_reviewers": 3}')),
                         patch.object(screen.Screen, "_intake_clone", lambda _self, _nwo: "the-intake-clone")]
@@ -115,7 +112,7 @@ class TestCityScreen(unittest.TestCase):
         self.assertEqual(head["url"], f"https://github.com/{REPO}/issues/{number}")
         content = self.screen.screen_content(number)
         self.assertEqual((content["building"], content["needed"]), ("13101-bldg-1", 3))      # the trailer of the commit's message
-        self.assertEqual(content["changes"][0]["now"], "<n>New</n>")
+        self.assertEqual(content["changes"], [{"path": "city/a.gml", "places": [("<n>Old</n>", "<n>New</n>")]}])     # by place, before beside after
         log = "a" * 40 + "\x1f2026-05-01T10:00:00+00:00\x1fBob\x1fFix storeys\x1fFix storeys\n\nBuilding: 13101-bldg-1\n\x1e"
         log += "b" * 40 + "\x1f2026-04-01T10:00:00+00:00\x1fCy\x1fOther\x1fOther\n\nBuilding: 13101-bldg-10\n\x1e"       # another building: not it
         with patch.object(runtime, "git_output", lambda root, *args, timeout=60: log):
@@ -211,6 +208,59 @@ class TestCityScreen(unittest.TestCase):
         for bad in ("../../secret.png", "/etc/passwd.png", "tex/a.gml", "tex/../../x.jpg"):
             with self.assertRaisesRegex(ValueError, "Only facade images"):
                 self.screen.screen_picture(number, "after", bad)
+
+    @staticmethod
+    def gml(height, names, x="0", bid="B1"):
+        generic = "".join(f'<gen:stringAttribute name="{name}"><gen:value>{value}</gen:value></gen:stringAttribute>' for name, value in names)
+        return (f'<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" xmlns:bldg="http://www.opengis.net/citygml/building/2.0" '
+                f'xmlns:gen="http://www.opengis.net/citygml/generics/2.0" xmlns:gml="http://www.opengis.net/gml"><core:cityObjectMember>'
+                f'<bldg:Building gml:id="{bid}">{generic}<bldg:measuredHeight uom="m">{height}</bldg:measuredHeight>'
+                f'<bldg:lod0RoofEdge><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>'
+                f'<gml:posList>{x} 0 0 1 0 0 1 1 0 {x} 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>'
+                f'</gml:MultiSurface></bldg:lod0RoofEdge></bldg:Building></core:cityObjectMember></core:CityModel>').encode()
+
+    def items_of(self, before: "bytes | None", after: "bytes | None") -> dict:
+        """The item table (screen_items) of a proposal whose CityGML file is `before` in the parent and `after` in the commit."""
+        number = self.world.post(self.world.ann, blob(4000))
+        report = lambda _clone, got, _checks=None: report_of(head=got["head"], facts={"message": "m"}, texts=[("city/a.gml", [("the proposer's", "own words")])],   # noqa: E731
+                                                              data=[("city/bldg/T1.gml", before, after), ("city/bldg/no.gml", b"<not xml", b"<still not")])
+        with patch.object(screen.issue_screen.issue_receiving, "report", report), \
+                patch.object(screen, "attr_editor_module", lambda: types.SimpleNamespace(ui_label=lambda tag: tag.upper())):
+            return self.screen.screen_items(number)
+
+    def test_the_item_table_compares_the_commits_own_buildings_by_name_where_an_element_has_one_and_the_shape_in_one_row(self):
+        gml = self.gml
+        found = self.items_of(gml("10", [("a", "1"), ("b", "2")]), gml("12.0", [("new", "0"), ("a", "1"), ("b", "3")]))
+        self.assertEqual(found["head"], commit_id(blob(4000)))
+        self.assertEqual(found["buildings"], [{"id": "B1", "shape": False, "rows": [                  # one inserted before the others moves nothing
+            {"item": "MEASUREDHEIGHT", "was": "10", "now": "12.0"},
+            {"item": "b / VALUE", "was": "2", "now": "3"},
+            {"item": "new / VALUE", "was": "", "now": "0"}]}])
+        self.assertEqual(self.items_of(gml("10", []), gml("10.0", [], x="0.5"))["buildings"], [{"id": "B1", "shape": True, "rows": []}])   # the shape: whether, no detail
+        added = self.items_of(None, gml("9", [], bid="B2"))["buildings"]
+        self.assertEqual(added, [{"id": "B2", "shape": True, "rows": [{"item": "MEASUREDHEIGHT", "was": "", "now": "9"}, {"item": "MEASUREDHEIGHT / (uom)", "was": "", "now": "m"}]}])
+        renamed = self.items_of(gml("9", []), gml("9", [], bid="B3"))["buildings"]
+        self.assertEqual(renamed, [{"id": "B3", "shape": False, "rows": [{"item": "gml:id", "was": "B1", "now": "B3"}]}])
+        same = self.items_of(gml("9", []), gml("9", []))
+        self.assertEqual((same["buildings"], same["more"]), ([], 0))                                   # nothing changed
+        self.assertEqual(same["unread"], ["city/bldg/no.gml"])                                          # a file that is no CityGML is named, not passed by
+
+    def test_a_name_with_a_slash_or_a_value_of_several_lines_is_shown_as_it_stands(self):
+        found = self.items_of(self.gml("9", [("a/b", "x")]), self.gml("9", [("a/b", "x\ny")]))
+        self.assertEqual(found["buildings"][0]["rows"], [{"item": "a/b / VALUE", "was": "x", "now": "x\ny"}])
+        self.assertEqual(screen.item_name("/odd[@name=a\nb]/[x", str), "/odd[@name=a\nb]/[x")      # a path that cannot be read stands as it is
+
+    def test_the_item_table_shows_the_first_buildings_and_says_how_many_more(self):
+        member = lambda height, bid: b"<core:cityObjectMember>" + self.gml(height, [], bid=bid).split(b"<core:cityObjectMember>")[1].split(b"</core:CityModel>")[0]   # noqa: E731
+        many = lambda height: self.gml(height, []).replace(b"</core:CityModel>", member(height, "B2") + member(height, "B3") + b"</core:CityModel>")   # noqa: E731
+        with patch.object(screen, "ITEMS", 2):
+            found = self.items_of(many("9"), many("10"))
+        self.assertEqual(([b["id"] for b in found["buildings"]], found["more"]), (["B1", "B2"], 1))
+
+    def test_an_item_is_named_by_its_tags_a_generic_attribute_by_its_own_name_a_repeated_one_by_its_number(self):
+        label = {"buildingDetailAttribute": "Details", "totalFloorArea": "Floor area"}.get
+        self.assertEqual(screen.item_name("/buildingDetailAttribute/BuildingDetailAttribute/totalFloorArea[1]", lambda tag: label(tag, tag)), "Details / Floor area (2)")
+        self.assertEqual(screen.item_name("/stringAttribute[@name=a]b]/value/@uom", str), "a]b / value / (uom)")
 
     def test_an_action_runs_the_kits_function_with_the_accounts_credentials_alone_and_says_what_it_did(self):
         seen = {}

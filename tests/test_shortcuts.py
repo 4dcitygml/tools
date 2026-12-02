@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import os
 import plistlib
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.citygml import PNG_1PX
+from tests.machine import only_on, require
 from tests.support import TempHome, load_app, runtime
 
 sc = load_app("shortcuts", "tools/shortcuts.py")
@@ -50,7 +51,7 @@ class TestLauncherCopy(unittest.TestCase):
             self.assertEqual(target.read_text(), "#!/bin/bash\necho new\n")   # kept in line with the installed version
 
 
-@unittest.skipUnless(sys.platform == "darwin", "macOS bundle")
+@only_on("macos", "a macOS .app bundle")
 class TestMacApp(unittest.TestCase):
     def test_bundle_embeds_city_not_clone_path(self):
         with TempHome() as tmp:
@@ -68,14 +69,10 @@ class TestMacApp(unittest.TestCase):
             self.assertNotIn("CFBundleIconFile", info)                              # no logo given → no icon, still valid
 
     def test_bundle_gets_an_icon_from_a_png_logo(self):
-        if not (sc.shutil.which("sips") and sc.shutil.which("iconutil")):
-            self.skipTest("sips/iconutil missing")
+        require("sips"), require("iconutil")
         with TempHome() as tmp:
             logo = tmp / "logo.png"
-            # a minimal valid PNG (1x1) is enough for sips to scale
-            logo.write_bytes(bytes.fromhex(
-                "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0300"
-                "06fd02fe0a3f0f7c0000000049454e44ae426082"))
+            logo.write_bytes(PNG_1PX)   # a minimal valid PNG (1x1) is enough for sips to scale
             tools = runtime.tools_dir(); tools.mkdir(parents=True)
             app = sc.create_mac_app(tools, "Demo", "o/r", logo=logo, sign=False)
             info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())

@@ -19,6 +19,7 @@ import pytest
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
 import bounded  # noqa: E402
+from kit_machine import listed_skip  # noqa: E402
 from interfaces import handover_issue as fmt  # noqa: E402
 from interfaces import handover_pull_request as pr  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
@@ -124,12 +125,7 @@ def test_the_words_github_acts_on_are_known_by_the_one_owner_of_closing_keywords
         assert not pr.mentions(text), text                                              # an @ inside an address or a link is no mention
     assert [pr.mentions(text) for text in ("@ann", "hi (@org/team)", "a @b", "ann@example.invalid", "@@x", "mail me @ noon", "@", "\u7406@\u7531")] \
         == [True, True, True, False, False, False, False, False]
-    bounded.within(30, __name__, "closing_keywords_are_found_in_linear_time")
-
-
-def closing_keywords_are_found_in_linear_time():
-    for text in ("close " + " " * 65000 + ":x", "close " * 10000 + "#1".replace("#", "x"), "fixes " + "a/" * 30000):
-        pr.closes_an_issue(text)
+    # that closes_an_issue reads a stranger's text in linear time is held by test_handover_run.py (the readers of a text that a stranger wrote)
 
 
 def test_what_a_stranger_writes_is_read_in_linear_time():
@@ -366,7 +362,7 @@ def test_the_toolss_login_pattern_accepts_what_the_kits_rule_accepts():
     try:
         accounts = importlib.import_module("accounts")
     except ImportError:
-        pytest.skip("the tools' accounts are not beside the kit here")
+        listed_skip(f"{__name__}.test_the_toolss_login_pattern_accepts_what_the_kits_rule_accepts")
     finally:
         sys.path.remove(parent)
     def takes(login) -> bool:

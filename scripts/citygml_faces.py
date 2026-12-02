@@ -87,11 +87,13 @@ def textures(root, ns: dict):
                 yield img, (target.get("uri") or "").lstrip("#"), target
 
 
-def texture_rings(root, ns: dict) -> "tuple[dict, dict]":
+def texture_rings(root, ns: dict, by_ring: "dict | None" = None, by_poly: "dict | None" = None) -> "tuple[dict, dict]":
     """Every ParameterizedTexture's coordinates: by ring id {ring: {"img", "uv"}}, and by target
-    polygon {polygon: {"img", "uv"}} for data whose rings carry no id (the first listed ring)."""
+    polygon {polygon: {"img", "uv"}} for data whose rings carry no id (the first listed ring).
+    Given the two dicts, adds to them: a stream reads one texture at a time, in file order."""
     app = ns["app"]
-    by_ring, by_poly = {}, {}
+    by_ring = {} if by_ring is None else by_ring
+    by_poly = {} if by_poly is None else by_poly
     for img, pid, target in textures(root, ns):
         for coords in target.iter(f"{{{app}}}textureCoordinates"):
             try:

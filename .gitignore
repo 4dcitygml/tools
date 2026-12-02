@@ -10,3 +10,6 @@ venv/
 dist/
 build/
 plugins/citydb-sync/build/
+# the bundled browser libraries keep their packages' own folder names
+!tools/vendor/*/build/
+!tools/vendor/*/dist/

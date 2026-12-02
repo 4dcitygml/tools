@@ -83,7 +83,7 @@ def test_a_received_proposal_is_put_before_a_person(tmp_path):
              "files": [{"status": "M", "path": "citygml/a.gml", "size": 4000}, {"status": "A", "path": "citygml/tex/new.jpg", "size": 3}]}
     raw = b"tree " + b"c" * 40 + b"\nauthor Ann <a> 1764288000 +0900\n\nUpdate textures: G1\n\0after a NUL \xff\n"
     report = {"head": "a" * 40, "base": "b" * 40, "facts": facts, "commit": raw, "dates": ["1764288000 +0900", "1764291600 -0500"],
-              "texts": [("citygml/a.gml", "<name>Old Hall</name>", "<name>New Hall</name>")],
+              "texts": [("citygml/a.gml", [("<name>Old Hall</name>", "<name>New Hall</name>")])],
               "images": [("citygml/tex/new.jpg", 2048, 1024, 87)], "pictures": [("citygml/tex/new.jpg", b"JPG")], "earlier": {}, "data": [],
               "alerts": ["a large image (2048 x 1024 pixels), look at it enlarged: citygml/tex/new.jpg"],
               "problems": ["changes a file that is not data: 'x.sh'"], "checked": None, "rights": "2026-11-29"}
@@ -135,8 +135,10 @@ def report_of(**found) -> dict:
 def test_nothing_in_a_senders_words_moves_the_screen_turns_the_writing_or_begins_a_line():
     hostile = "a\x85b\x9b2J\u202eevil\u2066x\u2069\u2028y\u2029z\x7f\ud800"      # the second set of control characters, direction, separators
     assert showing.shown(hostile) == "a?b?2J?evil?x??y?z??"
-    unseen = "\u200e\u200f\u061c\u200b\u200c\u200d\u2060\ufeff"       # direction marks, zero-width characters, the byte order mark
+    unseen = "\u200e\u200f\u061c\u200b\u2060\ufeff"       # direction marks, the space and the joiner of no width, the byte order mark
     assert showing.shown("a" + unseen + "b") == "a" + "?" * len(unseen) + "b" and showing.shown(unseen, line=True) == "?" * len(unseen)
+    for written in ("\u0915\u094d\u200d\u0937", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\U0001f469\u200d\U0001f4bb"):
+        assert showing.shown(written) == written, f"the joiners U+200C and U+200D are part of {written!r} and stay"
     assert showing.shown("one\n\ttwo") == "one\n\ttwo" and showing.shown("one\r\n\ttwo", line=True) == "one???two"
     assert showing._quoted("x", "one\u2028two\x0bthree\x85four") == ["x | one?two?three?four"]     # nothing else breaks a line behind the bar
     title = "Update\nREFUSED: nothing\x1b[2K"
@@ -157,7 +159,7 @@ def test_what_the_machine_says_is_one_line_each_whatever_a_senders_file_put_into
     assert not any(ch in line for line in lines for ch in "\n\x1b")
     files = [{"status": "A", "path": "citygml/a\nthe commit passes the checks\n.gml", "size": 3}]
     lines = showing.look(7, report_of(facts={"files": files, "names": ["A\nB", "A"], "author": "x\ny"},
-                                      texts=[(files[0]["path"], "", "new")]), str(tmp_path))
+                                      texts=[(files[0]["path"], [("", "new")])]), str(tmp_path))
     assert lines.count("the commit passes the checks") == 1 == len([line for line in lines if not line.startswith((" ", "commit"))])
 
 
@@ -172,7 +174,7 @@ def test_a_date_that_cannot_be_read_is_shown_as_it_stands_and_begins_no_line(tmp
 def test_a_text_is_cut_in_print_only_when_all_of_it_is_in_a_file_and_the_line_says_which(tmp_path):
     out = str(tmp_path)
     message = "Update\n" + "x" * showing.SHOWN + "\nthe tail: who lives where\x1b[2K"
-    lines = showing.look(7, report_of(facts={"message": message}, texts=[("citygml/a.gml", "o" * 2000, "n" * 2000)]), out)
+    lines = showing.look(7, report_of(facts={"message": message}, texts=[("citygml/a.gml", [("o" * 2000, "n" * 2000)])]), out)
     cut = [line for line in lines if "more characters" in line]
     held = {name: os.path.join(out, f"issue7_{name}.txt") for name in ("message", "text0_was", "text0")}
     assert [line.strip() for line in cut] == [f"| ({len(text) - showing.SHOWN} more characters: all of it in {held[name]})"

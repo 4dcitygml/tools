@@ -1,0 +1,19 @@
+{
+  "chooser.title": "Choose a building",
+  "chooser.hint_pick_tile": "Select a blue square on the map",
+  "chooser.loading_tile": "Loading tile…",
+  "chooser.hint_pick_building": "Next: click one light-blue building on the map (tile {code})",
+  "chooser.tile_tooltip": "{code} ({size} MiB)",
+  "chooser.no_building_id": "(no building ID)",
+  "chooser.load_error": "Load error: ",
+  "chooser.err_tile_not_found": "Tile not found: {exc}",
+  "chooser.side_empty": "Choose a building on the map. Then the tools that open it appear here.",
+  "chooser.guide_title": "Getting started",
+  "chooser.guide_lead": "First, pick one building on the map.",
+  "chooser.guide_step1": "Click a blue square on the map.",
+  "chooser.guide_step2": "Wait until the buildings finish loading.",
+  "chooser.guide_step3": "Click one of the light-blue buildings shown inside the square.",
+  "chooser.guide_step4": "On the right, press the tool you want to open the building in.",
+  "chooser.guide_note": "Opening a building does not send anything. A proposal goes to the city only when you press its send button in the tool.",
+  "chooser.guide_close": "Start with the map"
+}

@@ -26,7 +26,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from tests.support import REPO_ROOT, TempHome, accounts, load_app, runtime
+from tests.support import REPO_ROOT, TempHome, accounts, english, load_app, runtime
 
 hub = load_app("hub_app", "tools/hub/app.py")
 attr = load_app("attr_app", "tools/attr_editor/app.py")
@@ -89,18 +89,19 @@ class TestExportedStateAndErrors(unittest.TestCase):
 
 
 class _CapturedRequest:
-    """urlopen stub that records the request and returns a canned JSON body."""
+    """Stub of the one client's opener (gh_client._open): records the request and returns a canned JSON body."""
 
     def __init__(self, body=b"{}", status=200):
         self.req = None
         self._body, self._status = body, status
 
-    def __call__(self, req, timeout=0, context=None):
+    def __call__(self, req, timeout=0):
         self.req = req
         outer = self
 
         class _Resp:
             status = outer._status
+            headers: dict = {}
 
             def read(self):
                 return outer._body
@@ -111,64 +112,61 @@ class _CapturedRequest:
             def __exit__(self, *a):
                 return False
 
-            class headers:  # github_raw asks for the content type
-                @staticmethod
-                def get_content_type():
-                    return "application/json"
-
         return _Resp()
 
 
 class TestHeaderOnlyTransport(unittest.TestCase):
     """The token travels in the Authorization header only, never in the URL — for every
-    GitHub call of every tool, because there is exactly one HTTP function (runtime.request)."""
+    GitHub call of every tool, because there is exactly one HTTP function (gh_client.exchange)."""
 
     def _check(self, api):
-        cap = _CapturedRequest()
-        with patch.object(runtime.urllib.request, "urlopen", cap):
+        cap = _CapturedRequest(b'{"login": "x"}')
+        with patch.object(runtime.gh_client, "_open", cap):
             api("/user", SENTINEL)
         self.assertNotIn(SENTINEL, cap.req.full_url)
         self.assertEqual(cap.req.get_header("Authorization"), f"Bearer {SENTINEL}")
+        self.assertEqual(cap.req.get_header("User-agent"), "4dcitygml-tools")
 
     def test_github_api(self):
         self._check(runtime.github_api)
 
-    def test_github_raw(self):
-        self._check(runtime.github_raw)
+    def test_the_kits_client(self):
+        self._check(lambda path, token: runtime.gh_client.GitHub(token).rest("GET", path))
 
     def test_github_user_status(self):
         self._check(lambda path, token: runtime.github_user_status(token))
 
     def test_http_error_result_carries_no_token(self):
-        def boom(req, timeout=0, context=None):
+        def boom(req, timeout=0):
             raise urllib.error.HTTPError(
                 req.full_url, 401, "Unauthorized", None,
                 io.BytesIO(b'{"message": "Bad credentials"}'))
-        with patch.object(runtime.urllib.request, "urlopen", boom):
+        with patch.object(runtime.gh_client, "_open", boom):
             code, body = runtime.github_api("/user", SENTINEL)
         self.assertEqual(code, 401)
         self.assertNotIn(SENTINEL, json.dumps(body))
 
     def test_network_error_exception_carries_no_token(self):
-        def down(req, timeout=0, context=None):
+        def down(req, timeout=0):
             raise urllib.error.URLError("connection refused")
-        with patch.object(runtime.urllib.request, "urlopen", down):
-            with self.assertRaises(urllib.error.URLError) as ctx:
+        with patch.object(runtime.gh_client, "_open", down):
+            with self.assertRaises(OSError) as ctx:
                 runtime.github_api("/user", SENTINEL)
-        self.assertNotIn(SENTINEL, str(ctx.exception) + repr(ctx.exception))
+        self.assertNotIn(SENTINEL, str(ctx.exception) + repr(ctx.exception) + repr(ctx.exception.__cause__))
 
 
 class TestRequestLoggingIsSilent(unittest.TestCase):
-    """BaseHTTPRequestHandler access logging is disabled in both local servers,
+    """BaseHTTPRequestHandler access logging is disabled in the one local server,
     so tokens (or any request detail) cannot end up in a log stream."""
 
     def test_hub_handler_logs_nothing(self):
         self.assertIsNone(
             hub.Handler.log_message(object.__new__(hub.Handler), "%s", SENTINEL))
 
-    def test_attr_editor_handler_logs_nothing(self):
-        self.assertIsNone(
-            attr.Handler.log_message(object.__new__(attr.Handler), "%s", SENTINEL))
+    def test_attr_editor_is_served_by_the_one_silent_handler(self):
+        self.assertFalse(hasattr(attr, "Handler"))       # no server of its own
+        served = {pattern.pattern for _verb, pattern, *_rest in hub.Handler.ROUTES}
+        self.assertLessEqual({pattern.pattern for _verb, pattern, *_rest in attr.routes(lambda: None, lambda: {"chooser": "/choose/", "tools": []})}, served)
 
 
 class TestTokenFilesAreOwnerOnly(unittest.TestCase):
@@ -191,8 +189,8 @@ class TestScopeIsStatedBeforeAuthorization(unittest.TestCase):
 
     def test_setup_screen_names_public_repo_before_connect(self):
         html = (hub.APP_DIR / "setup.html").read_text(encoding="utf-8")
-        self.assertIn("hub.setup_connect_scope", html)
-        self.assertIn("public_repo", html)
+        self.assertIn("t('hub.setup_connect_scope')", html)
+        self.assertIn("public_repo", english("hub")["hub.setup_connect_scope"])   # the English the screen shows (C11)
         # The explanation belongs to the screen shown BEFORE doConnect() starts
         # the device flow (not to a post-authorization screen).
         self.assertLess(html.index("hub.setup_connect_scope"), html.index("doConnect()"))

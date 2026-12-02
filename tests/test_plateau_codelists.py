@@ -4,14 +4,11 @@
 """Tests for plateau_codelists (codelist loading and unknown-code coverage)."""
 from __future__ import annotations
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+from tests.support import REPO_ROOT  # noqa: E402
 
 from dialects.plateau.plateau_codelists import (  # noqa: E402
     is_quality_axis,

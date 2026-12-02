@@ -5,8 +5,13 @@
 Every file the tools read or write on a computer is derived from HOME by
 tools/runtime.py (settings file, account files, tools folder, legacy files), so a
 test isolates itself completely by entering TempHome. GitHub is replaced at the
-single seam runtime.github_api (FakeGitHub), git by runtime.git_exe. Nothing in a
-test needs to know which module holds which path.
+single seam runtime.github_api (github(): the kit's in-memory GitHub), git by runtime.git_exe.
+Nothing in a test needs to know which module holds which path.
+
+Also here: load_app (a module by its path) and on_path (folders whose modules are imported by name),
+catalog / english / english_t (the language catalogs) and route (one of an app's routes). The
+other helpers: tests/repos.py (git), tests/citygml.py (CityGML, PNG), tests/machine.py (what a test
+needs of the computer).
 """
 from __future__ import annotations
 
@@ -14,22 +19,54 @@ import contextlib
 import importlib.util
 import json
 import os
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
-import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT / "tools") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "tools"))
+KIT = REPO_ROOT / "kit"
+
+
+def on_path(*folders) -> None:
+    """Make the modules of these folders (absolute, or relative to the repository) importable by name, once:
+    the tools ("tools"), the kit ("kit") and its test helpers ("kit/tests"), the repository itself (".")."""
+    for folder in folders:
+        name = str(REPO_ROOT / folder)
+        if name not in sys.path:
+            sys.path.insert(0, name)
+
+
+on_path("tools")
 
 import runtime  # noqa: E402
 from i18n.i18n_loader import SUPPORTED  # noqa: E402,F401  (the one list of languages)
+from i18n import i18n_loader  # noqa: E402
 import accounts  # noqa: E402
+from tests.repos import git  # noqa: E402
+
+
+def catalog(app: str, lang: str = "en") -> dict:
+    """The catalog a page of `app` is given in `lang`: its own with the common one (as the server loads it)."""
+    return i18n_loader.load_catalog(app, lang)
+
+
+def catalog_file(app: str, lang: str = "en") -> dict:
+    """The catalog file of `app` in `lang` as it is written (tools/i18n/catalogs/<app>/<lang>.json), without the common one."""
+    return json.loads((REPO_ROOT / "tools" / "i18n" / "catalogs" / app / f"{lang}.json").read_text(encoding="utf-8"))
+
+
+def english(app: str) -> dict:
+    """The English a page of `app` is given: its catalog with the common one (the pages name keys only)."""
+    return catalog(app, "en")
+
+
+def english_t(app: str) -> str:
+    """JavaScript for a Node harness: the English catalog of `app` and the t() the server injects into its pages
+    (i18n_loader), so a harness reads what a person reads. Needs `window` defined first."""
+    return ("window.I18N = " + json.dumps(english(app), ensure_ascii=False) + ";\n"
+            + i18n_loader._APPLY_JS.split("document.addEventListener")[0])
 
 # No test keeps the computer awake: a send in a test never starts caffeinate (the real one is
 # kept for the tests of it, which replace what it calls)
@@ -45,12 +82,27 @@ ENV_KEYS = ("HOME", "USERPROFILE", "CITYGML_TOOLS_DIR", "CITYGML_UPSTREAM", "CIT
             "LC_ALL", "LC_MESSAGES", "LANG", "GH_CONFIG_DIR")
 
 
-def load_app(name: str, rel: str):
-    """Load one of the apps by path under its own module name (as the launchers run them)."""
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel)
+def load_app(name: str, path, *, siblings=(), env: "dict | None" = None, register: bool = False):
+    """Load a module by its path (absolute, or relative to the repository) under the module name `name`, as the
+    launchers and the workflows run them. siblings: folders whose modules it imports by name, on sys.path while it
+    loads (absolute, or relative to the repository); env: environment variables set while it loads; register: also put it in sys.modules under `name`
+    (dataclasses and pickling look the module up there)."""
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / path)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    if register:
+        sys.modules[name] = mod
+    with patch.object(sys, "path", [*(str(REPO_ROOT / f) for f in siblings), *sys.path]), patch.dict(os.environ, env or {}):
+        spec.loader.exec_module(mod)
     return mod
+
+
+def route(rows, pattern: str, method: "str | None" = None):
+    """The handler of one route of an app's route list (rows of (method, compiled pattern, handler), as an app's
+    routes(...) or ROUTES give them) whose pattern is `pattern`: route(app.routes(repo, nav), app.PAGE)(stub, None)."""
+    found = [row[2] for row in rows if row[1].pattern == pattern and method in (None, row[0])]
+    if len(found) != 1:
+        raise AssertionError(f"{len(found)} routes for {method or 'any method'} {pattern}, expected one")
+    return found[0]
 
 
 class EnglishEnv(unittest.TestCase):
@@ -105,7 +157,7 @@ class TempHome:
             os.environ["CITYGML_LANG"] = self._lang
         if self._city:
             os.environ["CITYGML_UPSTREAM"] = self._city
-        runtime.reset_caches()
+        reset_git(runtime)
         return home
 
     def __exit__(self, *exc):
@@ -114,7 +166,7 @@ class TempHome:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        runtime.reset_caches()
+        reset_git(runtime)
         self._tmp.cleanup()
         return False
 
@@ -129,38 +181,40 @@ def make_clone(root: Path, city: str = TOKYO, origin: "str | None" = None) -> Pa
     (root / "d").mkdir(exist_ok=True)
     (root / "d" / "a.gml").write_text("<x/>", encoding="utf-8")
     if origin is not None:
-        git = shutil.which("git")
-        subprocess.run([git, "-C", str(root), "init", "-q"], check=True)
-        subprocess.run([git, "-C", str(root), "remote", "add", "origin", origin], check=True)
+        git(root, "init", "-q")
+        git(root, "remote", "add", "origin", origin)
     return root
 
 
-class FakeGitHub:
-    """GitHub behind runtime.github_api: users by token, the one city repository, an offline switch.
+USERS = (("tok-a", "alice", 1), ("tok-b", "bob", 2), ("tok-m", "mach", 3))
 
-    tokens: {token: {"login", "id"}}. Every call is recorded in `calls` as (method, path)."""
 
-    def __init__(self, tokens=None, upstream: str = TOKYO):
-        self.tokens = dict(tokens or {"tok-a": {"login": "alice", "id": 1}, "tok-b": {"login": "bob", "id": 2},
-                                      "tok-m": {"login": "mach", "id": 3}})
-        self.upstream = upstream
-        self.offline = False
-        self.calls: list = []
+def github(city: str = TOKYO, users=USERS):
+    """The kit's in-memory GitHub (kit/tests/fake_github.py, the one fake GitHub of all the tests) holding the
+    repository `city`, whose accounts are `users` (token, login, id). Its `calls` record each request as
+    (method, path), `down = True` takes the connection away, a token removed from `users` is refused.
+    serve(hub) puts it behind runtime.github_api."""
+    on_path("kit", "kit/tests")
+    from fake_github import FakeGitHub
+    hub = FakeGitHub(city)
+    for token, login, user_id in users:
+        hub.add_user(token, login, user_id)
+    return hub
 
-    def api(self, path, token, method="GET", payload=None, timeout=30):
-        self.calls.append((method, path))
-        if self.offline:
-            raise urllib.error.URLError("offline")
-        user = self.tokens.get(token)
-        if path == "/user":
-            return (200, dict(user)) if user else (401, {"message": "Bad credentials"})
-        if path == f"/repos/{self.upstream}":
-            return 200, {"full_name": self.upstream}
-        return 404, {}
 
-    def install(self):
-        """Patch runtime.github_api with this fake (a context manager)."""
-        return patch.object(runtime, "github_api", self.api)
+def serve(hub):
+    """runtime.github_api answered by `hub` through the tools' own client (gh_client), with no waits: a context
+    manager."""
+    from shared import gh_client
+    real_api, real_client = runtime.github_api, gh_client.GitHub
+
+    def client(token, **kw):
+        return real_client(token, **{**kw, "call": hub.call, "pause": 0, "sleep": lambda _s: None})
+
+    def api(path, token, method="GET", payload=None):
+        with patch.object(gh_client, "GitHub", client):
+            return real_api(path, token, method, payload)
+    return patch.object(runtime, "github_api", api)
 
 
 @contextlib.contextmanager
@@ -184,16 +238,9 @@ def fresh_hub(hub):
 
 
 def kit_fake(city: str = TOKYO, users=(("tok-a", "alice", 1),)):
-    """The kit's in-memory GitHub, kit/tests/fake_github.py, for `city`, whose accounts are `users`
-    (token, login, id), and a client of the kit's for a token on it: (FakeGitHub, client(token))."""
-    for folder in (REPO_ROOT / "kit", REPO_ROOT / "kit" / "tests"):
-        if str(folder) not in sys.path:
-            sys.path.insert(0, str(folder))
-    from fake_github import FakeGitHub
+    """github() for `city` with `users`, and a client of the kit's for a token on it: (FakeGitHub, client(token))."""
+    hub = github(city, users)
     from shared.gh_client import GitHub
-    hub = FakeGitHub(city)
-    for token, login, user_id in users:
-        hub.add_user(token, login, user_id)
     return hub, lambda token: GitHub(token, call=hub.call, pause=0, sleep=lambda _s: None)
 
 
@@ -221,7 +268,20 @@ def bind_account(city: str, login: str, token: str, user_id: int) -> None:
 
 
 def ready_to_send(repo, city: str = TOKYO, login: str = "alice", token: str = "tok-a", user_id: int = 1) -> None:
-    """What the send asks for (Repo._send_blocked): the account bound to the city and its author in
-    the clone (where the clone was cloned from plays no part)."""
+    """What the send asks for (Repo._send_blocked): the account bound to the city (its commit is given
+    the account's name and noreply address; where the clone was cloned from plays no part)."""
     bind_account(city, login, token, user_id)
-    accounts.apply_clone_identity(repo.root, login, user_id)
+
+
+def reset_git(runtime_module) -> None:
+    """Resolve git again: runtime keeps the program it found for the process."""
+    runtime_module._git_exe_cache = None
+    runtime_module.git_exe()
+
+
+def clone_author(root, login: str, user_id: int) -> bool:
+    """A test repository's own author in its local config, the account's noreply address: for the commits
+    a test makes itself with `git commit`, and for tools that commit with the repository's identity."""
+    for key, value in (("user.name", login), ("user.email", accounts.noreply_email(login, user_id))):
+        git(root, "config", "--local", key, value)
+    return True

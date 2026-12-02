@@ -6,7 +6,6 @@ the clone's own 4dcitygml.json defines the city; ports step aside; a running hub
 reused."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import socket
@@ -19,15 +18,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support import make_clone, TempHome, runtime
+from tests.support import MUNICH, TOKYO, make_clone, TempHome, load_app, runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("hub_multicity_app", REPO_ROOT / "tools" / "hub" / "app.py")
-hub = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(hub)
+hub = load_app("hub_multicity_app", "tools/hub/app.py")
 
-TOKYO = "4dcitygml/sample-tokyo-station"
-MUNICH = "4dcitygml/sample-munich-station"
 
 
 class _ConfigSandbox(unittest.TestCase):
@@ -164,7 +159,7 @@ class TestPortsAndReuse(unittest.TestCase):
 
             srv = HTTPServer(("127.0.0.1", 0), H)
             port = srv.server_address[1]
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             t.start()
             try:
                 self.assertEqual(hub.running_hub_for(root, port, tries=1), (f"http://localhost:{port}/", "hub-v1.0.2"))

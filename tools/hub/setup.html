@@ -67,8 +67,8 @@
 // Values the hub hands over (see runtime.page): MODE is "setup" (no clone yet) or
 // "account" (the clone exists, only the account is missing).
 const { UPSTREAM, DEFAULT_DEST, MODE, START } = window.CITYGML;
-const STEPS = [t('hub.setup_step_connect', 'Connect'),
-  t('hub.setup_step_clone', 'Import')];
+const STEPS = [t('hub.setup_step_connect'),
+  t('hub.setup_step_clone')];
 
 let st = null;        // state coming from the server
 let busy = false;     // a button action is running
@@ -94,72 +94,61 @@ function progress(i) {
 function screenConnect(s) {
   if (!s.clientId) {
     return {
-      html: `<h1>${t('hub.setup_noclient_title', 'Connect to GitHub')}</h1>
-        <p class="lead">${t('hub.setup_noclient_lead',
-          "This tool has no GitHub connection settings. Install the tools again with the one line in the city's README.")}</p>
-        <details open><summary>${t('hub.setup_noclient_diy_summary', 'If you configure it yourself')}</summary><div class="in">
-          ${t('hub.setup_noclient_diy_body',
-            'Place <code>preset.json</code> in the program folder, next to <code>hub.py</code>, and write <code>{"oauthClientId": "…"}</code>. On a machine already signed in with the GitHub CLI (<code>gh</code>), you can continue as is.')}
+      html: `<h1>${t('hub.setup_noclient_title')}</h1>
+        <p class="lead">${t('hub.setup_noclient_lead')}</p>
+        <details open><summary>${t('hub.setup_noclient_diy_summary')}</summary><div class="in">
+          ${t('hub.setup_noclient_diy_body')}
         </div></details>`,
-      nav: `<button onclick="recheck()">${t('hub.setup_recheck', 'Check again')}</button>`,
+      nav: `<button onclick="recheck()">${t('hub.setup_recheck')}</button>`,
     };
   }
   if (s.waiting && s.userCode) {
     return {
-      html: `<h1>${t('hub.setup_device_title', 'Connect to GitHub in another tab')}</h1>
-        <p class="lead">${t('hub.setup_device_lead',
-          'First check the code below. Pressing the next button opens <b>a new GitHub tab</b>.')}</p>
+      html: `<h1>${t('hub.setup_device_title')}</h1>
+        <p class="lead">${t('hub.setup_device_lead')}</p>
         <div class="code" id="uc">${esc(s.userCode)}</div>
         <ol class="steps">
-          <li>${t('hub.setup_device_step1', 'Enter the code on GitHub and press <b>Continue</b>.')}</li>
-          <li>${t('hub.setup_device_step2', 'On the next screen, press <b>Authorize</b>.')}</li>
-          <li>${t('hub.setup_device_step3',
-            'When finished, <b>close the GitHub tab</b>. Return to the "← Return here" tab on the left.')}</li>
+          <li>${t('hub.setup_device_step1')}</li>
+          <li>${t('hub.setup_device_step2')}</li>
+          <li>${t('hub.setup_device_step3')}</li>
         </ol>
-        <p>${t('hub.setup_device_link', 'No GitHub tab opened? Open {link} yourself.',
+        <p>${t('hub.setup_device_link',
           {link: `<a href="${esc(s.verifyUrl)}" target="_blank" rel="noopener">${esc(s.verifyUrl)}</a>`})}</p>
-        <div class="safe"><span class="spin"></span>${t('hub.setup_device_return',
-          '<b>This screen is where you return.</b> When you finish on GitHub, it advances automatically.')}</div>
+        <div class="safe"><span class="spin"></span>${t('hub.setup_device_return')}</div>
         ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
-      nav: `<button onclick="openVerification()">${t('hub.setup_btn_open_github', 'Copy the code and open GitHub')}</button>
-        <button class="ghost" onclick="copyCode()">${t('hub.setup_btn_copy_code', 'Copy the code only')}</button>`,
+      nav: `<button onclick="openVerification()">${t('hub.setup_btn_open_github')}</button>
+        <button class="ghost" onclick="copyCode()">${t('hub.setup_btn_copy_code')}</button>`,
     };
   }
-  // The account screen (hub-v1.2.1): every way in is one explicit click. Nothing is
+  // The account screen: every way in is one explicit click. Nothing is
   // used silently — not a connection saved earlier, not the GitHub CLI of this computer.
   // The scope of what will be authorized is stated on this screen, before any choice.
-  const scope = t('hub.setup_connect_scope',
-    '<b>What you will authorize:</b> this tool asks GitHub for the <b>public_repo</b> permission — read and write access to the <b>public</b> repositories of your account. It is used only to send your proposals to the city\'s repository as issues and to follow them; private repositories are not covered. The connection key is stored only on this computer (in a file readable by your account alone) and you can revoke it anytime under GitHub → Settings → Applications.');
+  const scope = t('hub.setup_connect_scope');
   const choices = [];
   const saved = new Set((s.accounts || []).map(a => a.toLowerCase()));
   // The computer's CLI sign-in is offered only when that account is not already saved
   // (otherwise the same account would appear twice; the saved way never touches gh).
   if (s.machine && s.machine.login && !saved.has(s.machine.login.toLowerCase())) {
-    choices.push(`<button onclick="doMachine()">${t('hub.account_use_machine',
-      "Use this computer's GitHub sign-in (@{login})", {login: esc(s.machine.login)})}</button>`);
+    choices.push(`<button onclick="doMachine()">${t('hub.account_use_machine', {login: esc(s.machine.login)})}</button>`);
   }
   for (const a of (s.accounts || [])) {
-    choices.push(`<button onclick="doUse('${esc(a)}')">${t('hub.account_use_saved',
-      'Use the account connected before (@{login})', {login: esc(a)})}</button>`);
+    choices.push(`<button onclick="doUse('${esc(a)}')">${t('hub.account_use_saved', {login: esc(a)})}</button>`);
   }
-  choices.push(busy ? `<button disabled><span class="spin"></span>${t('hub.setup_preparing', 'Preparing…')}</button>`
-    : `<button onclick="doConnect()">${t('hub.account_use_new', 'Connect another GitHub account (8-digit code)')}</button>`);
+  choices.push(busy ? `<button disabled><span class="spin"></span>${t('hub.setup_preparing')}</button>`
+    : `<button onclick="doConnect()">${t('hub.account_use_new')}</button>`);
   const unreachable = (s.bound && !s.login)
-    ? `<div class="err">${t('hub.account_unreachable',
-        'This city already uses @{login}, but GitHub could not be reached to confirm it (offline?). With the connection back, this screen continues by itself; you can also choose again below.', {login: esc(s.bound)})}</div>`
+    ? `<div class="err">${t('hub.account_unreachable', {login: esc(s.bound)})}</div>`
     : '';
   return {
-    html: `<h1>${t('hub.account_title', 'Which GitHub account should this city use?')}</h1>
+    html: `<h1>${t('hub.account_title')}</h1>
       ${unreachable}
-      <p class="lead">${t('hub.account_lead',
-        'Your proposals are sent with the GitHub account you choose here. The choice is remembered for this city on this computer; you can change it later under Settings.')}</p>
+      <p class="lead">${t('hub.account_lead')}</p>
       <div class="choices">${choices.join('')}</div>
       <div class="safe">${scope}</div>
       <div class="safe">${t('hub.setup_connect_note',
-        'No GitHub account yet? {link} (an email address and a password), then come back to this tab and press "Connect another GitHub account".',
-        {link: `<a href="https://github.com/signup" target="_blank" rel="noopener">${t('hub.setup_signup', 'Create one for free on GitHub')}</a>`})}</div>
+        {link: `<a href="https://github.com/signup" target="_blank" rel="noopener">${t('hub.setup_signup')}</a>`})}</div>
       ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
-    nav: `<span class="hint">${t('hub.account_hint', 'Press one of the choices above.')}</span>`,
+    nav: `<span class="hint">${t('hub.account_hint')}</span>`,
   };
 }
 
@@ -167,32 +156,29 @@ function screenConnect(s) {
 function screenLegacy(s) {
   const l = s.legacy || {};
   const mi = l.machineIdentity || {};
-  const rows = [[t('hub.legacy_row_machine_identity', 'Git identity of this computer'),
-    (mi.name || mi.email) ? `${esc(mi.name)} &lt;${esc(mi.email)}&gt;` : t('hub.legacy_none', '(not set)')]];
-  if (s.machine && s.machine.login) rows.push([t('hub.legacy_row_machine_login', 'GitHub CLI sign-in of this computer'), '@' + esc(s.machine.login)]);
-  if ((s.accounts || []).length) rows.push([t('hub.legacy_row_saved', 'Connections saved by earlier versions'), s.accounts.map(a => '@' + esc(a)).join(', ')]);
+  const rows = [[t('hub.legacy_row_machine_identity'),
+    (mi.name || mi.email) ? `${esc(mi.name)} &lt;${esc(mi.email)}&gt;` : t('hub.legacy_none')]];
+  if (s.machine && s.machine.login) rows.push([t('hub.legacy_row_machine_login'), '@' + esc(s.machine.login)]);
+  if ((s.accounts || []).length) rows.push([t('hub.legacy_row_saved'), s.accounts.map(a => '@' + esc(a)).join(', ')]);
   const wrote = [];
-  if (l.globalHelper) wrote.push(t('hub.legacy_global_helper', 'a global credential helper pointing at a plain-text file'));
-  if (l.plainStore) wrote.push(t('hub.legacy_plain_store', 'a plain-text credential file'));
-  if (wrote.length) rows.push([t('hub.legacy_row_wrote', 'Written into Git by an earlier version'), wrote.join(', ')]);
+  if (l.globalHelper) wrote.push(t('hub.legacy_global_helper'));
+  if (l.plainStore) wrote.push(t('hub.legacy_plain_store'));
+  if (wrote.length) rows.push([t('hub.legacy_row_wrote'), wrote.join(', ')]);
   return {
-    html: `<h1>${t('hub.legacy_title', 'Handover from the earlier version')}</h1>
-      <p class="lead">${t('hub.legacy_lead',
-        'From this version on, each city chooses its own GitHub account, and the name used in your edits is written inside the data folder of this city. The Git settings of this computer are not changed. The next screen asks which account this city should use.')}</p>
+    html: `<h1>${t('hub.legacy_title')}</h1>
+      <p class="lead">${t('hub.legacy_lead')}</p>
       <table class="kv">${rows.map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join('')}</table>
-      ${wrote.length ? `<label class="safe"><input type="checkbox" id="legacyRemove" checked> ${t('hub.legacy_remove',
-        'Remove what the earlier version wrote into Git (only that; your own Git identity and sign-ins stay).')}</label>` : ''}
+      ${wrote.length ? `<label class="safe"><input type="checkbox" id="legacyRemove" checked> ${t('hub.legacy_remove')}</label>` : ''}
       ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
-    nav: `<button onclick="doLegacy()">${t('hub.legacy_continue', 'Continue')}</button>`,
+    nav: `<button onclick="doLegacy()">${t('hub.legacy_continue')}</button>`,
   };
 }
 
 // ---- No city: the hub was started without the launcher (5-14: the launcher chooses the city) ----
 function screenNoCity() {
   return {
-    html: `<h1>${t('hub.setup_nocity_title', 'No city was given')}</h1>
-      <p class="lead">${t('hub.setup_nocity_lead',
-        "Start the tools with the one-line command in your city's README: it names the city (without one, a practice city in your language).")}</p>`,
+    html: `<h1>${t('hub.setup_nocity_title')}</h1>
+      <p class="lead">${t('hub.setup_nocity_lead')}</p>`,
     nav: '',
   };
 }
@@ -200,80 +186,73 @@ function screenNoCity() {
 // ---- Screen 2: import the data (straight from the city's repository) ----
 function screenClone(s) {
   const c = s.clone || {};
-  const authNotice = `<div class="safe">${t('hub.setup_auth_notice',
-    '<b>The GitHub connection is complete.</b><br> An email with the subject "[GitHub] A third-party OAuth application has been added to your account" is a normal notification of this connection. It is unrelated to any Mac prompt; no reply or action inside the email is needed.')}</div>`;
-  // The city's repository cannot be reached with this account (#96: invite-only, not published yet, offline)
+  const authNotice = `<div class="safe">${t('hub.setup_auth_notice')}</div>`;
+  // The city's repository cannot be reached with this account (invite-only, not published yet, offline)
   if (s.access === false) {
     return {
-      html: `<h1>${t('hub.setup_noaccess_title', 'The city data cannot be reached')}</h1>
+      html: `<h1>${t('hub.setup_noaccess_title')}</h1>
         <p class="lead">${t('hub.setup_noaccess_lead',
-          'The GitHub connection is done, but the city\'s repository <b>{url}</b> could not be reached. It may not be published yet, or the network may be down. Contact the city\'s people, or try again later.',
           {url: esc(UPSTREAM)})}</p>
         ${authNotice}
         ${s.error ? `<div class="err">${esc(s.error)}</div>` : ''}`,
-      nav: `<button onclick="poll()">${t('hub.setup_btn_recheck', 'Check again')}</button>`,
+      nav: `<button onclick="poll()">${t('hub.setup_btn_recheck')}</button>`,
     };
   }
   if (c.gitAvailable === false) {
     return {
-      html: `<h1>${t('hub.setup_git_missing_title', 'A component needed for the import was not found')}</h1>
-        <p class="lead">${t('hub.setup_git_missing_lead',
-          'Git is missing. On macOS, run <code>xcode-select --install</code> in Terminal and follow the dialog. Then start the tools again: {command}', {command: `<code>${esc(START)}</code>`})}</p>
-        <div class="err">${t('hub.setup_git_missing_win',
-          'If this screen appears on the Windows edition, the downloaded files are incomplete. Run the one line in the city\'s README again to install the tools again.')}</div>`,
-      nav: `<span class="hint">${t('hub.setup_git_missing_hint', 'After preparing, setup resumes where you left off')}</span>`,
+      html: `<h1>${t('hub.setup_git_missing_title')}</h1>
+        <p class="lead">${t('hub.setup_git_missing_lead', {command: `<code>${esc(START)}</code>`})}</p>
+        <div class="err">${t('hub.setup_git_missing_win')}</div>`,
+      nav: `<span class="hint">${t('hub.setup_git_missing_hint')}</span>`,
     };
   }
   if (c.running) {
     const p = c.progress;   // what git has received so far (its own count)
     return {
-      html: `<h1>${t('hub.setup_cloning_title', 'Importing the data')}</h1>
-        <p class="lead">${p ? t('hub.setup_cloning_received', 'Received so far: <b>{received}</b> ({percent}%).', p)
-          : t('hub.setup_cloning_lead', 'Asking GitHub for the data …')}</p>
+      html: `<h1>${t('hub.setup_cloning_title')}</h1>
+        <p class="lead">${p ? t('hub.setup_cloning_received', p)
+          : t('hub.setup_cloning_lead')}</p>
         <div class="bar">${p ? `<i style="width:${p.percent}%;animation:none"></i>` : '<i></i>'}</div>
         <div class="log">${(c.log || []).map(esc).join('<br>')}</div>
-        <div class="safe">${t('common.keep_terminal_open', 'Keep this window open: closing it stops the tools.')}</div>`,
-      nav: `<span class="hint">${t('hub.setup_cloning_hint', 'When it finishes, this advances to "Ready to go"')}</span>`,
+        <div class="safe">${t('common.keep_terminal_open')}</div>`,
+      nav: `<span class="hint">${t('hub.setup_cloning_hint')}</span>`,
     };
   }
   const retry = Boolean(c.error);
   const lastLog = (c.log || []).length
-    ? `<details><summary>${t('hub.setup_last_log_summary', 'Check the last progress')}</summary><div class="in log">${c.log.map(esc).join('<br>')}</div></details>`
+    ? `<details><summary>${t('hub.setup_last_log_summary')}</summary><div class="in log">${c.log.map(esc).join('<br>')}</div></details>`
     : '';
   return {
-    html: `<h1>${retry ? t('hub.setup_clone_retry_title', 'Try importing the data again')
-        : t('hub.setup_clone_title', 'Import the data to this computer')}</h1>
-      <p class="lead">${t('hub.setup_connected', 'Connected to GitHub as <b>{login}</b>.', {login: esc(s.login)})}<br>
+    html: `<h1>${retry ? t('hub.setup_clone_retry_title')
+        : t('hub.setup_clone_title')}</h1>
+      <p class="lead">${t('hub.setup_connected', {login: esc(s.login)})}<br>
         ${retry
-          ? t('hub.setup_clone_lead_retry', 'The previous attempt stopped partway. Next time, the tool automatically uses an empty save location.')
-          : t('hub.setup_clone_lead_first', 'Finally, the data is imported to this computer. The save location is decided automatically, so there is no need to change it.')}<br>
-        ${t('hub.setup_clone_takes', 'It takes <b>minutes to tens of minutes</b>.')}</p>
+          ? t('hub.setup_clone_lead_retry')
+          : t('hub.setup_clone_lead_first')}<br>
+        ${t('hub.setup_clone_takes')}</p>
       ${retry ? '' : authNotice}
       ${retry ? `<div class="err">${t('hub.setup_clone_error',
-        '<b>The previous import could not be completed.</b><br>{error}<br> The partial data is kept, not deleted, and the import safely restarts in an empty location.',
         {error: esc(c.error)})}</div>` : ''}
-      <div class="safe">${t('common.keep_terminal_open', 'Keep this window open: closing it stops the tools.')}</div>
+      <div class="safe">${t('common.keep_terminal_open')}</div>
       ${lastLog}
-      <details><summary>${t('hub.setup_change_dest_summary', 'Change the save location')}</summary><div class="in">
+      <details><summary>${t('hub.setup_change_dest_summary')}</summary><div class="in">
         <input id="dest" value="${esc(dest)}">
       </div></details>`,
-    nav: `<button onclick="doClone()">${retry ? t('hub.setup_btn_clone_retry', 'Import again to an empty location') : t('hub.setup_step_clone', 'Import')}</button>`,
+    nav: `<button onclick="doClone()">${retry ? t('hub.setup_btn_clone_retry') : t('hub.setup_step_clone')}</button>`,
   };
 }
 
 // ---- Screen 3: done ----
 function screenDone() {
   return {
-    html: `<h1>${t('hub.setup_done_title', 'Ready to go')}</h1>
-      <p class="lead">${t('hub.setup_done_lead', 'Well done. The building data import is complete.')}</p>
-      <div class="safe">${t('hub.setup_done_next',
-        '<b>On the next screen, first press "Launch" on the Attribute Editor.</b><br> The editing screen opens in a new tab. The Texture Editor is for fixing facade photos of buildings.')}</div>
-      <div class="safe" id="shortcutBox">${t('hub.setup_done_reuse',
-        '<b>Next time</b>, start the tools with a desktop icon, or with this command in Terminal (PowerShell on Windows); no preparation is needed again:')}
+    html: `<h1>${t('hub.setup_done_title')}</h1>
+      <p class="lead">${t('hub.setup_done_lead')}</p>
+      <div class="safe">${t('hub.setup_done_next')}</div>
+      <div class="safe" id="shortcutBox">${t('hub.setup_done_reuse')}
         <code>${esc(START)}</code>
-        <p><button type="button" onclick="makeShortcut()">${t('hub.shortcut_make', 'Create a desktop icon for this city')}</button></p>
+        <p><button type="button" onclick="makeShortcut()">${t('hub.shortcut_make')}</button></p>
         <div id="shortcutResult"></div></div>`,
-    nav: `<button onclick="location.href='/?welcome=1'">${t('hub.setup_btn_start', 'Start')}</button>`,
+    nav: `<button onclick="location.href='/?welcome=1'">${t('hub.setup_btn_start')}</button>`,
   };
 }
 
@@ -283,8 +262,8 @@ function render() {
   if (i === 1 && c.error && st.dest && st.dest !== c.dest) dest = st.dest;
   document.title = (i === 0 && st && st.waiting) ||
       (returnTabTitle && document.visibilityState === 'hidden')
-    ? t('hub.setup_return_tab_title', '← Return here — Building Data Editing Tools')
-    : t('hub.setup_doc_title', 'Initial setup — Building Data Editing Tools');
+    ? t('hub.setup_return_tab_title')
+    : t('hub.setup_doc_title');
   // Account mode: to the dashboard once the account is chosen
   if (MODE === 'account' && st && st.login) { location.replace('/'); return; }
   const legacyPending = st && st.legacy && !st.legacyReviewed && !st.login && !st.waiting;
@@ -293,8 +272,8 @@ function render() {
   show({html: v.html + certificateReportPanel(st), nav: v.nav}, progress(i));
 }
 
-// The screen is written only where it changed: the 2-second poll used to replace every button,
-// so a click that fell between press and release was lost (#58)
+// The screen is written only where it changed, so that a click between press and release is not lost
+// to the 2-second poll
 const shown = {};
 function show(v, prog) {
   for (const [id, html] of [['prog', prog], ['screen', v.html], ['nav', v.nav]]) {
@@ -304,19 +283,19 @@ function show(v, prog) {
 
 function certificateReportPanel(s) {
   if (!s || !s.certificateReport) return '';
-  return `<details open><summary>${t('hub.diagnostic_title', 'Diagnostic information for a public issue')}</summary>
-    <p>${t('hub.diagnostic_hint', 'Only the information below is copied. It contains no account names, sign-in codes, tokens, paths or raw error messages. Nothing is sent automatically.')}</p>
-    <textarea id="certificateReport" readonly rows="14" style="width:100%;box-sizing:border-box" aria-label="${t('hub.diagnostic_title', 'Diagnostic information for a public issue')}">${esc(s.certificateReport)}</textarea>
-    <button onclick="copyCertificateReport(this)">${t('hub.diagnostic_copy', 'Copy diagnostic information')}</button></details>`;
+  return `<details open><summary>${t('hub.diagnostic_title')}</summary>
+    <p>${t('hub.diagnostic_hint')}</p>
+    <textarea id="certificateReport" readonly rows="14" style="width:100%;box-sizing:border-box" aria-label="${t('hub.diagnostic_title')}">${esc(s.certificateReport)}</textarea>
+    <button onclick="copyCertificateReport(this)">${t('hub.diagnostic_copy')}</button></details>`;
 }
 async function copyCertificateReport(button) {
   const field = $('certificateReport'); if (!field) return;
   try {
     await navigator.clipboard.writeText(field.value);
-    button.textContent = t('hub.diagnostic_copied', 'Copied');
+    button.textContent = t('hub.diagnostic_copied');
   } catch (_) {
     field.focus(); field.select();
-    button.textContent = t('hub.diagnostic_select', 'Select and copy the diagnostic information above');
+    button.textContent = t('hub.diagnostic_select');
   }
 }
 
@@ -385,8 +364,8 @@ async function poll() {
     if (st.active && MODE !== 'account') { clearTimeout(timer); timer = null; return; }
   } catch (e) {
     // no answer from the hub: the stop banner says so; the screen keeps what it showed
-    if (!st) show({html: `<h1>${t('hub.setup_checking_title', 'Checking the connection status')}</h1>`,
-      nav: `<span class="hint"><span class="spin"></span>${t('hub.setup_rechecking', 'Checking again')}</span>`}, '');
+    if (!st) show({html: `<h1>${t('hub.setup_checking_title')}</h1>`,
+      nav: `<span class="hint"><span class="spin"></span>${t('hub.setup_rechecking')}</span>`}, '');
   }
   clearTimeout(timer);
   timer = setTimeout(poll, 2000);

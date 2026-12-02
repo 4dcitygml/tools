@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import unittest
@@ -25,6 +24,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.machine import require
 from tests.support import TOKYO, TempHome, accounts, fresh_hub, kit_fake, load_app, runtime
 
 hub = load_app("hub_screen_snapshot", "tools/hub/app.py")
@@ -69,9 +69,9 @@ def kit_github():
     return lambda _hub, token: client(token)
 
 
-@unittest.skipUnless(shutil.which("git"), "git is required")
 class TestScreenSnapshot(unittest.TestCase):
     def setUp(self):
+        require("git")
         self._home = TempHome(city=TOKYO)
         self.home = self._home.__enter__()
         self._patches = [patch.object(runtime, "github_api", github), patch.object(hub.Hub, "kit_github", kit_github()),
@@ -82,7 +82,7 @@ class TestScreenSnapshot(unittest.TestCase):
         fresh_hub(hub)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), hub.Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
@@ -132,10 +132,10 @@ class TestScreenSnapshot(unittest.TestCase):
         seen = {f"setup {p}": self.get(p) for p in ("/", "/api/setup/status")}
         accounts.save_account("alice", "tok-a", 1)
         accounts.bind_city_login(TOKYO, "alice")
-        accounts.apply_clone_identity(root := self.clone(), "alice", 1)
+        root = self.clone()
         hub.SESSION.start(root, TOKYO, sync=False)
         for p in ("/", "/city-screen.html", "/settings.html", "/api/status", "/api/update", "/api/settings",
-                  "/api/tools", "/api/contributions", "/api/screen/permission", "/api/screen", "/api/setup/status", "/no-such-page"):
+                  "/api/contributions", "/api/screen/permission", "/api/screen", "/api/setup/status", "/no-such-page"):
             seen[p] = self.get(p)
         return seen
 

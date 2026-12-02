@@ -6,24 +6,16 @@ with the code that enforces it, and the Created-By client-identification
 trailer behaves as specified (emitted by our editors, ignored by the gates)."""
 from __future__ import annotations
 
-import importlib.util
-import json
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+from scripts.building_identity import trailers as parse_trailers
+from tests.support import KIT, REPO_ROOT, load_app, on_path
 
-from scripts.building_identity import trailers as parse_trailers  # noqa: E402
-
-_attr_spec = importlib.util.spec_from_file_location(
-    "attr_app", REPO_ROOT / "tools" / "attr_editor" / "app.py")
-attr = importlib.util.module_from_spec(_attr_spec)
-_attr_spec.loader.exec_module(attr)
+attr = load_app("attr_app", "tools/attr_editor/app.py")
 
 DOC = (REPO_ROOT / "docs" / "exchange-contract.md").read_text(encoding="utf-8")
 
@@ -57,8 +49,8 @@ class TestContractDocMatchesCode(unittest.TestCase):
     contract must be updated in the same change."""
 
     def test_version_and_rfc2119(self):
-        self.assertIn("Exchange Contract v5.1.0", DOC)   # current version (title)
-        self.assertIn("(this is v5.1.0;", DOC)
+        self.assertIn("Exchange Contract v5.2.0", DOC)   # current version (title)
+        self.assertIn("(this is v5.2.0;", DOC)
         for published in ("v5.0.0", "v4.0.0", "v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
             self.assertIn(f"**{published}**", DOC)
 
@@ -183,10 +175,7 @@ class TestContractTablesFollowTheCode(unittest.TestCase):
         self.assertEqual([ticks(line)[0] for line in table.splitlines() if line.startswith("| `")],
                          list(pr_markers.LABELS))
         self.assertEqual(repo_scope.TOOLING_LABEL, pr_markers.TOOLING_LABEL)
-        spec = importlib.util.spec_from_file_location(   # the tuple's owner: the contract master
-            "contract_master", REPO_ROOT / "tools" / "hub" / "operator_explanation.py")
-        master = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(master)
+        master = load_app("contract_master", "tools/hub/operator_explanation.py")   # the tuple's owner: the contract master
         self.assertEqual(master.LABELS, pr_markers.LABELS)
         owner = (REPO_ROOT / "scripts" / "judge_change.py").read_text(encoding="utf-8")   # how the analysis judges (#106)
         for name in ("TEXTURE_OVERRIDE_LABEL", "IDENTITY_REVIEW_LABEL"):
@@ -200,9 +189,7 @@ class TestContractTablesFollowTheCode(unittest.TestCase):
         self.assertEqual(listed, set(pr_markers.COMMENT_MARKERS))
 
 
-KIT = REPO_ROOT / "kit"
-if str(KIT) not in sys.path:
-    sys.path.insert(0, str(KIT))      # the kit's packages are top-level names (interfaces, issue_stage, shared)
+on_path("kit")      # the kit's packages are top-level names (interfaces, issue_stage, shared)
 
 # A12's tables: the block between `<!-- from MODULE: NAME -->` and `<!-- end -->` is the table NAME of MODULE's
 # tables(), as the kit's definition writes it; the definition owns it, the contract never holds a copy of its own.

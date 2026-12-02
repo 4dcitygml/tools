@@ -9,17 +9,14 @@ import unittest
 from pathlib import Path
 
 from scripts import repo_git
+from tests.repos import GitRepo
 
 
 class TestBlob(unittest.TestCase):
     def test_bytes_at_the_commit_or_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            run = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True)
-            run("init", "-q")
-            (repo / "a.gml").write_bytes(b"<a/>\n")
-            run("add", "a.gml")
-            run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "a")
+            GitRepo(repo).commit("a", {"a.gml": b"<a/>\n"})
             (repo / "a.gml").write_bytes(b"changed in the working tree")
             self.assertEqual(repo_git.blob(repo, "HEAD", "a.gml"), b"<a/>\n")
             self.assertIsNone(repo_git.blob(repo, "HEAD", "missing.gml"))
@@ -73,14 +70,13 @@ class TestPaths(unittest.TestCase):
     def test_a_listed_name_is_the_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            run = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True)
-            run("init", "-q")
-            run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "empty")
+            made = GitRepo(repo)
+            made.commit("empty")
             (repo / "data").mkdir()
             for name in self.NAMES:
                 (repo / name).write_text("<a/>")
-            run("add", "-A")
-            run("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "add")
+            made.run("add", "-A")
+            made.commit("add")
             self.assertEqual(repo_git.changed(repo, "HEAD"), sorted(self.NAMES))
             self.assertEqual(repo_git.changed(repo, "HEAD~1", "HEAD", suffix=".gml"), sorted(self.NAMES))
             self.assertEqual(sorted(repo_git.paths(repo, "ls-tree", "-r", "--name-only", "HEAD")), sorted(self.NAMES))

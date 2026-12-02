@@ -365,9 +365,10 @@ class TestOneParsePerRevision(unittest.TestCase):
         import os
         from unittest.mock import patch
         from scripts import diff_citygml
-        from tests.test_commit_building_scope import GitRepo
+        from tests.citygml import PLATEAU_CITY
+        from tests.repos import GitRepo
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as run:
-            repo = GitRepo(Path(tmp))
+            repo = GitRepo(Path(tmp), city=PLATEAU_CITY)
             sha = repo.commit_text(_model(_building("b1", height="12.5")), "one")
             self.assertEqual(diff_citygml.buildings_at(repo.root, sha, "missing.gml"), {})
             with patch.dict(os.environ, {"CITYGML_RUN": run}):

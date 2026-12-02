@@ -29,7 +29,7 @@
   section h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600;
     display: flex; align-items: center; gap: 8px; }
   section h2 .act { margin-left: auto; font-size: 11px; font-weight: 500; }
-  /* Tool launch */
+  /* The tools */
   .tool { display: flex; align-items: center; gap: 12px; padding: 10px 0;
     border-top: 1px solid #f0f2f4; }
   .tool:first-of-type { border-top: none; }
@@ -37,16 +37,11 @@
   .tool .meta { flex: 1; min-width: 0; }
   .tool .meta .name { font-weight: 600; font-size: 14px; }
   .tool .meta .d { color: var(--muted); font-size: 12px; }
-  .tool .st { flex: none; }
   .tool button { flex: none; }
-  .tool .st { font-size: 11px; color: var(--muted); margin-right: 4px; }
   .tool.recommended { background: #eef9f0; border: 1px solid #9bd5aa; border-radius: 8px;
     margin: 4px 0; padding: 10px 8px; }
   .first { display: inline-block; margin-left: 7px; padding: 1px 7px; border-radius: 10px;
     background: var(--ok); color: #fff; font-size: 10px; vertical-align: 1px; }
-  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-    background: #c9d1d9; margin-right: 4px; vertical-align: 1px; }
-  .dot.on { background: var(--ok); }
   button { white-space: nowrap; }
   a.btnlink { text-decoration: none; }
   /* Badge */
@@ -104,9 +99,11 @@
     <div id="updateText"></div>
     <div id="updateActions" style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"></div>
   </section>
+  <section id="olderHub" class="warnbox" hidden style="margin-bottom:12px"></section>
+  <section id="olderResult" class="warnbox" hidden style="margin-bottom:12px"></section>
   <section id="welcome" hidden>
     <h2 data-i18n="hub.welcome_title">🎉 Ready to go — what to do first</h2>
-    <p data-i18n="hub.welcome_body">In the "Tools" section below, first press the green "Launch" button of the Attribute Editor. The editing screen for viewing and fixing buildings opens in a new tab. You can leave this hub tab open.</p>
+    <p data-i18n="hub.welcome_body">In the "Tools" section below, first press the green "Open" button of "Choose a building". The map opens in a new tab: pick a building there, then open it in a tool. You can leave this hub tab open.</p>
     <button id="welcomeDismiss" data-i18n="hub.welcome_dismiss">Close this guide</button>
   </section>
   <div class="grid">
@@ -122,7 +119,12 @@
       </section>
       <section id="toolsSec">
         <h2 data-i18n="hub.tools_section">Tools</h2>
-        <div id="tools"><div class="empty"><span class="spinner"></span> <span data-i18n="hub.loading">Loading…</span></div></div>
+        <div id="tools"><div class="tool" id="chooserEntry">
+          <div class="ic">🗺️</div>
+          <div class="meta"><div class="name"><span data-i18n="hub.chooser_label">Choose a building</span><span class="first" style="display:none" data-i18n="hub.first_here">Start here</span></div>
+          <div class="d" data-i18n="hub.chooser_desc">Pick a building on the city's map, then open it in the Attribute Editor or the Texture Editor</div></div>
+          <button class="primary" id="openChooser" data-i18n="hub.tool_open">Open</button>
+        </div></div>
       </section>
       <section>
         <h2 data-i18n="hub.account_section">Account / repository</h2>
@@ -176,21 +178,23 @@ let ghPollTimer = null, ghWasConnected = null;
 async function loadStatus() {
   const s = await api('/api/status');
   const g = s.github || {};
-  const settingsLink = `<a href="/settings.html">${t('hub.settings_link', 'Settings')}</a>`;
+  const settingsLink = `<a href="/settings.html">${t('hub.settings_link')}</a>`;
   $('who').innerHTML = g.login
     ? `GitHub: <b>@${esc(g.login)}</b> · ${settingsLink}<br>${esc(s.gitUser || '')}`
     : s.account
-      ? `GitHub: <b>@${esc(s.account)}</b> <span class="muted">${t('hub.gh_unreachable_short', '(could not be reached)')}</span> · ${settingsLink}<br>${esc(s.gitUser || '')}`
-      : `<b>${t('hub.gh_not_connected', 'GitHub not connected')}</b> · ${settingsLink}`;
+      ? `GitHub: <b>@${esc(s.account)}</b> <span class="muted">${t('hub.gh_unreachable_short')}</span> · ${settingsLink}<br>${esc(s.gitUser || '')}`
+      : `<b>${t('hub.gh_not_connected')}</b> · ${settingsLink}`;
   $('statlines').innerHTML =
-    `<div><span class="k">${t('hub.stat_repo', 'Repository')}</span>${esc(s.nwo || s.repo)}</div>` +
-    `<div><span class="k">${t('hub.stat_branch', 'Branch')}</span><code>${esc(s.branch)}</code></div>` +
-    `<div><span class="k">${t('hub.stat_git_user', 'git user')}</span>${esc(s.gitUser || t('hub.stat_unset', '(not set)'))} &lt;${esc(s.gitEmail || '')}&gt;</div>` +
-    `<div><span class="k">GitHub</span>${g.login ? `✅ ${t('hub.stat_connected_user', 'Connected (@{login})', { login: esc(g.login) })}` : t('hub.stat_disconnected', '⚠ Not connected')}</div>` +
+    `<div><span class="k">${t('hub.stat_repo')}</span>${esc(s.nwo || s.repo)}</div>` +
+    `<div><span class="k">${t('hub.stat_branch')}</span><code>${esc(s.branch)}</code></div>` +
+    `<div><span class="k">${t('hub.stat_git_user')}</span>${esc(s.gitUser || t('hub.stat_unset'))} &lt;${esc(s.gitEmail || '')}&gt;</div>` +
+    `<div><span class="k">GitHub</span>${g.login ? `✅ ${t('hub.stat_connected_user', { login: esc(g.login) })}` : t('hub.stat_disconnected')}</div>` +
     renderSyncLine(s.sync) +
-    (s.hubTag ? `<div><span class="k">${t('hub.stat_version', 'Version')}</span>${esc(s.hubTag)} · <a href="#" onclick="makeShortcut();return false">${t('hub.shortcut_make', 'Create a desktop icon for this city')}</a><span id="shortcutResult"></span></div>` : '');
+    (s.hubTag ? `<div><span class="k">${t('hub.stat_version')}</span>${esc(s.hubTag)} · <a href="#" onclick="makeShortcut();return false">${t('hub.shortcut_make')}</a><span id="shortcutResult"></span></div>` : '') +
+    `<div><a href="#" onclick="stopTools();return false">${t('hub.stop')}</a></div>`;
   renderGhWarn(g, s.account);
-  // V4: problems and suggestions are written on GitHub, in the city's own issue forms
+  renderOlder(s.older);
+  // problems and suggestions are written on GitHub, in the city's own issue forms
   if (s.issuesUrl) { $('feedbackOpen').href = s.issuesUrl; $('feedbackOpen').hidden = false; }
   if (s.sync && (s.sync.state === 'pending')) setTimeout(loadStatus, 3000);
   clearTimeout(ghPollTimer);
@@ -205,20 +209,21 @@ async function loadStatus() {
 function renderSyncLine(sync) {
   if (!sync) return '';
   let text = '';
-  if (sync.state === 'pending') text = '… ' + t('hub.sync_checking', 'Checking for the latest city data …');
-  else if (sync.state === 'up-to-date') text = '✅ ' + t('hub.sync_up_to_date', 'City data is up to date');
-  else if (sync.state === 'updated' || sync.state === 'ref-moved') text = '✅ ' + t('hub.sync_updated', 'City data updated to the latest version');
-  else if (sync.state === 'offline') text = '⚠ ' + t('hub.sync_offline', 'Could not reach the city\'s repository; using your copy of the city data');
-  else if (sync.state === 'dirty') text = '⚠ ' + t('hub.sync_dirty', 'Your copy of the city data has changes not sent yet, so it was not updated');
-  else if (['error', 'no-city', 'not-a-clone'].includes(sync.state)) text = '⚠ ' + t('hub.sync_error', 'Your copy of the city data could not be updated; it is used as it is');
+  if (sync.state === 'pending') text = '… ' + t('hub.sync_checking');
+  else if (sync.state === 'up-to-date') text = '✅ ' + t('hub.sync_up_to_date');
+  else if (sync.state === 'updated' || sync.state === 'ref-moved') text = '✅ ' + t('hub.sync_updated');
+  else if (sync.state === 'offline') text = '⚠ ' + t('hub.sync_offline');
+  else if (sync.state === 'dirty') text = '⚠ ' + t('hub.sync_dirty');
+  else if (['error', 'no-city', 'not-a-clone'].includes(sync.state)) text = '⚠ ' + t('hub.sync_error');
   else return '';
-  return `<div><span class="k">${t('hub.stat_data', 'City data')}</span>${text}</div>`;
+  return `<div><span class="k">${t('hub.stat_data')}</span>${text}</div>`;
 }
 
 // Tool updates: announced only; downloaded on request; applied at the next start.
 let updateDismissed = false;
-async function loadUpdate() {
-  let u; try { u = await api('/api/update'); } catch (e) { return; }
+async function loadUpdate(opened) {      // opened: the page was opened or reloaded (the server checks again after a while)
+  if (toolRestarting) return;            // restartTools has the band
+  let u; try { u = await api(opened ? '/api/update/opened' : '/api/update'); } catch (e) { return; }
   const box = $('updateBanner'); if (!box) return;
   // below the city's min_hub: viewing works, sending and retries do not; the banner stays
   const blocked = u.minHubOk === false && !!u.minHub;
@@ -227,21 +232,45 @@ async function loadUpdate() {
   if (!blocked && (updateDismissed || (!failed && (!u.available || !u.latest)))) { box.hidden = true; return; }
   const f = u.fetch || {};
   let text = u.latest && u.available
-    ? t('hub.update_available', 'A newer version of the editing tools is available: {tag}', { tag: esc(u.latest) }) : '';
-  if (failed && !text) text = t('hub.update_check_failed', 'Could not check for a newer version: {reason}', { reason: esc(u.error) });
-  if (blocked) text += ' ' + t('hub.update_min_blocked',
-    'This city accepts proposals from {tag} on: you can view, but sending a proposal (or sending it again) needs the update.', { tag: esc(u.minHub) });
+    ? t('hub.update_available', { tag: esc(u.latest) }) : '';
+  if (failed && !text) text = t('hub.update_check_failed', { reason: esc(u.error) });
+  if (blocked) text += ' ' + t('hub.update_min_blocked', { tag: esc(u.minHub) });
   let actions = '';
-  if (f.state === 'running') text = t('hub.update_fetching', 'Downloading and verifying {tag} …', { tag: esc(f.tag || u.latest) });
-  else if (f.state === 'done') text = t('hub.update_ready', '{tag} is ready. It will be used from the next start.', { tag: esc(f.tag || u.latest) });
-  else {
-    if (f.state === 'failed') text += '<br>' + t('hub.update_failed', 'Could not get {tag}: {reason}', { tag: esc(f.tag || u.latest), reason: esc(f.message || '') });
-    if (u.latest && u.available) actions += `<button onclick="fetchUpdate()">${t('hub.update_fetch', 'Get it now')}</button>`;
+  if (f.state === 'running') text = t('hub.update_fetching', { tag: esc(f.tag || u.latest) });
+  else if (f.state === 'done') {      // ready: the tools restart with it
+    text = t('hub.update_ready', { tag: esc(f.tag || u.latest) }) + (blocked ? ' ' + t('hub.update_min_blocked', { tag: esc(u.minHub) }) : '');
+    actions += `<button onclick="$('updateActions').innerHTML='';restartTools($('updateText'))">${t('hub.restart')}</button>`;
   }
-  if (u.notesUrl) actions += `<a href="${esc(u.notesUrl)}" target="_blank" rel="noopener">${t('hub.update_notes', 'Release notes ↗')}</a>`;
-  if (f.state !== 'running' && !blocked) actions += `<button onclick="updateDismissed=true;loadUpdate()">${t('hub.update_later', 'Later')}</button>`;
+  else {
+    if (f.state === 'failed') text += '<br>' + t('hub.update_failed', { tag: esc(f.tag || u.latest), reason: esc(f.message || '') });
+    if (u.latest && u.available) actions += `<button onclick="fetchUpdate()">${t('hub.update_fetch')}</button>`;
+  }
+  if (u.notesUrl) actions += `<a href="${esc(u.notesUrl)}" target="_blank" rel="noopener">${t('hub.update_notes')}</a>`;
+  if (f.state !== 'running' && !blocked) actions += `<button onclick="updateDismissed=true;loadUpdate()">${t('hub.update_later')}</button>`;
   $('updateText').innerHTML = text.trim(); $('updateActions').innerHTML = actions; box.hidden = false;
   if (f.state === 'running') setTimeout(loadUpdate, 2000);
+}
+// An older version of the tools still serving this city (found at this start): offered to be closed
+function renderOlder(o) {
+  const box = $('olderHub');
+  if (!o) { box.hidden = true; return; }
+  box.innerHTML = `${t('hub.older_running', { tag: esc(o.tag || '?'), url: esc(o.url) })}
+    <div style="margin-top:6px"><button onclick="closeOlder()">${t('hub.older_close')}</button></div>`;
+  box.hidden = false;
+}
+async function closeOlder() {
+  const o = (await api('/api/status')).older; if (!o) return loadStatus();
+  if (!confirm(t('hub.older_confirm', { tag: o.tag || '?' }))) return;
+  const box = $('olderResult');
+  try { box.innerHTML = ((await api('/api/older/close', {})).lines || []).map(esc).join('<br>'); }
+  catch (e) { box.textContent = e.message; }
+  box.hidden = !box.innerHTML;
+  loadStatus();
+}
+async function stopTools() {      // the server answers, then ends; the heartbeat (common.js) then says the tool has stopped
+  if (!confirm(t('hub.stop_confirm'))) return;
+  try { await api('/api/stop', {}); } catch (e) {}
+  setTimeout(heartbeat, 500);
 }
 async function fetchUpdate() {
   try { await api('/api/update/fetch', {}); } catch (e) {}
@@ -253,71 +282,33 @@ function renderGhWarn(g, account) {
   if (g.login) { el.innerHTML = ''; return; }
   if (account) {
     // The city has its account; GitHub just could not be asked right now (offline?).
-    el.innerHTML = `<div class="warnbox">${t('hub.gh_unreachable', 'GitHub could not be reached (offline?). The connection of @{login} is kept; your proposals and issues are listed again when the connection is back.', { login: esc(account) })}${g.error ? `<br>⚠ ${esc(g.error)}` : ''}</div>`;
+    el.innerHTML = `<div class="warnbox">${t('hub.gh_unreachable', { login: esc(account) })}${g.error ? `<br>⚠ ${esc(g.error)}` : ''}</div>`;
     return;
   }
   if (g.waiting) {
     const link = `<a href="${esc(g.verifyUrl)}" target="_blank" rel="noopener">${esc(g.verifyUrl)}</a>`;
-    el.innerHTML = `<div class="warnbox">${t('hub.device_flow_open', 'In your browser, open {link} and enter this code:', { link })}<br>
+    el.innerHTML = `<div class="warnbox">${t('hub.device_flow_open', { link })}<br>
       <b style="font-size:22px;letter-spacing:3px">${esc(g.userCode)}</b><br>
-      <span class="spinner"></span> ${t('hub.device_flow_waiting', 'Waiting for approval… (continues automatically once approved)')}</div>`;
+      <span class="spinner"></span> ${t('hub.device_flow_waiting')}</div>`;
     return;
   }
   if (!g.clientId) {
     el.innerHTML = `<div class="warnbox">${t('hub.no_client_id',
-      'GitHub is not connected. This deployment has no connection setting (client_id). Developers can connect with {gh} or {env}.',
       { gh: '<code>gh auth login</code>', env: '<code>CITYGML_OAUTH_CLIENT_ID</code>' })}</div>`;
     return;
   }
-  // hub-v1.2.1: the account is chosen on its own screen (one click per choice), never here.
-  el.innerHTML = `<div class="warnbox">${t('hub.gh_warn_lists', 'GitHub is not connected. Your lists and the badge need a connection.')}
+  // the account is chosen on its own screen (one click per choice), never here.
+  el.innerHTML = `<div class="warnbox">${t('hub.gh_warn_lists')}
     ${g.error ? `<br>⚠ ${esc(g.error)}` : ''}<br>
-    <a id="ghConnect" class="primary" href="/" style="display:inline-block;margin-top:6px">${t('hub.gh_choose_account', 'Choose the GitHub account for this city')}</a></div>`;
+    <a id="ghConnect" class="primary" href="/" style="display:inline-block;margin-top:6px">${t('hub.gh_choose_account')}</a></div>`;
 }
 
-// ---- Tool launch ----
-async function loadTools() {
-  const r = await api('/api/tools');
-  const el = $('tools');
-  el.innerHTML = '';
-  for (const t of r.tools) {
-    const row = document.createElement('div');
-    row.className = 'tool' + (welcomeMode && t.key === 'attr_editor' ? ' recommended' : '');
-    row.innerHTML =
-      `<div class="ic">${t.icon}</div>` +
-      `<div class="meta"><div class="name">${esc(t.label)}${welcomeMode && t.key === 'attr_editor'
-        ? `<span class="first">${window.t('hub.first_here', 'Start here')}</span>` : ''}</div>` +
-      `<div class="d">${esc(t.desc)}</div></div>` +
-      `<span class="st"><span class="dot ${t.running ? 'on' : ''}"></span>${t.running ? window.t('hub.tool_running', 'Running') : window.t('hub.tool_stopped', 'Stopped')}</span>`;
-    const btn = document.createElement('button');
-    btn.className = 'primary';
-    // If running, allow opening (even when "not installed", e.g. source-tree launch)
-    btn.textContent = t.running ? window.t('hub.tool_open', 'Open')
-      : (t.available ? window.t('hub.tool_launch', 'Launch') : window.t('hub.tool_missing', 'Not installed'));
-    btn.disabled = !t.available && !t.running;
-    btn.onclick = () => launch(t, btn);
-    row.appendChild(btn);
-    el.appendChild(row);
-  }
+// ---- The building chooser: the tools open from it on one building ----
+function showChooserEntry() {
+  $('chooserEntry').classList.toggle('recommended', welcomeMode);
+  $('chooserEntry').querySelector('.first').style.display = welcomeMode ? '' : 'none';
 }
-
-async function launch(t, btn) {
-  btn.disabled = true;
-  const old = btn.textContent;
-  btn.innerHTML = '<span class="spinner"></span>';
-  try {
-    const r = await api('/api/launch', { tool: t.key });
-    const targetUrl = firstSession && t.key === 'attr_editor' ? `${r.url}?welcome=1` : r.url;
-    window.open(targetUrl, '_blank', 'noopener');
-    toast(r.already
-      ? window.t('hub.launch_opened', 'Opened {label} ({url})', { label: t.label, url: r.url })
-      : window.t('hub.launch_started', 'Started {label} ({url})', { label: t.label, url: r.url }));
-    setTimeout(loadTools, 500);
-  } catch (e) {
-    toast(window.t('hub.launch_error_prefix', 'Launch error: ') + e.message);
-    btn.disabled = false; btn.textContent = old;
-  }
-}
+$('openChooser').onclick = () => window.open(firstSession ? '/choose/?welcome=1' : '/choose/', '_blank', 'noopener');
 
 // ---- Contributions (badge / proposals / issues) ----
 // A proposal's state is the kit's (interface A `status`); a state the list cannot meet (removed: the
@@ -328,10 +319,10 @@ async function launch(t, btn) {
 function statePill(it, proposal) {
   if (!proposal) {      // an issue that is no proposal: open or closed
     const s = String(it.state).toLowerCase();
-    return `<span class="pill ${s}">${{ open: t('hub.state_open', 'Open'), closed: t('hub.state_closed', 'Closed') }[s] || it.state}</span>`;
+    return `<span class="pill ${s}">${{ open: t('hub.state_open'), closed: t('hub.state_closed') }[s] || it.state}</span>`;
   }
   // three pills, by what the kit says comes next (`next`: wait, again, done); the line says which case it is
-  const label = { wait: t('hub.pill_wait', 'In progress'), again: t('hub.pill_again', 'Send again'), done: t('hub.pill_done', 'Taken in') }[it.next] || it.next;
+  const label = { wait: t('hub.pill_wait'), again: t('hub.pill_again'), done: t('hub.pill_done') }[it.next] || it.next;
   return `<span class="pill ${esc(it.next)}">${label}</span>`;
 }
 // The line beside the pill: which case it is, in words (the kit's `reason` where it has one: the city's, or the checks'); a proposal to be
@@ -339,69 +330,63 @@ function statePill(it, proposal) {
 // the fixed reasons of a return, by the codes the kit names them with (`reason_codes`): said in the person's language; without codes the kit's own words
 function reasonOf(it) {
   const said = {
-    'personal-data': t('hub.reason_personal_data', 'an image or a text may show a person or personal information'),
-    'rights': t('hub.reason_rights', 'the rights to an image are not clear'),
-    'target': t('hub.reason_target', 'the change does not fit the building it names'),
-    'quality': t('hub.reason_quality', 'an image cannot be used as it is'),
-    'not-with-the-tool': t('hub.reason_not_with_the_tool', 'it was sent in another way than with the editing tools: please send it with the Attribute Editor or the Texture Editor'),
-    'not-acceptable': t('hub.reason_not_acceptable', 'the proposal does not keep the rules (one building, data files only, sent from your own account)'),
+    'personal-data': t('hub.reason_personal_data'),
+    'rights': t('hub.reason_rights'),
+    'target': t('hub.reason_target'),
+    'quality': t('hub.reason_quality'),
+    'not-with-the-tool': t('hub.reason_not_with_the_tool'),
+    'not-acceptable': t('hub.reason_not_acceptable'),
   };
   const codes = Array.isArray(it.reason_codes) ? it.reason_codes : [];
-  return codes.length && codes.every(c => said[c]) ? esc(codes.map(c => said[c]).join(t('hub.reason_sep', '; '))) : esc(it.reason || '');
+  return codes.length && codes.every(c => said[c]) ? esc(codes.map(c => said[c]).join(t('hub.reason_sep'))) : esc(it.reason || '');
 }
 function lineOf(it) {
   const reason = reasonOf(it);
   const line = {
-    sending: t('hub.line_sending', 'Being sent: its data is not all in yet.'),
-    checking: t('hub.line_checking', 'Sent; the automated checks have not given a result yet.'),
-    screening: t('hub.line_screening', 'The automated checks found nothing to put right; the city\'s people look at it next.'),
-    public: t('hub.line_public', 'The city accepted it for publication; it is taken in when it is merged.'),
-    merged: t('hub.line_merged', 'Taken into the city data.'),
-    stalled: t('hub.line_stalled', 'The automated checks did not finish. Nothing follows by itself: send the proposal again. The cause may lie with the city; if it fails again, ask the city.'),
-    failed: t('hub.line_failed', 'The automated checks found something to put right (see below). Put it right and send the proposal again.'),
-    returned: t('hub.line_returned', 'The city handed it back: {reason}. Send the proposal again.', { reason }),
-    closed: t('hub.line_closed', 'It was not taken up. Send the proposal again.'),
-    nothing_sent: t('hub.line_nothing_sent', 'Nothing was sent: the check before sending stopped it. Open it again, put it right and send it.'),
-    may_not_have_arrived: t('hub.line_may_not_have_arrived', 'It may not have arrived. Wait a few minutes and look at this list again; if it is still shown like this, open it again and send it: sending again makes a new proposal.'),
+    sending: t('hub.line_sending'),
+    checking: t('hub.line_checking'),
+    screening: t('hub.line_screening'),
+    public: t('hub.line_public'),
+    merged: t('hub.line_merged'),
+    stalled: t('hub.line_stalled'),
+    failed: t('hub.line_failed'),
+    returned: t('hub.line_returned', { reason }),
+    closed: t('hub.line_closed'),
+    dropped: t('hub.line_dropped'),
+    nothing_sent: t('hub.line_nothing_sent'),
+    may_not_have_arrived: t('hub.line_may_not_have_arrived'),
   }[it.status] || '';
   if (it.next !== 'again' || it.open) return line;
-  const notKept = t('hub.line_not_kept', 'This proposal is not kept on this computer: make the change again in the editor.');
+  const notKept = t('hub.line_not_kept');
   return it.number == null ? notKept : line + ' ' + notKept;     // a copy with no row that cannot be opened here: no invitation to open it
 }
 // A proposal that has to be sent again opens in its editor on the copy of what was sent, where this computer holds one; else it says so
 function againPart(it) {
   if (it.next !== 'again') return '';
   const o = it.open;
-  return o ? `<button class="again" data-tool="${esc(o.tool)}" data-tile="${esc(o.tile)}" data-bid="${esc(o.bid)}" data-copy="${esc(o.copy)}">${t('hub.proposal_again', 'Open again')}</button>` : '';
+  return o ? `<button class="again" data-url="${esc(o.url)}" data-tile="${esc(o.tile)}" data-bid="${esc(o.bid)}" data-copy="${esc(o.copy)}">${t('hub.proposal_again')}</button>` : '';
 }
 function rows(items, kind) {
-  if (!items.length) return '<div class="empty">' + t('hub.list_empty', 'Nothing yet') + '</div>';
+  if (!items.length) return '<div class="empty">' + t('hub.list_empty') + '</div>';
   const proposal = kind === 'proposal';
   return items.map(it => {
     const reply = proposal ? '' : (it.comments > 0
-      ? `<span class="reply yes" title="${t('hub.reply_comment_title', 'Has a comment')}">${t('hub.reply_yes', '● Response')}</span>`
+      ? `<span class="reply yes" title="${t('hub.reply_comment_title')}">${t('hub.reply_yes')}</span>`
       : `<span class="reply no">—</span>`);
     // the city's fixed reason for a returned proposal, as the kit gives it; the run's result for one the checks found something in
     const found = it.status === 'failed' && it.reason;
     const copy = proposal && it.pull_request
-      ? `<a class="why" href="${esc(it.pull_request)}" target="_blank" rel="noopener">${t('hub.proposal_copy', 'Published copy')}</a>` : '';
+      ? `<a class="why" href="${esc(it.pull_request)}" target="_blank" rel="noopener">${t('hub.proposal_copy')}</a>` : '';
     return `<div class="row"><span class="num">${it.number == null ? '' : '#' + it.number}</span>` +
       `<span class="ttl">${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title)}</span>` +
       `${copy}${proposal ? againPart(it) : ''}${reply}${statePill(it, proposal)}<span class="muted">${ago(it.updated)}</span></div>` +
       (proposal && lineOf(it) ? `<div class="line">${lineOf(it)}</div>` : '') +
-      (found ? `<details class="found"><summary>${t('hub.proposal_result', 'What the automated checks found')}</summary><pre>${esc(it.reason)}</pre></details>` : '');
+      (found ? `<details class="found"><summary>${t('hub.proposal_result')}</summary><pre>${esc(it.reason)}</pre></details>` : '');
   }).join('');
 }
-// Start the editor on the copy of what was sent, as "Launch" starts it, with the copy in the address
-async function openAgain(button) {
-  button.disabled = true;
-  try {
-    const r = await api('/api/launch', { tool: button.dataset.tool });
-    window.open(`${r.url}?tile=${encodeURIComponent(button.dataset.tile)}&bid=${encodeURIComponent(button.dataset.bid)}&copy=${encodeURIComponent(button.dataset.copy)}`, '_blank', 'noopener');
-  } catch (e) {
-    toast(window.t('hub.launch_error_prefix', 'Launch error: ') + e.message);
-  }
-  button.disabled = false;
+// Open the editor on the copy of what was sent, with the copy in the address
+function openAgain(button) {
+  window.open(`${button.dataset.url}?tile=${encodeURIComponent(button.dataset.tile)}&bid=${encodeURIComponent(button.dataset.bid)}&copy=${encodeURIComponent(button.dataset.copy)}`, '_blank', 'noopener');
 }
 document.addEventListener('click', e => { if (e.target.classList.contains('again')) openAgain(e.target); });
 async function loadContributions(force) {
@@ -410,7 +395,7 @@ async function loadContributions(force) {
       ? await api('/api/refresh', {})
       : await api('/api/contributions');
     if (!r.ok || r.login === null) {
-      const msg = `<div class="empty">${esc(r.reason || t('hub.gh_not_connected_hint', 'GitHub is not connected (choose the account for this city via the link in the account section)'))}</div>`;
+      const msg = `<div class="empty">${esc(r.reason || t('hub.gh_not_connected_hint'))}</div>`;
       $('badge').innerHTML = msg; $('proposals').innerHTML = msg; $('issues').innerHTML = msg;
       return;
     }
@@ -418,10 +403,10 @@ async function loadContributions(force) {
     let sub = '';
     if (b.next) {
       const need = b.next.at - b.merged;
-      sub = t('hub.badge_next', '{n} more to rank up → {next}',
+      sub = t('hub.badge_next',
         { n: `<b>${need}</b>`, next: `${b.next.emoji} ${esc(b.next.name)}` });
     } else {
-      sub = t('hub.badge_top_rank', 'You have reached the highest rank');
+      sub = t('hub.badge_top_rank');
     }
     const pct = b.next && b.next.at > 0 ? Math.min(100, Math.round(b.merged / b.next.at * 100)) : 100;
     $('badge').innerHTML =
@@ -429,14 +414,14 @@ async function loadContributions(force) {
       `<div class="name">${esc(b.name)}</div><div class="sub">${sub}</div></div>` +
       `<div class="bar"><i style="width:${pct}%"></i></div>` +
       `<div class="counts">` +
-      `<div class="c"><b>${r.merged}</b><span>${t('hub.count_merged', 'Proposals taken in')}</span></div>` +
-      `<div class="c"><b>${r.proposals.filter(p => p.number != null).length}</b><span>${t('hub.count_prs', 'All proposals')}</span></div>` +
-      `<div class="c"><b>${r.issues.length}</b><span>${t('hub.count_issues', 'Total issues')}</span></div></div>`;
+      `<div class="c"><b>${r.merged}</b><span>${t('hub.count_merged')}</span></div>` +
+      `<div class="c"><b>${r.proposals.filter(p => p.number != null).length}</b><span>${t('hub.count_prs')}</span></div>` +
+      `<div class="c"><b>${r.issues.length}</b><span>${t('hub.count_issues')}</span></div></div>`;
     $('proposals').innerHTML = rows(r.proposals, 'proposal');
     $('issues').innerHTML = rows(r.issues, 'issue');
   } catch (e) {
-    const msg = `<div class="empty">${t('hub.contrib_error', 'Could not fetch this information. The tools remain fully usable.')}<br>
-      ${t('hub.contrib_error_hint', 'Check your internet connection and press "Refresh" above.')}</div>`;
+    const msg = `<div class="empty">${t('hub.contrib_error')}<br>
+      ${t('hub.contrib_error_hint')}</div>`;
     $('badge').innerHTML = msg; $('proposals').innerHTML = msg; $('issues').innerHTML = msg;
   }
 }
@@ -457,21 +442,20 @@ function showWelcome() {
     const queryString = hubQuery.toString();
     history.replaceState(
       {}, '', location.pathname + (queryString ? `?${queryString}` : '') + location.hash);
-    loadTools();
+    showChooserEntry();
   };
 }
 
 async function init() {
   showWelcome();
-  loadUpdate();
+  showChooserEntry();
+  loadUpdate(true);
+  setInterval(() => loadUpdate(true), 3600 * 1000);   // a page left open asks too; the server asks GitHub only when its last check is old
   const statusTask = loadStatus().catch(e => {
-    $('who').innerHTML = '<b>' + t('hub.status_error', 'Cannot check the connection status') + '</b>';
-    $('statlines').innerHTML = '<div class="warnbox">' + t('hub.status_error_hint', 'Check your internet connection. The tools remain fully usable.') + '</div>';
+    $('who').innerHTML = '<b>' + t('hub.status_error') + '</b>';
+    $('statlines').innerHTML = '<div class="warnbox">' + t('hub.status_error_hint') + '</div>';
   });
-  const toolsTask = loadTools().catch(e => {
-    $('tools').innerHTML = '<div class="empty">' + t('hub.tools_error', 'Could not load the tools.') + '<br><button onclick="loadTools()">' + t('hub.tools_reload', 'Reload') + '</button></div>';
-  });
-  await Promise.all([statusTask, toolsTask, loadContributions(false)]);
+  await Promise.all([statusTask, loadContributions(false)]);
 }
 init();
 </script>
