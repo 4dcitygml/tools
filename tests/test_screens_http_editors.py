@@ -90,7 +90,7 @@ def test_what_a_send_would_do(screens, screen):
                 "policy": OPT_DICT, "blocked": str}, "submission")
     shape(got["policy"], {"version": str, "text": str}, "submission.policy")
     assert (got["account"], got["upstream"], got["blocked"], got["policy"]["version"]) == \
-        ("alice", "4dcitygml/sample-tokyo-station", "", "2026-11-29")
+        ("alice", "4dcitygml/sample-city", "", "2026-11-29")
 
 
 @pytest.mark.parametrize("screen", EDITORS)

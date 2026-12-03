@@ -43,8 +43,9 @@ request.
 ## Quick start
 
 1. Open a terminal: on macOS, *Terminal* (Cmd+Space, type "Terminal", Return;
-   or Applications > Utilities > Terminal); on Windows, *PowerShell* (Start,
-   type "PowerShell", Enter). Paste the one-line command from your city's README
+   or Applications > Utilities > Terminal); on Windows, *Command Prompt* or
+   *PowerShell* (Start, type "cmd" or "PowerShell", Enter). Paste the one-line
+   command from your city's README
    and press Return / Enter. Without a city argument it connects to a practice
    city chosen by your language:
 
@@ -53,8 +54,9 @@ request.
    ```
    The script installs the newest `hub-v` release into
    `~/Documents/citygml-tools/citygml-hub/<version>/` after verifying it against
-   the SHA-256 digest GitHub publishes for the asset, keeps a copy of itself in
-   `~/Documents/citygml-tools/`, and starts the hub. Running it again is always
+   the SHA-256 digest GitHub publishes for the asset and starts the hub, which
+   keeps a copy of the script in `~/Documents/citygml-tools/` (written when it
+   differs from its own). Running it again is always
    safe: it installs the newest release if there is one, then starts the tools
    (offline, the installed tools start).
 2. The hub opens in your browser, connected to that city. Keep the terminal
@@ -64,10 +66,10 @@ request.
 3. Next time, start the tools with the command the terminal and the last setup
    screen show (`~/Documents/citygml-tools/citygml.sh <owner>/<repo>`; on Windows
    `powershell -NoProfile -ExecutionPolicy Bypass -File "<Documents>\citygml-tools\citygml.ps1" <owner>/<repo>`),
-   by running the one-line command again, or with a desktop icon: the last setup
-   screen and *Settings* create one on request.
+   by running the one-line command again, or with the city's app, which the hub
+   registers by itself (macOS: in `~/Applications`; Windows: in the Start menu).
 4. Newer versions are announced inside the hub; *Get it now* downloads and
-   verifies them, and they are used from the next start. Viewing the data
+   verifies them, and *Restart* starts the new version (or the next start does). Viewing the data
    itself needs no account: open the city repository or the portal.
 
 Nothing is ever changed directly: every edit becomes a pull request, reviewed
@@ -106,7 +108,7 @@ Installing a new Hub does not update a city's CI pin. The common source ZIP
 requires Python dependencies and is not an automatic city installer.
 
 Cities distribute no code: no starter kit, no launcher, no client pin
-(Exchange Contract A11). The one-line installer above and the desktop icon
+(Exchange Contract A11). The one-line installer above and the city's app
 are the only entry points. Automatic CI version selection and automatic
 Issue-to-PR processing are still planned work.
 

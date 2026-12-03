@@ -25,11 +25,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.machine import require
-from tests.support import TOKYO, TempHome, accounts, fresh_hub, kit_fake, load_app, runtime
+from tests.support import SAMPLE_CITY, TempHome, accounts, fresh_hub, kit_fake, load_app, runtime
 
 hub = load_app("hub_screen_snapshot", "tools/hub/app.py")
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hub_screen_snapshot.json"
-NWO = TOKYO
+NWO = SAMPLE_CITY
 GML = ('<?xml version="1.0" encoding="UTF-8"?>'
        '<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" '
        'xmlns:bldg="http://www.opengis.net/citygml/building/2.0" xmlns:gml="http://www.opengis.net/gml" '
@@ -72,7 +72,7 @@ def kit_github():
 class TestScreenSnapshot(unittest.TestCase):
     def setUp(self):
         require("git")
-        self._home = TempHome(city=TOKYO)
+        self._home = TempHome(city=SAMPLE_CITY)
         self.home = self._home.__enter__()
         self._patches = [patch.object(runtime, "github_api", github), patch.object(hub.Hub, "kit_github", kit_github()),
                          patch.object(runtime, "fetch_latest_hub", lambda *a, **k: None),
@@ -107,12 +107,12 @@ class TestScreenSnapshot(unittest.TestCase):
                 "body": json.loads(body) if ctype.startswith("application/json") else body}
 
     def clone(self) -> Path:
-        root = self.home / "Documents" / "sample-tokyo-station"
+        root = self.home / "Documents" / "sample-city"
         (root / "city/udx/bldg").mkdir(parents=True)
         (root / "city/udx/bldg/53394611_bldg_6697_op.gml").write_text(GML, encoding="utf-8")
         (root / "4dcitygml.json").write_text(json.dumps({
             "repo": NWO, "dialect": "plateau", "data_dirs": ["city"], "lang": "en",
-            "name": {"en": "Tokyo Station (practice)"},
+            "name": {"en": "Sample City (practice)"},
             "proposal_reviewers": 3}), encoding="utf-8")   # neither the intake's own number (2) nor any real city's: the row's "needed" is the fixture's
         git = ["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
@@ -131,9 +131,9 @@ class TestScreenSnapshot(unittest.TestCase):
     def screens(self) -> dict:
         seen = {f"setup {p}": self.get(p) for p in ("/", "/api/setup/status")}
         accounts.save_account("alice", "tok-a", 1)
-        accounts.bind_city_login(TOKYO, "alice")
+        accounts.bind_city_login(SAMPLE_CITY, "alice")
         root = self.clone()
-        hub.SESSION.start(root, TOKYO, sync=False)
+        hub.SESSION.start(root, SAMPLE_CITY, sync=False)
         for p in ("/", "/city-screen.html", "/settings.html", "/api/status", "/api/update", "/api/settings",
                   "/api/contributions", "/api/screen/permission", "/api/screen", "/api/setup/status", "/no-such-page"):
             seen[p] = self.get(p)

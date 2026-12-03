@@ -7,29 +7,29 @@ One process serves one city clone: it keeps the clone's main in line with the ci
 repository (git_sync), serves the attribute and texture editors (/attr/, /tex/) on the
 same server, holds the GitHub account the city is bound to (accounts), lists the person's own
 proposals, offers the screen of the city's people, and announces newer tool versions (applied at
-the next start). Everything it needs travels in its own folder (runtime.py and the
-other shared modules); a city clone carries no code.
+Restart or the next start). At start it hands over once through the launcher copy when it had to
+rewrite it, tidies what older versions left (tools/hub/older.py) and registers the city's app when
+it is missing. Everything it needs travels in its own folder (runtime.py and the other shared
+modules); a city clone carries no code.
 
 Standard library only. GitHub is reached over HTTPS with the account's token (OAuth
 device flow for a new sign-in); the GitHub CLI is consulted only when the person
 explicitly chooses "use this computer's GitHub".
 
 Usage:
-    python3 hub.py                                  # started by the launcher (CITYGML_UPSTREAM selects the clone)
+    python3 hub.py --city <owner/repo>              # started by the launcher (CITYGML_UPSTREAM selects the clone)
     python3 tools/hub/app.py --repo <clone> [--port 8760] [--no-browser]
 """
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import subprocess
 import sys
 import threading
-import urllib.request
 import webbrowser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 APP_DIR = Path(__file__).resolve().parent
 # The shared runtime (program/runtime.py in the bundle, tools/runtime.py in the source
@@ -45,7 +45,7 @@ import git_sync  # noqa: E402
 import shortcuts  # noqa: E402
 import city_screen  # noqa: E402  (the screen of the city's people on the issue, next to the hub)
 import session  # noqa: E402  (the account side and the process state, next to the hub)
-import older_hub  # noqa: E402  (closing an older hub of this clone, next to the hub)
+import older  # noqa: E402  (what a start tidies: older versions, this version already running; next to the hub)
 from attr_editor import app as attr  # noqa: E402  (the editors: route groups of this server)
 from tex_editor import app as tex  # noqa: E402
 from chooser import app as chooser  # noqa: E402  (the building chooser: the map, handed the data owner and the tools)
@@ -67,42 +67,6 @@ tr = runtime.translator("hub")   # server-generated text of the hub in the displ
 # logo, theme). The two must agree, otherwise the clone is not adopted. Clones are
 # remembered per city under `cities[<owner/repo>]` (runtime.city_entry).
 
-
-def create_city_shortcut(clone_root: Path) -> dict:
-    """A desktop launcher for the clone's city: only the city id is embedded (see tools/shortcuts.py)."""
-    city = runtime.clone_city(clone_root)
-    if not city:
-        raise RuntimeError("The clone does not name its city (4dcitygml.json repo)")
-    cfg = runtime.city_meta(clone_root)
-    name = cfg.get("name")
-    lang = runtime.norm_lang(cfg.get("lang"))
-    if isinstance(name, dict):
-        display = name.get(lang) or name.get("en") or next(iter(name.values()), city)
-    else:
-        display = name or city.split("/")[-1]
-    logo = runtime.city_logo(clone_root)   # validated: inside the clone, an image
-    shortcuts.ensure_launcher()
-    path = shortcuts.create_shortcut(runtime.tools_dir(), str(display), city, logo[0] if logo else None)
-    shortcuts.reveal(path)
-    return {"ok": True, "path": str(path), "name": path.name}
-
-
-def running_hub_for(root, start: int = DEFAULT_PORT, step: int = 2, tries: int = 20) -> "tuple[str, str | None] | None":
-    """(URL, version tag) of a hub already serving this clone, or None. The caller decides
-    whether to open it (same version) or to start anyway (another version left running)."""
-    root = Path(root).resolve()
-    port = start
-    for _ in range(tries):
-        if runtime.port_open(port):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=1) as r:
-                    data = json.loads(r.read().decode("utf-8"))
-                if Path(str(data.get("repo") or "")).resolve() == root:
-                    return f"http://localhost:{port}/", data.get("hubTag") or None
-            except Exception:
-                pass
-        port += step
-    return None
 
 # The editors: route groups of this server, each with its page opened on one building (`?tile=&bid=`); the chooser
 # offers them; name and description as (catalog key, English)
@@ -153,12 +117,9 @@ class Hub(city_screen.Screen):
         self._contributions = runtime.Memo()   # the account's proposals / issues, for that account
 
     # ---- Repository / account status ----
-    def _git(self, *args: str) -> str:
-        return runtime.git_output(self.root, *args)
-
     def nwo(self) -> "str | None":
-        """origin's owner/repo (for GitHub links and the API)."""
-        return runtime.github_nwo(self._git("remote", "get-url", "origin"))
+        """The clone's city, owner/repo (for GitHub links and the API)."""
+        return runtime.clone_city(self.root)
 
     def status(self) -> dict:
         git_exe, git_bundled = runtime.git_exe(), runtime.git_bundled()
@@ -356,13 +317,6 @@ def _needs_clone(h, m) -> "bool | None":
     h._error(tr("hub.err_setup_incomplete"), 409)
 
 
-def _shortcut(h, m) -> None:
-    try:
-        h._json(create_city_shortcut(SESSION.hub.root))
-    except Exception as e:
-        h._error(str(e))   # the screen says what failed (common.shortcut_failed)
-
-
 def _busy_failed(h, e: Exception) -> bool:
     if not isinstance(e, GitHubBusy):
         return False
@@ -385,34 +339,6 @@ def _dashboard_opened(h, m) -> None:
     h._json({"ok": True, **SESSION.updates.snapshot()})
 
 
-# An older hub that still served this clone when this one started: {"url", "tag", "port"}, emptied once it is gone
-OLDER: dict = {}
-OUTCOME = {"closed": lambda port: tr("hub.older_closed", port=port), "open": lambda port: tr("hub.older_still_open", port=port),
-           "not-ours": lambda port: tr("hub.older_not_ours", port=port)}
-
-
-def _older() -> "dict | None":
-    if OLDER and not runtime.port_open(OLDER["port"]):     # closed meanwhile, by the person or by the button
-        OLDER.clear()
-    return dict(OLDER) or None
-
-
-def _close_older(h, m) -> None:
-    """End the older hub found at the start and its editors (the page asked the person first). The hub is ended only
-    while it still answers as this clone's hub; each process only when its command line is the tools folder's."""
-    port = OLDER.get("port")
-    if not port:
-        h._json({"ok": True, "lines": []})
-        return
-    if running_hub_for(SESSION.hub.root, port, tries=1) is not None:
-        done = older_hub.close(port, SESSION.hub.root)
-    else:   # no longer this clone's hub: gone, or something else listens there now
-        done = [(port, "not-ours" if runtime.port_open(port) else "closed")]
-    if (port, "open") not in done:
-        OLDER.clear()
-    h._json({"ok": True, "lines": [OUTCOME[outcome](p) for p, outcome in done]})
-
-
 def _stop(h, m) -> None:
     """End this server after the answer: its loop stops, the process ends (the launcher starts it again). The open pages
     then say that the tool has stopped (common.js heartbeat)."""
@@ -420,17 +346,16 @@ def _stop(h, m) -> None:
     threading.Thread(target=h.server.shutdown, name="citygml-stop", daemon=True).start()
 
 
-RESTART = threading.Event()   # POST /api/restart asked for it: main() starts the city's launcher again once the server ended
+RESTART = threading.Event()   # POST /api/restart asked for it: main() ends with RESTART_CODE once the server ended
+RESTART_CODE = 75   # the launcher (install/release/citygml.sh, .ps1) then starts the newest installed version again
 
 
 def _restart(h, m) -> None:
-    """Restart with the installed newer version (the "ready" band): answer at once, with this version and what the page
-    says meanwhile; then, holding the clone's lock so that a running send finishes first, end the server. main() starts
-    the launcher again (restart)."""
-    fetched = SESSION.updates.snapshot()
-    h._json({"ok": True, "waiting": tr("hub.restart_waiting"),
-             "restarting": tr("hub.restarting", tag=(fetched.get("fetch") or {}).get("tag") or fetched.get("latest") or ""),
-             "failed": restart_failed(SESSION.city)})
+    """Restart with the installed newer version (the "ready" band): answer at once with what the page says; then,
+    holding the clone's lock so that a running send finishes first, end the server. main() ends with RESTART_CODE, the
+    launcher starts the newest installed version, and it opens a new tab as any start does."""
+    city = SESSION.city
+    h._json({"ok": True, "said": tr("hub.restart_new_tab", command=shortcuts.start_command(city)) if city else ""})
 
     def end() -> None:
         with git_sync.clone_lock(SESSION.hub.root):
@@ -457,7 +382,7 @@ ROUTES = [
     # the browser libraries the screens load (tools/vendor, listed in THIRD_PARTY_NOTICES.md): plain names only
     _get(r"/vendor/((?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*)", lambda h, m: h.serve_file(runtime.SHARED_DIR / "vendor" / m[1])),
     # the authentication progress (userCode / waiting / login) beside the clone's, so the dashboard can show "Connect"
-    _get(r"/api/status", lambda h, m: h._json({**SESSION.hub.status(), "github": SESSION.account.state(), "older": _older()})),
+    _get(r"/api/status", lambda h, m: h._json({**SESSION.hub.status(), "github": SESSION.account.state()})),
     _get(r"/api/update", lambda h, m: h._json({"ok": True, **SESSION.updates.snapshot()})),
     _get(r"/api/update/opened", _dashboard_opened),
     _get(r"/api/settings", lambda h, m: h._json(SESSION.settings_payload())),
@@ -473,8 +398,6 @@ ROUTES = [
     _post(r"/api/auth/start", _auth_start),
     _post(r"/api/auth/use", lambda h, m: _chosen(h, SESSION.account.use_saved(str(h.body().get("login") or "")))),
     _post(r"/api/auth/machine", lambda h, m: _chosen(h, SESSION.account.use_machine())),
-    _post(r"/api/auth/legacy", lambda h, m: h._json({"ok": True, "removed": SESSION.account.review_legacy(bool(h.body().get("remove"))),
-                                                    "status": SESSION.setup_state()})),
     _post(r"/api/auth/disconnect", lambda h, m: _forget(h, bool(h.body().get("delete")))),
     _post(r"/api/accounts/delete", _delete_account),
     _post(r"/api/settings/forget", lambda h, m: _forget(h, False)),
@@ -483,8 +406,6 @@ ROUTES = [
     _post(r".*", _needs_clone),
     _post(r"/api/restart", _restart),
     _post(r"/api/update/fetch", lambda h, m: h._json({"ok": True, "fetch": SESSION.updates.fetch_async()})),
-    _post(r"/api/shortcut", _shortcut),
-    _post(r"/api/older/close", _close_older),
     _post(r"/api/refresh", lambda h, m: h._json({"ok": True, **SESSION.hub.contributions(force=True)})),
     _post(r"/api/screen/(\d+)/maintain", lambda h, m: h._json(SESSION.hub.screen_maintain(int(m[1]), h.body()))),
     _post(r"/api/screen/(\d+)/(ok|merge|return|close|dismiss)", lambda h, m: h._json(SESSION.hub.screen_action(int(m[1]), m[2], h.body()))),
@@ -534,26 +455,29 @@ def console_messages(city: "str | None", setup: bool, saved_auth: bool) -> list[
     return lines
 
 
-def restart_failed(city: "str | None") -> str:
-    return tr("hub.restart_failed", command=shortcuts.start_command(city or ""))
-
-
-def restart(city: str) -> None:
-    """Start the city's launcher again in this terminal, after POST /api/restart: it starts the newest installed version.
-    POSIX: bash replaces this process (the launcher ends in exec python3, so the window keeps one process). Windows:
-    PowerShell runs it as the start command does, and this process ends with its code. The open page stays the one tab
-    (CITYGML_NO_BROWSER)."""
-    os.environ["CITYGML_NO_BROWSER"] = "1"
-    sys.stdout.flush()
+def quietly(job, *args):
+    """What old things leave never stops a start: any exception of job is swallowed without a word."""
     try:
-        launcher = shortcuts.ensure_launcher()
-        if launcher is None:
-            raise FileNotFoundError(runtime.LAUNCHER_NAME)
-        if runtime.WINDOWS:
-            sys.exit(subprocess.call(shortcuts.start_command(city)))
-        os.execv("/bin/bash", ["bash", str(launcher), city])
+        return job(*args)
+    except Exception:
+        return None
+
+
+def hand_over(city: "str | None") -> None:
+    """An installed version keeps the person's launcher equal to its own (the city's app runs it). When it had to
+    rewrite it and knows the city, it starts again through that launcher and ends; the second start finds the launcher
+    equal, so once only. From source, without a city or when the launcher cannot be written: it starts as usual."""
+    try:
+        if runtime.running_hub_tag() and shortcuts.ensure_launcher() and city:
+            if runtime.WINDOWS:
+                try:
+                    code = subprocess.run(shortcuts.hand_over_command(city)).returncode
+                except KeyboardInterrupt:   # Ctrl+C while the launcher runs: the start ends quietly
+                    code = 130
+                sys.exit(code)
+            os.execv("/bin/bash", ["bash", str(runtime.launcher_path()), city])
     except OSError:
-        print(restart_failed(city))
+        pass
 
 
 def main() -> None:
@@ -565,36 +489,27 @@ def main() -> None:
     parser.add_argument("--repo", type=Path, help="local clone of the city repository (auto-detected if omitted)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--city", help="the city the launcher started (owner/repo): how a later start knows this one")
     args = parser.parse_args()
-    # a restart (restart below) opens no second tab: the page that asked for it reloads itself
-    args.no_browser = os.environ.pop("CITYGML_NO_BROWSER", None) is not None or args.no_browser
-    runtime.migrate_config()   # once, before anything reads the settings; not for --help
-    accounts.migrate_tokens()  # kept on purpose: an older account file's token moves into its credential store
 
     # Clone location: explicit → ancestor detection → the remembered clone OF THIS CITY.
     # A remembered clone of another city is never adopted (the start script's city
     # selects the clone; the clone's 4dcitygml.json defines the city).
     city = runtime.requested_city()
+    hand_over(city)
+    running = quietly(older.tidy, city)   # older versions closed; this version already serving this city is opened instead
+    if running:
+        print(f"citygml-hub already running for this city: {running}")
+        if not args.no_browser:
+            webbrowser.open(running)
+        return
     repo_root = args.repo or runtime.detect_repo()
     if repo_root is not None and args.repo is None and city and runtime.clone_city(repo_root) != city:
         repo_root = None
     if repo_root is None:
         repo_root = runtime.saved_clone_for(city) if city else runtime.last_clone()
 
-    if repo_root is not None and runtime.has_building_data(Path(repo_root)):
-        # Already running for this clone (the same starter double-clicked twice)? Open it instead —
-        # but only the same version: an older hub left running (an update, or one without a
-        # version tag) must not swallow the start, or the person never sees the new version.
-        running = running_hub_for(repo_root, args.port)
-        if running and running[1] == runtime.running_hub_tag():
-            print(f"citygml-hub already running for this city: {running[0]}")
-            if not args.no_browser:
-                webbrowser.open(running[0])
-            return
-        if running:
-            print(tr("hub.console_another_version", tag=running[1] or tr("hub.console_an_older_version"), url=running[0]))
-            OLDER.update(url=running[0], tag=running[1] or "", port=urlsplit(running[0]).port)   # the dashboard offers to close it
-    else:
+    if repo_root is None or not runtime.has_building_data(Path(repo_root)):
         repo_root = None   # start in initial-setup mode (the clone runs from the browser)
 
     # One session: the clone (data sync in the background, one version check) and the
@@ -603,14 +518,15 @@ def main() -> None:
     if SESSION.hub is not None:
         print(f"  Repository: {SESSION.hub.root}")
 
-    # Another city's hub, or this city's older one (already told above), may hold the default port.
+    # Another city's hub may hold the default port.
     port = runtime.free_port(args.port)
-    if port != args.port and OLDER.get("port") != args.port:
+    if port != args.port:
         print(f"Port {args.port} is in use (another city?); using {port}")
     banner = ["citygml-hub: {url}", *console_messages(SESSION.city, SESSION.hub is None, bool(SESSION.token()))]
-    runtime.serve(Handler, port, banner, open_browser=not args.no_browser)
+    runtime.serve(Handler, port, banner, open_browser=not args.no_browser, started=lambda: threading.Thread(
+        target=quietly, args=(older.remove_older_folders,), name="citygml-older-folders", daemon=True).start())   # only a hub that serves
     if RESTART.is_set():
-        restart(SESSION.city or "")
+        sys.exit(RESTART_CODE)
 
 
 if __name__ == "__main__":

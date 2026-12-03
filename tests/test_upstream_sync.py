@@ -55,7 +55,7 @@ def make_upstream(base: Path) -> Path:
     # it has moved to v3, so the editors send to it (#99)
     (up / "docs").mkdir()
     (up / "docs/data-contribution-policy.md").write_text("# Data Contribution Policy\n\nversion: 2026-11-29\n", encoding="utf-8")   # the version the editors record (building_identity.policy_version)
-    (up / "4dcitygml.json").write_text('{"repo": "4dcitygml/sample-tokyo-station", "building_id": {"type": "uro:buildingID"}, '
+    (up / "4dcitygml.json").write_text('{"repo": "4dcitygml/sample-city", "building_id": {"type": "uro:buildingID"}, '
                                       '"dialect": "plateau", "data_dirs": ["city"], "crs": "EPSG:6697", '
                                       '"min_hub": "hub-v3.0.0"}', encoding="utf-8")
     repo = GitRepo(up)

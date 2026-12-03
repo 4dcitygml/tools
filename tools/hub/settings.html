@@ -35,8 +35,7 @@ async function load() {
   if (u.available && u.fetch && u.fetch.state === 'done')
     updateText = `<span id="updateText">${t('hub.update_ready', {tag: esc(u.fetch.tag || u.latest)})} <button onclick="restartTools($('updateText'))">${t('hub.restart')}</button></span>`;
   else if (u.available) updateText = t('hub.update_available', {tag: esc(u.latest)}) + ` — <a href="/">${t('hub.settings_update_on_dashboard')}</a>`;
-  else if (u.checked && !u.error) updateText = t('hub.settings_up_to_date');
-  else updateText = t('hub.settings_update_unknown');
+  else if (u.checked && !u.error) updateText = t('hub.settings_up_to_date');   // a check running or failed: only the running version
   $('body').innerHTML = `
     <h2>${t('hub.settings_city_section')}</h2>
     <table class="kv">
@@ -46,12 +45,13 @@ async function load() {
                  : `<button onclick="location.href='/'">${t('hub.settings_choose')}</button>`))}
       ${row(t('hub.settings_clone'), `<code>${esc(s.clone || '')}</code>`)}
       ${row(t('hub.settings_identity'), (idn.name || idn.email) ? `${esc(idn.name)} &lt;${esc(idn.email)}&gt;` : t('hub.settings_identity_unset'))}
-      ${row(t('hub.settings_machine_identity'), (mi.name || mi.email) ? `${esc(mi.name)} &lt;${esc(mi.email)}&gt;` : t('hub.legacy_none'))}
+      ${row(t('hub.settings_machine_identity'), (mi.name || mi.email) ? `${esc(mi.name)} &lt;${esc(mi.email)}&gt;` : t('hub.settings_not_set'))}
     </table>
     <h2>${t('hub.settings_tools_section')}</h2>
     <table class="kv">
       ${row(t('hub.stat_version'), esc(s.hubTag || '') + ' <span class="muted">' + updateText + '</span>')}
-      ${row(t('hub.settings_icon'), `<button onclick="makeShortcut()">${t('hub.shortcut_make')}</button><span id="shortcutResult" class="muted"></span>`)}
+      <tr><td colspan="2" class="muted">${t('hub.settings_app_where')}</td></tr>
+      <tr><td colspan="2" class="muted">${t('hub.bridge_icon_button_gone')}</td></tr>
       ${row(t('hub.settings_tools_dir'), `<code>${esc((s.paths || {}).tools || '')}</code>`)}
       ${row(t('hub.settings_config_file'), `<code>${esc((s.paths || {}).config || '')}</code>`)}
       ${row(t('hub.settings_auth_dir'), `<code>${esc((s.paths || {}).auth || '')}</code>`)}

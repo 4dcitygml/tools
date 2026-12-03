@@ -93,7 +93,7 @@ def texture(img, *targets):
             + "</app:ParameterizedTexture></app:surfaceDataMember>")
 
 
-# Two textured buildings and one without textures; the appearance is tile-wide at the end, as in the Tokyo-station data:
+# Two textured buildings and one without textures; the appearance is tile-wide at the end, as in the PLATEAU data:
 # a.jpg is building A's own (a ring target, and a face with a hole), b.jpg building B's own (a polygon target: its
 # rings carry no id), shared.jpg one atlas of both (each building's faces on it are laid out afresh on an image of its own).
 HOLE = [(35.6800, 139.76502, 2.0), (35.6800, 139.76508, 2.0), (35.6800, 139.76508, 8.0), (35.6800, 139.76502, 8.0)]
@@ -164,7 +164,7 @@ def make_city(root: Path) -> Path:
     bldg.mkdir(parents=True)
     (root / "city" / "codelists").mkdir()
     (root / "4dcitygml.json").write_text(json.dumps({
-        "repo": "4dcitygml/sample-tokyo-station", "building_id": {"type": "uro:buildingID"}, "dialect": "plateau",
+        "repo": "4dcitygml/sample-city", "building_id": {"type": "uro:buildingID"}, "dialect": "plateau",
         "data_dirs": ["city"], "crs": "EPSG:6697", "min_hub": "hub-v3.0.0"}), encoding="utf-8")
     for code, text in TILES.items():
         (bldg / f"{code}_bldg_6697_op.gml").write_text(text, encoding="utf-8")

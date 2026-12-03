@@ -10,6 +10,7 @@ on:
       - '.github/workflows/release-tools.yml'
       - 'scripts/**'
       - 'schemas/**'
+      - 'dialects/**'
       - 'semantics/**'
       - 'ci/**'
       - 'docs/**'

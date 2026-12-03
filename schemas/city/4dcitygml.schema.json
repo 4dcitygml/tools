@@ -10,7 +10,7 @@
   "additionalProperties": false,
   "properties": {
     "id": {
-      "description": "Identity: the city's short name, lower case (for example tokyo-station).",
+      "description": "Identity: the city's short name, lower case (for example sample-station).",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$"
     },

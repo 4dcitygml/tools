@@ -36,7 +36,7 @@ NAMESPACES = {
 # its building ID is gml:id and the i-UR features are off).
 PLATEAU_CITY = {"repo": "o/r", "building_id": {"type": "uro:buildingID"}, "dialect": "plateau", "crs": "EPSG:6697"}
 
-# A footprint of about 100 m near Tokyo station, counter-clockwise, at height 0.
+# A footprint of about 100 m (latitude 35.68, longitude 139.765), counter-clockwise, at height 0.
 SQUARE = [(35.680, 139.765, 0.0), (35.680, 139.766, 0.0), (35.681, 139.766, 0.0), (35.681, 139.765, 0.0)]
 
 # The smallest PNG: one pixel.

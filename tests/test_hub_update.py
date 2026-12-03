@@ -2,7 +2,8 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
 """hub-v1.2.0 tool updates: announced automatically, fetched on request, verified
-against GitHub's digest, installed next to the running version, applied at the next start."""
+against GitHub's digest, installed next to the running version, applied at Restart
+(exit code 75 in the launcher's loop) or the next start."""
 from __future__ import annotations
 
 import hashlib
@@ -109,6 +110,10 @@ class TestFetchLatestHub(unittest.TestCase):
         self.assertEqual(Path(cmd[1]), runtime.launcher_source())                 # never the person's copy
         self.assertIn("--fetch-latest" if not runtime.WINDOWS else "-FetchLatest", cmd)
         self.assertEqual(kw["env"]["CITYGML_TOOLS_DIR"], str(runtime.tools_dir()))
+
+    def test_from_source_the_release_launcher_not_the_bootstrap(self):
+        # install/citygml.* is the one-line command's bootstrap (install-v1); the launcher is install/release/citygml.*
+        self.assertEqual(runtime.launcher_source(), REPO_ROOT / "install" / "release" / runtime.LAUNCHER_NAME)
 
     def test_failure_names_the_launchers_last_line(self):
         with self.assertRaises(RuntimeError) as ctx:
@@ -348,7 +353,7 @@ class TestUpdateManager(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 runtime.fetch_latest_hub(run=lambda cmd, **kw: SimpleNamespace(returncode=1, stdout="", stderr=""))
             self.assertEqual(str(ctx.exception), runtime.tr("hub", "hub.update_fetch_failed", lang="ja"))
-        for key in ("hub.update_none_known", "hub.update_fetch_failed", "hub.console_another_version", "hub.console_an_older_version"):
+        for key in ("hub.update_none_known", "hub.update_fetch_failed"):
             self.assertNotEqual(runtime.tr("hub", key, lang="ja"), runtime.tr("hub", key, lang="en"), key)
         self.assertNotIn("Another version of the hub", (REPO_ROOT / "tools/hub/app.py").read_text(encoding="utf-8"))
 
@@ -373,7 +378,7 @@ class TestTheBand(unittest.TestCase):
                   "available": True, "latest": "hub-v9.0.0", "notesUrl": "",
                   "fetch": {"state": "done", "tag": "hub-v9.0.0", "message": ""}}
         out = run(DOM + COMMON + "let updateDismissed = false;\n"
-                  + page_part("tools/hub/index.html", "async function loadUpdate(", "function renderOlder(")
+                  + page_part("tools/hub/index.html", "async function loadUpdate(", "async function stopTools(")
                   + "\nanswers['/api/update'] = reply(" + json.dumps(update) + ");\n" + """
 for (const id of ['updateBanner', 'updateText', 'updateActions']) els[id] = element(id);
 els.updateBanner.hidden = true;
@@ -417,10 +422,7 @@ class TestReady(unittest.TestCase):
         for lang, (ready, button) in want.items():
             self.assertEqual(runtime.tr("hub", "hub.update_ready", lang=lang, tag="hub-v9.0.0"), ready, lang)
             self.assertEqual(runtime.tr("hub", "hub.restart", lang=lang), button, lang)
-            for key in ("hub.restart_waiting", "hub.restarting", "hub.restart_failed"):
-                self.assertTrue(runtime.tr("hub", key, lang=lang, tag="T", command="C"), (lang, key))
-            self.assertTrue(runtime.tr("hub", "hub.restart_failed", lang=lang, command="CMD").endswith("CMD"), lang)
-            self.assertIn("hub-v9.0.0", runtime.tr("hub", "hub.restarting", lang=lang, tag="hub-v9.0.0"), lang)
+            self.assertTrue(runtime.tr("hub", "hub.restart_new_tab", lang=lang, command="CMD").endswith("CMD"), lang)
         self.assertNotIn("hub.update_ready_command", catalog_file("hub", "en"))
 
     def test_both_pages_show_the_text_and_the_button(self):
@@ -435,119 +437,62 @@ els.body = element('body');
         for name in ("index.html", "settings.html"):     # the old command line is gone from both
             self.assertNotIn("update_ready_command", (REPO_ROOT / "tools/hub" / name).read_text(encoding="utf-8"), name)
 
-    def test_the_page_follows_the_restart_without_the_stop_banner(self):
-        # restartTools (common.js), run in Node with its timers and clock in hand: the server's words while it waits,
-        # no heartbeat meanwhile, a reload once the hub went away and answers again, the failure after 60 s without one
+    def test_the_page_says_the_one_sentence_and_stays_quiet(self):
+        # restartTools (common.js), run in Node: the server's one sentence, no stop banner, no heartbeat and no
+        # error banner afterwards, nothing polled; a refused restart shows the reason and the page works as before
         out = run(DOM + COMMON + """
 const later = [];
 globalThis.setTimeout = f => { later.push(f); return 0; };
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
-let now = 1000; Date.now = () => now;
-const heads = [], base = globalThis.fetch;
-globalThis.fetch = (path, o) => { if (o && o.method === 'HEAD') heads.push(path); return base(path, o); };
-answers['/api/restart'] = reply({waiting: 'W', restarting: 'R', failed: 'F'});
+const asked = [], base = globalThis.fetch;
+globalThis.fetch = (path, o) => { asked.push(path); return base(path, o); };
+answers['/api/restart'] = reply({ok: true, said: 'S'});
 (async () => {
-  const r = {}, out = {textContent: ''}, out2 = {textContent: ''};
-  let reloaded = 0; location.reload = () => { reloaded++; };
+  const r = {}, out = {textContent: ''};
   els.stopBanner = element('stopBanner');
   await restartTools(out); await flush();
-  r.waiting = out.textContent; r.banner = !!els.stopBanner;
-  heartbeat(); await flush(); r.heads = heads.length;
-  online = false; later.shift()(); await flush(); r.restarting = out.textContent;
-  online = true; later.shift()(); await flush(); r.reloaded = reloaded;
-  await restartTools(out2); await flush();
-  online = false; later.shift()(); await flush();
-  now += 60001; later.shift()(); await flush();
-  r.failed = out2.textContent; r.left = later.length;
+  r.said = out.textContent; r.banner = !!els.stopBanner;
+  heartbeat(); showErrBanner('x'); await flush();
+  r.asked = asked; r.later = later.length; r.errBanner = !!els.errBanner;
   console.log(JSON.stringify(r));
 })();""")
-        self.assertEqual(out, {"waiting": "W", "banner": False, "heads": 0, "restarting": "R", "reloaded": 1,
-                               "failed": "F", "left": 0})
+        self.assertEqual(out, {"said": "S", "banner": False, "asked": ["/api/restart"], "later": 0, "errBanner": False})
+
+    def test_the_server_answers_the_sentence_with_the_start_command(self):
+        answer = {}
+        h = SimpleNamespace(_json=answer.update, server=SimpleNamespace(shutdown=lambda: None))
+        for city, want in (("owner/city", tr("hub.restart_new_tab", command=hub.shortcuts.start_command("owner/city"))),
+                           (None, "")):
+            with patch.object(hub, "SESSION", SimpleNamespace(city=city, hub=SimpleNamespace(root=Path("."))), create=True), \
+                    patch.object(hub.threading, "Thread"):
+                hub._restart(h, None)
+            self.assertEqual(answer, {"ok": True, "said": want}, city)
 
 
 class TestRestart(unittest.TestCase):
-    """After POST /api/restart the hub's process starts the city's launcher again (hub.restart; nothing really runs)."""
-    CITY = "owner/city"
-
-    def setUp(self):
-        self._home = TempHome()
-        self._home.__enter__()
-        self.env = patch.dict(os.environ, {})
-        self.env.start()
-        os.environ.pop("CITYGML_NO_BROWSER", None)
-        self.launcher = runtime.tools_dir() / runtime.LAUNCHER_NAME
-
-    def tearDown(self):
-        self.env.stop()
-        self._home.__exit__(None, None, None)
-        hub.RESTART.clear()
-
-    def _restart(self, windows: bool, launcher="here", **kw):
-        printed = []
-        with patch.object(hub.runtime, "WINDOWS", windows), \
-                patch.object(hub.shortcuts, "ensure_launcher", return_value=self.launcher if launcher == "here" else None), \
-                patch.object(hub.os, "execv", **kw.get("execv", {})) as execv, \
-                patch.object(hub.subprocess, "call", **kw.get("call", {})) as call, \
-                patch("builtins.print", side_effect=lambda *a, **k: printed.append(" ".join(map(str, a)))):
-            command = hub.shortcuts.start_command(self.CITY)
-            try:
-                hub.restart(self.CITY)
-                code = None
-            except SystemExit as e:
-                code = e.code
-        return SimpleNamespace(execv=execv, call=call, printed=printed, code=code, command=command)
-
-    def test_posix_replaces_the_process_with_the_launcher_and_no_browser(self):
-        got = self._restart(False)
-        got.execv.assert_called_once_with("/bin/bash", ["bash", str(self.launcher), self.CITY])
-        got.call.assert_not_called()
-        self.assertEqual(os.environ.get("CITYGML_NO_BROWSER"), "1")
-        self.assertEqual(got.printed, [])
-
-    def test_windows_runs_the_start_command_and_ends_with_its_code(self):
-        got = self._restart(True, call={"return_value": 3})
-        got.call.assert_called_once_with(got.command)
-        self.assertTrue(got.command.startswith("powershell -NoProfile -ExecutionPolicy Bypass -File "), got.command)
-        self.assertEqual(got.code, 3)
-        got.execv.assert_not_called()
-        self.assertEqual(os.environ.get("CITYGML_NO_BROWSER"), "1")
-
-    def test_a_launch_that_fails_says_how_to_start_again(self):
-        for windows, kw in ((False, {"execv": {"side_effect": OSError("no bash")}}),
-                            (True, {"call": {"side_effect": FileNotFoundError("powershell")}})):
-            with patch.object(hub.runtime, "WINDOWS", windows):
-                failed = runtime.tr("hub", "hub.restart_failed", command=hub.shortcuts.start_command(self.CITY))
-            got = self._restart(windows, **kw)
-            self.assertEqual(got.printed, [failed], f"windows={windows}")
-            self.assertIsNone(got.code)
-        got = self._restart(False, launcher=None)
-        got.execv.assert_not_called()
-        self.assertEqual(got.printed, [runtime.tr("hub", "hub.restart_failed", command=hub.shortcuts.start_command(self.CITY))])
+    """After POST /api/restart the hub's process ends with code 75; the launcher starts the newest version again
+    (tests/test_install_launcher.py)."""
 
     def _main(self, restart_asked: bool):
-        served, restarted = [], []
-
-        def serve(handler, port, banner, open_browser=True):
-            served.append(open_browser)
+        def serve(handler, port, banner, open_browser=True, started=None):
             if restart_asked:
                 hub.RESTART.set()
-        session = SimpleNamespace(start=lambda root, city: None, hub=None, city=self.CITY, token=lambda: None)
-        with patch.object(hub.sys, "argv", ["hub"]), patch.object(hub.runtime, "migrate_config"), \
-                patch.object(hub.accounts, "migrate_tokens"), patch.object(hub.runtime, "requested_city", return_value=None), \
-                patch.object(hub.runtime, "detect_repo", return_value=None), patch.object(hub.runtime, "last_clone", return_value=None), \
-                patch.object(hub.runtime, "free_port", side_effect=lambda port: port), patch.object(hub.runtime, "serve", serve), \
-                patch.object(hub, "SESSION", session), patch.object(hub, "restart", side_effect=restarted.append), \
-                patch("builtins.print"):
-            hub.main()
-        return served, restarted
+        session = SimpleNamespace(start=lambda root, city: None, hub=None, city="owner/city", token=lambda: None)
+        with TempHome(), patch.object(hub.sys, "argv", ["hub"]), patch.object(hub.runtime, "requested_city", return_value=None), \
+                patch.object(hub.runtime, "detect_repo", return_value=None), patch.object(hub.older, "tidy", return_value=None), \
+                patch.object(hub.runtime, "last_clone", return_value=None), patch.object(hub.runtime, "free_port", side_effect=lambda port: port), \
+                patch.object(hub.runtime, "serve", serve), patch.object(hub, "SESSION", session), patch("builtins.print"):
+            try:
+                hub.main()
+                return None
+            except SystemExit as e:
+                return e.code
+            finally:
+                hub.RESTART.clear()
 
-    def test_main_restarts_only_when_asked_and_opens_no_browser_after_a_restart(self):
-        self.assertEqual(self._main(False), ([True], []))
-        self.assertEqual(self._main(True), ([True], [self.CITY]))
-        hub.RESTART.clear()
-        os.environ["CITYGML_NO_BROWSER"] = "1"
-        self.assertEqual(self._main(False), ([False], []))
-        self.assertNotIn("CITYGML_NO_BROWSER", os.environ, "the next start from this process would open no browser")
+    def test_main_ends_with_75_only_when_a_restart_was_asked(self):
+        self.assertIsNone(self._main(False))
+        self.assertEqual(self._main(True), 75)
 
 
 if __name__ == "__main__":

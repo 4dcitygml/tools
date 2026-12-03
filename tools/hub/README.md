@@ -13,22 +13,34 @@ proposals and issues, and announces newer versions of the tools.
 ## Start
 
 ```bash
-python3 tools/hub/app.py [--repo <clone>] [--port 8760] [--no-browser]
+python3 tools/hub/app.py [--city <owner/repo>] [--repo <clone>] [--port 8760] [--no-browser]
 ```
 
-The launcher (`citygml.sh` / `citygml.ps1`, or the desktop icon) runs `program/hub.py`; the
-environment variable `CITYGML_UPSTREAM` selects the city. Port 8760, or the next free one (+2)
-when another city's hub holds it. A hub of the same version already serving the same clone is
-opened instead of starting a second one. The only dependency is the Python 3.9+ standard library.
+The launcher (`citygml.sh` / `citygml.ps1`, or the city's app that runs it) runs `program/hub.py --city
+<owner/repo>`; the environment variable `CITYGML_UPSTREAM` selects the clone, and `--city` is how a later
+start finds this hub in the process list. Port 8760, or the next free one (+2) when another city's hub
+holds it. The only dependency is the Python 3.9+ standard library.
+
+An installed version starts in this order (`main()`):
+
+1. **Hand-over**, once: the launcher copy in the tools folder is written when it differs from the
+   version's own; when it was rewritten, the hub starts again through it and ends (`hand_over`).
+2. **Tidy** (`older.tidy`), before the port is taken: our older versions (any city) are closed
+   without asking; the sign-in files of earlier versions and the icons earlier hubs made (macOS) go
+   to the trash. A hub of the same version already serving the same city is opened instead of
+   starting a second one.
+3. **Serve**: the clone opens (the city's app is registered when it is missing, `shortcuts.register`);
+   once the port is bound, the folders of older versions go to the trash
+   (`older.remove_older_folders`), so a new version that fails to start leaves them in place.
 
 **Stop:** the dashboard's "Stop the tools" ends the server after its answer (`POST /api/stop`);
 closing the terminal window does the same. The open pages then say that the tool has stopped.
 
 **Restart:** once a newer version is installed, the update band (dashboard and Settings) says it is ready and offers
-"Restart" (`POST /api/restart`). The server answers, waits for a running send (the clone's lock), ends, and starts the
-city's launcher again in the same terminal (POSIX: in place of its process; Windows: PowerShell, whose exit code it
-ends with), with `CITYGML_NO_BROWSER` set so that no second tab opens. The page reloads once the new version answers;
-after about 60 s without one it shows the start command instead.
+"Restart" (`POST /api/restart`). The server answers, waits for a running send (the clone's lock), ends, and the process
+exits with code 75. The launcher (`citygml.sh` / `citygml.ps1`) runs the hub in a loop: on 75 it starts the newest
+installed version again in the same terminal, on any other code it ends with that code. The new version opens a new
+tab as any start does; the old page says so once, with the start command for when none opens, and follows nothing.
 
 ## First start and the account
 
@@ -56,8 +68,6 @@ another city. On later starts the recorded account is used without a screen.
   local git config.
 - A token GitHub rejects (401) unbinds the account and says so. Settings -> "Disconnect" / "Delete"
   remove the files on this computer.
-- An account file of an older version that still holds its token gives it to its credential
-  store at start (`accounts.migrate_tokens`, kept on purpose).
 - An organization with OAuth App access restrictions may answer 403 until an owner grants the
   app access; GitHub's own message is shown.
 
@@ -66,7 +76,7 @@ another city. On later starts the recorded account is used without a screen.
 | Part | What it does |
 |---|---|
 | Tools | "Open" links to `/attr/` and `/tex/` on the same server. |
-| Account and copy | Branch, git user, GitHub connection, the city data's sync line, version, "Create a desktop icon", "Stop the tools", the link to Settings. |
+| Account and copy | Branch, git user, GitHub connection, the city data's sync line, version, "Stop the tools", the link to Settings. |
 | Your proposals and issues | The proposals as the kit reads them (`propose.mine`) and the account's other issues. A proposal is its issue: the row leads there; one taken in also leads to its published copy. One to be sent again opens in its editor on the copy of what was sent ("Open again"); a copy no row has is listed at once. Cached 30 s; "Refresh" reads again. |
 | Badge | A rank by the number of proposals taken in, and how many to the next. |
 | Updates | The newest release is looked for at start and again when the dashboard is opened or reloaded more than six hours after the last check. "Get it now" downloads it; "Restart" then starts it (**Restart** above). |
@@ -93,8 +103,8 @@ One owner per route; a POST needs the page's own Host and Origin and a JSON body
 | `GET /`, `/index.html`, `/settings.html`, `/city-screen.html`, `/city-logo` | hub pages (the setup or account screen while there is no clone or no account) |
 | `GET /api/setup/status`, `/api/status`, `/api/settings`, `/api/contributions` | hub |
 | `GET /api/update`, `/api/update/opened` (the dashboard opened: checks again when old); `POST /api/update/fetch` | updates |
-| `POST /api/auth/start`, `/api/auth/use`, `/api/auth/machine`, `/api/auth/legacy`, `/api/auth/disconnect`, `/api/accounts/delete`, `/api/settings/forget`, `/api/setup/clone` | setup and account |
-| `POST /api/stop`, `/api/restart`, `/api/shortcut`, `/api/refresh` | dashboard |
+| `POST /api/auth/start`, `/api/auth/use`, `/api/auth/machine`, `/api/auth/disconnect`, `/api/accounts/delete`, `/api/settings/forget`, `/api/setup/clone` | setup and account |
+| `POST /api/stop`, `/api/restart`, `/api/refresh` | dashboard |
 | `GET /api/screen`, `/api/screen/permission`, `/api/screen/<n>` and its `content`, `views`, `history`, `before`/`after` models and textures; `POST /api/screen/<n>/<action>`, `/api/screen/<n>/maintain` | screen of the city's people |
 | `GET /choose/`, `/api/tiles`, `/api/tile/<c>` | the building chooser (`chooser/app.py`, handed the data owner and the tools by `app.py`) |
 | `GET /attr/`, `/tex/`, `/viewer.html`, `/api/building/<c>/<g>`, `/textures/<p>`, `/raw/<p>`, `/api/codelists`, `/api/submission`, `/api/copy/attr/<c>`, `/api/copy/tex/<c>`, `/api/copy/tex/<c>/image`; `POST /api/pretest`, `/api/tonestandard`, `/api/faces/<c>/<g>`, `/api/send-preview`, `/api/send/attr`, `/api/send/tex` | editors (`attr_editor/app.py`, `tex_editor/app.py`, mounted by `app.py`) |
@@ -105,7 +115,7 @@ One owner per route; a POST needs the page's own Host and Origin and a JSON body
 |---|---|
 | `app.py` | The server: the route table of the hub and the city screen, with the editors' routes mounted; the dashboard (`Hub`). In the zip: `program/hub.py`. |
 | `session.py` | The account side (device flow, the account chosen for the city) and the state of one city (clone, sync, setup, update check). |
-| `older_hub.py` | Closing an older hub that still serves the same clone (and the editors hub 3.1.0 and earlier started): the listener's process is found and ended by the operating system's means, after its command line shows it is the tools folder's. |
+| `older.py` | What a start tidies: before the port (`tidy`) this user's processes are read from the operating system, our older versions (any city) are closed, the sign-in files of earlier versions and old icons go to the trash, and a hub of this version for the same city (its `--city`) is opened instead of a second one; after serving (`remove_older_folders`) the folders of older versions go to the trash. Nothing is deleted. |
 | `city_screen.py` | The screen of the city's people: it calls the kit's issue stage and keeps the 3D view and the building's history. |
 | `index.html`, `setup.html`, `settings.html`, `city-screen.html` | The pages. |
 | `preset.json` | The OAuth App's `client_id`. |
@@ -115,9 +125,9 @@ One owner per route; a POST needs the page's own Host and Origin and a JSON body
 
 ```
 citygml-tools/
-├─ citygml.sh | citygml.ps1        per-user launcher (the desktop icon runs it)
+├─ citygml.sh | citygml.ps1        per-user launcher (the hub writes it when it differs; the city's app runs it)
 └─ citygml-hub/<hub-vX.Y.Z>/program/
-      hub.py, the pages, session.py, city_screen.py, older_hub.py
+      hub.py, the pages, session.py, city_screen.py, older.py
       runtime.py, accounts.py, git_sync.py, shortcuts.py
       scripts/, kit/, attr_editor/, tex_editor/, i18n/, themes/, licenses
       PortableGit/ and PythonPortable/ (Windows only)

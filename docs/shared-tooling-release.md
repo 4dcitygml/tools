@@ -87,17 +87,19 @@ city CI or change an ongoing case's tools version.
   the installer attached to the latest hub release (`releases/latest/download/citygml.sh`,
   `.ps1`; from `install/release/`) and runs it. The installer installs GitHub's latest
   release (the hub series is the only one marked latest; a suffixed tag is a prerelease)
-  after verifying it against the SHA-256 digest GitHub publishes for the asset, keeps
-  a copy of itself in `~/Documents/citygml-tools/`, and hands over to the hub.
+  after verifying it against the SHA-256 digest GitHub publishes for the asset and
+  hands over to the hub, which keeps a copy of the script in `~/Documents/citygml-tools/`
+  (written when it differs from its own).
   Without an argument it connects to a practice city chosen by the system language.
-- **Afterwards**: the hub creates a desktop launcher (`.app` / `.lnk`) that
-  runs the per-user copy of the script with the city id; nothing else is
-  needed. Versions live side by side in `citygml-tools/citygml-hub/<tag>/`; the
-  launcher starts the newest installed one.
+- **Afterwards**: the hub registers the city's app by itself (a `.app` in
+  `~/Applications`, a `.lnk` in the Start menu) that runs the per-user copy of
+  the script with the city id; nothing else is needed. Versions live side by
+  side in `citygml-tools/citygml-hub/<tag>/`; the launcher starts the newest
+  installed one.
 - **Updates**: the hub checks the releases API at each start and shows a banner
   when a newer version exists. *Get it now* downloads and digest-verifies it
-  into its own folder; it is used from the next start. Nothing is downloaded
-  without that click and nothing restarts by itself. A city may declare
+  into its own folder; *Restart* starts it (or the next start does). Nothing is
+  downloaded without that click and nothing restarts by itself. A city may declare
   `min_hub` in `4dcitygml.json`: from hub-v1.5.0 on, an older hub can view but
   cannot send or request a retry until it is updated.
 - **Cities distribute no code** (Exchange Contract A11): no `install/`

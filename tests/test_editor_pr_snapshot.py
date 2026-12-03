@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from tests import test_editor_push_paths as pp
 from interfaces import handover_issue as fmt
-from tests.support import REPO_ROOT, TOKYO, load_app, ready_to_send
+from tests.support import REPO_ROOT, SAMPLE_CITY, load_app, ready_to_send
 
 GOLDEN = REPO_ROOT / "tests" / "fixtures" / "editor_pr_snapshot.json"
 git = pp.git

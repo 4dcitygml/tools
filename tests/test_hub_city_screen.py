@@ -13,7 +13,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from tests.support import TOKYO, TempHome, kit_fake, load_app, on_path, runtime
+from tests.support import SAMPLE_CITY, TempHome, kit_fake, load_app, on_path, runtime
 
 hub = load_app("hub_city_screen_app", "tools/hub/app.py")
 screen = hub.city_screen

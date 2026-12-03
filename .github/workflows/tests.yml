@@ -35,7 +35,7 @@ jobs:
             tools/requirements-ci.txt
       - name: Install the pinned requirements and pytest
         working-directory: tools
-        run: python -m pip install --quiet -r requirements.txt pytest
+        run: python -m pip install --quiet -r requirements.txt pytest==9.2.0   # the version every local run uses
       - name: Check out the city repositories the contract tests read (read-only, pinned)
         env:
           CITY_READ_TOKEN: ${{ secrets.CITY_READ_TOKEN }}   # only for private copies; public ones are read anonymously

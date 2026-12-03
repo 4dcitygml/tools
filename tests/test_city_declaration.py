@@ -5,7 +5,9 @@ and no other module opening the file (v2.0.0 phase 1, F1)."""
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,12 +17,12 @@ from pathlib import Path
 from scripts import city_declaration as cd
 from scripts.building_identity import rule_from_config
 from scripts.provenance_manifest import validate
-from tests.repos import temp_repo
+from tests.repos import GitRepo, temp_repo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = json.loads(cd.SCHEMA.read_text(encoding="utf-8"))
 
-TOKYO = {"id": "tokyo-station", "name": {"en": "Tokyo Station demo", "de": "Demo Tokio"}, "repo": "o/tokyo",
+SAMPLE = {"id": "sample-station", "name": {"en": "Sample Station demo", "de": "Demo Beispiel"}, "repo": "o/sample",
          "country": "JP", "lang": "ja", "dialect": "plateau", "crs": "EPSG:6697",
          "building_id": {"type": "uro:buildingID"}, "data_dirs": ["13101_chiyoda-ku_pref_2023_citygml_1_op"],
          "map": {"tiles": "gsi", "center": [35.6812, 139.7671], "zoom": 16}, "logo": "logo.png",
@@ -116,13 +118,43 @@ class TestReader(unittest.TestCase):
         self.assertEqual(run(b""), b"")                                    # nothing declared, no line
         self.assertEqual(run(b"not json"), b"")
 
+    def test_city_checkouts_stops_when_the_reader_fails(self):
+        # ci/city_checkouts.sh read the data folders in a command substitution that ended with `echo`: a failing
+        # city_declaration.py went unnoticed. A local repository stands in for github.com (git's url.insteadOf).
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        city = GitRepo(tmp / "gh" / "o" / "r.git", city={"data_dirs": ["data"]}, files={"data/x.gml": "x", "README.md": "r"})
+        refs = tmp / "refs.json"
+        refs.write_text(json.dumps({"repositories": {"r": {"repository": "o/r", "ref": city.head()}}}), encoding="utf-8")
+        (tmp / "tools" / "ci").mkdir(parents=True)
+        (tmp / "tools" / "scripts").mkdir()
+        script = tmp / "tools" / "ci" / "city_checkouts.sh"
+        script.write_bytes((REPO_ROOT / "ci" / "city_checkouts.sh").read_bytes())
+        env = {k: v for k, v in os.environ.items() if k != "CITY_READ_TOKEN" and not k.startswith("GIT_")}
+        env.update(HOME=str(tmp), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_COUNT="1",
+                   GIT_CONFIG_KEY_0=f"url.{tmp / 'gh'}/.insteadOf", GIT_CONFIG_VALUE_0="https://github.com/")
+        for reader, ok in (("print('data')", True), ("import sys; sys.exit('the reader failed')", False)):
+            with self.subTest(ok=ok):
+                (tmp / "tools" / "scripts" / "city_declaration.py").write_text(reader, encoding="utf-8")
+                dest = tmp / ("ok" if ok else "failed")
+                dest.mkdir()
+                r = subprocess.run(["bash", str(script), str(refs), str(dest)], capture_output=True, text=True, env=env)
+                if ok:
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertTrue((dest / "r" / "README.md").is_file())
+                    self.assertFalse((dest / "r" / "data").exists(), "the declared data folder is left out")
+                else:
+                    self.assertNotEqual(r.returncode, 0, "a failing city_declaration.py must stop the checkouts")
+                    self.assertIn("the reader failed", r.stderr)
+                    self.assertNotIn("tracked files", r.stdout)
+
 
 class TestSchema(unittest.TestCase):
     def errors(self, data):
         return validate(data, SCHEMA)
 
     def test_a_full_declaration_conforms(self):
-        self.assertEqual(self.errors(TOKYO), [])
+        self.assertEqual(self.errors(SAMPLE), [])
         self.assertEqual(self.errors({"repo": "o/r"}), [])                           # repo is the one required key
 
     def test_min_hub_is_the_hub_release_tag_grammar(self):
@@ -164,8 +196,8 @@ class TestSchema(unittest.TestCase):
                 ({"proposal_reviewers": 0}, "below minimum 1"), ({"proposal_reviewers": "2"}, "integer expected"),
                 ({"proposal_reviewers": True}, "integer expected"), ({"proposal_reviewers": 1.5}, "integer expected")):
             with self.subTest(change=change):
-                self.assertTrue(any(needle in e for e in self.errors({**TOKYO, **change})), self.errors({**TOKYO, **change}))
-        missing = dict(TOKYO)
+                self.assertTrue(any(needle in e for e in self.errors({**SAMPLE, **change})), self.errors({**SAMPLE, **change}))
+        missing = dict(SAMPLE)
         del missing["repo"]
         self.assertIn("$: missing required repo", self.errors(missing))
 

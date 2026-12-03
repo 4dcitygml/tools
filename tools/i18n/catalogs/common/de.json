@@ -4,8 +4,6 @@
   "common.ago_day": "vor {n} Tagen",
   "common.err_banner": "⚠ Fehler: {msg} (zum Schließen klicken)",
   "common.err_foreign_request": "Diese Anfrage stammt nicht von der eigenen Seite dieses Werkzeugs und wurde deshalb abgelehnt.",
-  "common.shortcut_done": "{name} wurde angelegt. Ziehen Sie es auf den Desktop oder ins Dock; öffnen Sie die Werkzeuge künftig damit.",
-  "common.shortcut_failed": "Desktop-Symbol konnte nicht angelegt werden: {reason}",
   "common.keep_terminal_open": "Lassen Sie dieses Fenster offen: Wenn Sie es schließen, halten die Werkzeuge an.",
   "common.tool_stopped": "Das Werkzeug wurde beendet. Wenn Sie sein Terminalfenster geschlossen haben, starten Sie es wie zuvor erneut und laden Sie dann diese Seite neu.",
   "common.back_to_hub": "← Zurück zum Hub",

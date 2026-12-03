@@ -14,7 +14,7 @@ enumerated separately based on multiple outline overlaps. Coordinates are read i
 CRS (its Envelope's srsName, else the city's declared `crs`) and converted to simplified
 equirectangular metres around a reference latitude (the city's `map.center`, else the data's
 own Envelope), so the comparison works in metres for any city (D-4b5: JGD2011 latitude /
-longitude and a Tokyo reference latitude were assumed). A file whose CRS is unknown is refused,
+longitude and a fixed reference latitude were assumed). A file whose CRS is unknown is refused,
 never read as latitude and longitude.
 
 A dialect pack's yearly mesh analysis is its command line; the identity manifests and the

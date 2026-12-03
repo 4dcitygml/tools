@@ -15,9 +15,8 @@ import pytest
 
 from tests.machine import require
 
-from tests.screens_http import (OPT_DICT, hub, OPT_STR, Screens, desktop, github_sign_in, machine_sign_in, refused, shape,
+from tests.screens_http import (OPT_DICT, hub, OPT_STR, Screens, github_sign_in, machine_sign_in, refused, shape,
                                 without_client_id)
-
 
 
 @pytest.fixture(autouse=True)
@@ -25,8 +24,8 @@ def _git_installed():
     require("git")   # the hub's screens run git: missing, every test here fails
 
 GITHUB_STATE = {"login": OPT_STR, "waiting": bool, "verifyUrl": str, "userCode": str, "clientId": bool, "error": OPT_STR}
-SETUP_STATE = {**GITHUB_STATE, "accounts": list, "machine": OPT_DICT, "bound": OPT_STR, "legacy": OPT_DICT,
-               "legacyReviewed": bool, "active": bool, "access": (bool, type(None)), "dest": str, "mode": str,
+SETUP_STATE = {**GITHUB_STATE, "accounts": list, "machine": OPT_DICT, "bound": OPT_STR,
+               "active": bool, "access": (bool, type(None)), "dest": str, "mode": str,
                "clone": {"done": bool, "gitAvailable": bool, "running": bool, "progress": OPT_DICT, "log": list,
                          "error": OPT_STR, "dest": OPT_STR}}
 UPDATE = {"minHubOk": bool, "minHub": OPT_STR, "minHubFinal": bool, "checked": bool, "error": str, "available": bool,
@@ -71,7 +70,7 @@ def test_before_a_clone_every_page_is_the_setup_screen_and_the_setup_state_says_
     assert state["accounts"] == ["bob"]
 
 
-@pytest.mark.parametrize("route", ["refresh", "update_fetch", "shortcut", "restart"])
+@pytest.mark.parametrize("route", ["refresh", "update_fetch", "restart"])
 def test_before_a_clone_the_dashboards_actions_answer_409(first_setup, route):
     refused(first_setup.post("hub", route, {"tool": "attr_editor"}), 409, f"POST {route} before a clone")
 
@@ -133,12 +132,6 @@ def test_this_computers_github_sign_in_is_used_on_request(no_account):
         got = no_account.post("hub", "auth_machine").json
     shape(got, {"ok": bool, "status": SETUP_STATE}, "auth machine")
     assert (got["ok"], got["status"]["login"]) == (True, "mach")
-
-
-def test_the_old_sign_in_files_are_reviewed(no_account):
-    got = no_account.post("hub", "auth_legacy", {"remove": False}).json
-    shape(got, {"ok": bool, "removed": list, "status": SETUP_STATE}, "auth legacy")
-    assert got["ok"] is True and got["status"]["legacyReviewed"] is True
 
 
 # ---- settings ----
@@ -246,7 +239,7 @@ def test_restart_answers_then_waits_for_the_send_and_ends_the_one_server(screens
         with patch.object(hub.git_sync, "clone_lock", lock):
             with real(hub.SESSION.hub.root):
                 got = screens.post("hub", "restart", {}).json
-                shape(got, {"ok": bool, "waiting": str, "restarting": str, "failed": str}, "restart")
+                shape(got, {"ok": bool, "said": str}, "restart")
                 assert entered.wait(10), "POST /api/restart answered, but no thread asked for the clone's lock within 10 s"
                 assert serving.is_alive() and not hub.RESTART.is_set(), "the server ended while a send held the clone's lock"
             serving.join(timeout=10)
@@ -289,23 +282,6 @@ def test_the_screen_of_the_citys_people_is_offered_to_its_people_only(screens):
     assert screens.get("hub", "screen_permission").json == {"ok": True, "canReview": True}
     screens.github.users["tok-a"]["role"] = "read"
     assert screens.get("hub", "screen_permission").json == {"ok": True, "canReview": False}
-
-
-def test_a_desktop_launcher_is_made_for_the_city(screens):
-    made = []
-
-    def create(dest_dir, display_name, city, logo=None):
-        made.append((display_name, city, logo is not None))
-        return screens.home / "Desktop" / f"{display_name}.app"
-
-    def cannot(*_args, **_kw):
-        raise OSError("no desktop")
-    with desktop(create):
-        got = screens.post("hub", "shortcut", {}).json
-    shape(got, {"ok": bool, "name": str, "path": str}, "shortcut")
-    assert made == [("sample-tokyo-station", "4dcitygml/sample-tokyo-station", True)]
-    with desktop(cannot):
-        refused(screens.post("hub", "shortcut", {}), 400, "a launcher that cannot be made")
 
 
 # ---- requests from elsewhere ----

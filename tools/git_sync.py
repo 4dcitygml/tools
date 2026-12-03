@@ -176,29 +176,6 @@ def sync_main(root, url: str, store=None, log=None) -> dict:
         return {"state": "error", "head": None, "message": str(e)}
 
 
-def origin_to_city(root, url: "str | None", log=None) -> bool:
-    """Make the clone's `origin` the city repository (url, from its 4dcitygml.json) when it
-    names another repository on GitHub: a clone made by a hub before v3 points at the person's
-    fork. Only that one setting changes; branches, work and everything on GitHub stay as they
-    are. A remote that is not on GitHub (an SSH alias, a local path) and a clone that names no
-    city are left alone. Returns True when origin was changed."""
-    city = runtime.github_nwo(url)
-    if not city:
-        return False
-    try:
-        current = runtime.github_nwo(_git(root, "remote", "get-url", "origin").stdout.strip())
-        if not current or current.lower() == city.lower():
-            return False
-        with clone_lock(root):   # not while an editor's send works in the clone (D18)
-            if _git(root, "remote", "set-url", "origin", f"https://github.com/{city}.git").returncode != 0:
-                return False
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if log:
-        log(f"  origin → {city} (was {current})")
-    return True
-
-
 # git's transfer line, "Receiving objects:  45% (450/1000), 12.30 MiB | 2.00 MiB/s" (the words are
 # translated by git; the numbers and the unit are not)
 TRANSFER = re.compile(r"(\d+)% \(\d+/\d+\), ([\d.]+ [KMGT]?i?B)")

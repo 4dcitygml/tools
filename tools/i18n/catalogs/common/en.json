@@ -4,8 +4,6 @@
   "common.ago_day": "{n} days ago",
   "common.err_banner": "⚠ Error: {msg} (click to close)",
   "common.err_foreign_request": "This request did not come from this tool's own page, so it was refused.",
-  "common.shortcut_done": "Created {name}. Drag it to your Desktop or Dock; from now on, open the tools with it.",
-  "common.shortcut_failed": "Could not create the icon: {reason}",
   "common.keep_terminal_open": "Keep this window open: closing it stops the tools.",
   "common.tool_stopped": "The tool has stopped. If you closed its terminal window, start it again (the same way as before), then reload this page.",
   "common.back_to_hub": "← Back to the hub",

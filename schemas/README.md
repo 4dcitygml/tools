@@ -19,9 +19,9 @@ validate CityGML/PLATEAU **without network access**.
   to this mirror by the lxml Resolver in `validate_citygml.py`.
 - i-UR (`uro/2.0–3.2`, `urf/2.0–3.2`): 3.0–3.2 are taken from `schemas/iur/` bundled in
   the official PLATEAU distribution zip; 2.0 (the edition used by the 2020–2021 PLATEAU
-  datasets, e.g. Tokyo 23 wards 2020 v4) was fetched from the official schema directory
+  datasets) was fetched from the official schema directory
   https://www.geospatial.jp/iur/schemas/ (2026-09-02). Its `urbanObject.xsd` is
-  byte-identical to the copy in the 2020 Tokyo ZIP; `urbanFunction.xsd` matches the
+  byte-identical to the copy in a 2020 (v4) dataset ZIP; `urbanFunction.xsd` matches the
   2022 ZIP (the 2020 ZIP carried an earlier revision of the same 2.0 namespace).
   i-UR 1.4/1.5 (PLATEAU 2020 v1–v3 packages) are no longer published and are not
   bundled; re-download the current v4 package instead. i-UR 4.0 targets CityGML 3.0

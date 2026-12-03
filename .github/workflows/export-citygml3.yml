@@ -1,7 +1,7 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
 # Manual CityGML 3.0 export of a city (scripts/export_citygml3.py, docs/citygml2-to3-iur4.md).
-# Moved here from sample-tokyo-station (2026-09-30): the converter is this repository at the
+# Moved here from a practice city (2026-09-30): the converter is this repository at the
 # commit the run is dispatched on, so the derivative always names the converter that made it.
 # The data folders and the dialect pack come from the city's declaration. Nothing is committed or
 # pushed: the result is a 7-day artifact. A pack whose output uses a provisional namespace

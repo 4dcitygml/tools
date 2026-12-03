@@ -147,7 +147,7 @@ class TestConvertedScreens(unittest.TestCase):
     # app → Python sources containing server-generated messages (tr()/translate())
     PY_SOURCES = {
         "attr_editor": ["attr_editor/app.py", "attr_editor/copies.py"],
-        "hub": ["hub/app.py", "hub/city_screen.py", "hub/session.py"],
+        "hub": ["hub/app.py", "hub/city_screen.py", "hub/session.py", "hub/older.py"],
         "chooser": ["chooser/app.py"],
         "tex_editor": ["tex_editor/app.py", "attr_editor/copies.py"],   # the copies of both editors (tex_tr)
         "common": ["runtime.py"],   # the server every tool is: the refusal of a foreign request
@@ -252,7 +252,7 @@ class TestConvertedScreens(unittest.TestCase):
                         yield path, m.group(1), html.unescape(shown.group(1))
 
     def test_the_english_catalog_holds_the_text_english_users_see(self):
-        # NOTES-v3.2.0 32: English text lives in the catalogs; while the code still carries its text, the two are one
+        # English text lives in the catalogs; while the code still carries its text, the two are one
         english = {app: {**self._catalog("common", "en"), **self._catalog(app, "en")} for app in self.SCREENS if app != "common"}
         found, differ = 0, []
         for path, key, text in self._inline_texts():

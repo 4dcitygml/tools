@@ -86,13 +86,10 @@ class TestAccountFiles(_Tmp):
 
 
 class TestCredentialStoreLineEndings(_Tmp):
-    """The store must end its line with LF on every platform (2026-09-11 Windows report:
-    hub-v1.3.1 wrote it in text mode, Windows turned the LF into CR LF, git's credential
-    store ignored the line and a push failed with "could not read Username ... terminal
-    prompts disabled"). Verified below against git itself, the way a push asks for it."""
+    """The store must end its line with LF on every platform (a text-mode write on Windows gives
+    CR LF, which git's credential store ignores). Verified against git itself, the way a push asks for it."""
 
     LF = accounts.store_line("tok-1").encode()
-    CRLF = LF.replace(b"\n", b"\r\n")
 
     def _fill(self, store) -> subprocess.CompletedProcess:
         """What git would get for github.com with this store, through runtime.git_args."""
@@ -112,58 +109,17 @@ class TestCredentialStoreLineEndings(_Tmp):
         self.assertIn("username=x-access-token\n", r.stdout)
         self.assertIn("password=tok-1\n", r.stdout)
 
-    def test_git_ignores_a_crlf_store(self):
-        # the failure mode itself, so the repair below is known to matter
-        path = self.tmp / "crlf.git-credentials"
-        path.write_bytes(self.CRLF)
-        r = self._fill(path)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn("password=", r.stdout)
-        self.assertIn("could not read Username", r.stderr)
-
-    def test_store_for_repairs_a_crlf_store_from_the_account_token(self):
-        self.acc.save_account("tester", "tok-1", 42)
-        path = self.acc.credentials_path("tester")
-        path.write_bytes(self.CRLF)          # what an earlier version left on Windows
-        self.assertEqual(self.acc.store_for("tester"), path)
-        self.assertEqual(path.read_bytes(), self.LF)
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        r = self._fill(path)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("password=tok-1\n", r.stdout)
-
-    def test_store_for_leaves_a_healthy_store_untouched(self):
-        self.acc.save_account("tester", "tok-1", 42)
-        with patch.object(self.acc, "_write_private") as write:
-            self.assertEqual(self.acc.store_for("tester"), self.acc.credentials_path("tester"))
-        write.assert_not_called()
-
-    def test_a_crlf_store_is_repaired_from_its_own_token(self):
-        # V2: the store is the token's one copy, so it is repaired from itself (it needed the
-        # account file's copy before; without one the store stayed broken)
-        path = self.acc.credentials_path("tester")
-        path.parent.mkdir(parents=True)
-        path.write_bytes(self.CRLF)
-        self.assertEqual(self.acc.store_for("tester"), path)
-        self.assertEqual(path.read_bytes(), self.LF)
 
 
 class TestOneTokenCopy(_Tmp):
     """V2: the token was stored twice (the account file and the credential store); the store is
-    its one copy, and an earlier version's account file is migrated once."""
+    its one copy."""
 
-    def test_the_store_is_the_copy_and_old_files_are_migrated(self):
+    def test_the_store_is_the_copy(self):
         import json
         self.acc.save_account("tester", "tok-1", 42)
         self.assertNotIn("token", json.loads(self.acc.account_path("tester").read_text(encoding="utf-8")))
         self.assertEqual(self.acc.token_for("tester"), "tok-1")
-        old = {"login": "old", "id": 7, "name": "", "savedAt": "x", "token": "tok-old"}   # hub-v1.5.0's form
-        self.acc.account_path("old").write_text(json.dumps(old), encoding="utf-8")
-        self.assertEqual(self.acc.migrate_tokens(), 1)
-        self.assertEqual(self.acc.migrate_tokens(), 0)                                   # once
-        self.assertNotIn("token", json.loads(self.acc.account_path("old").read_text(encoding="utf-8")))
-        self.assertEqual(self.acc.token_for("old"), "tok-old")
-        self.assertEqual(self.acc.credentials_path("old").read_bytes(), accounts.store_line("tok-old").encode())
 
 
 class TestIdentity(_Tmp):
@@ -171,118 +127,28 @@ class TestIdentity(_Tmp):
         self.assertEqual(self.acc.noreply_email("tester", 42), "42+tester@users.noreply.github.com")
 
     def test_bind_and_lookup_survive_other_keys(self):
-        runtime.save_config({"lang": "ja", "cities": {"4dcitygml/sample-tokyo-station": {"repo": "/x"}}})
+        runtime.save_config({"lang": "ja", "cities": {"4dcitygml/sample-city": {"repo": "/x"}}})
         self.acc.save_account("tester", "tok", 1)
-        self.acc.bind_city_login("4dcitygml/Sample-Tokyo-Station", "tester")
+        self.acc.bind_city_login("4dcitygml/Sample-City", "tester")
         cfg = runtime.read_config()
         self.assertEqual(cfg["lang"], "ja")
-        self.assertEqual(cfg["cities"]["4dcitygml/sample-tokyo-station"], {"repo": "/x", "login": "tester"})
-        self.assertEqual(self.acc.city_login("4dcitygml/sample-tokyo-station"), "tester")
-        self.acc.bind_city_login("4dcitygml/sample-tokyo-station", None)
-        self.assertIsNone(self.acc.city_login("4dcitygml/sample-tokyo-station"))
+        self.assertEqual(cfg["cities"]["4dcitygml/sample-city"], {"repo": "/x", "login": "tester"})
+        self.assertEqual(self.acc.city_login("4dcitygml/sample-city"), "tester")
+        self.acc.bind_city_login("4dcitygml/sample-city", None)
+        self.assertIsNone(self.acc.city_login("4dcitygml/sample-city"))
 
     def test_binding_without_a_stored_account_is_ignored(self):
         runtime.save_config({"cities": {"o/r": {"login": "ghost"}}})
         self.assertIsNone(self.acc.city_login("o/r"))
 
-    def test_legacy_acknowledgement(self):
-        self.assertFalse(self.acc.is_legacy_acknowledged())
-        self.acc.acknowledge_legacy()
-        self.assertTrue(self.acc.is_legacy_acknowledged())
 
 
-class TestLegacy(_Tmp):
-    def _with_global(self, fn):
-        git = require("git")
-        gc = self.tmp / "gitconfig"
-        old = os.environ.get("GIT_CONFIG_GLOBAL")
-        os.environ["GIT_CONFIG_GLOBAL"] = str(gc)
-        try:
-            return fn(git, gc)
-        finally:
-            if old is None:
-                os.environ.pop("GIT_CONFIG_GLOBAL", None)
-            else:
-                os.environ["GIT_CONFIG_GLOBAL"] = old
-
-    def test_only_our_own_helper_line_is_recognised_and_removed(self):
-        def run(git, gc):
-            subprocess.run([git, "config", "--global", "credential.https://github.com.helper",
-                            f"store --file={runtime.legacy_credentials_path()}"], check=True)
-            subprocess.run([git, "config", "--global", "user.name", "Someone"], check=True)
-            runtime.legacy_credentials_path().write_text(accounts.store_line("secret"))
-            traces = self.acc.legacy_traces()
-            self.assertTrue(traces["globalHelper"] and traces["plainStore"] and traces["any"])
-            self.assertEqual(traces["machineIdentity"]["name"], "Someone")
-            self.assertEqual(sorted(self.acc.remove_legacy_traces()), ["globalHelper", "plainStore"])
-            self.assertFalse(runtime.legacy_credentials_path().exists())
-            self.assertNotIn("credential", gc.read_text())
-            self.assertIn("Someone", gc.read_text())   # the person's own identity stays
-            self.assertFalse(self.acc.legacy_traces()["any"])
-        self._with_global(run)
-
-    def test_multi_valued_helper_only_our_value_is_removed(self):
-        def run(git, gc):
-            subprocess.run([git, "config", "--global", "--add", "credential.https://github.com.helper",
-                            f"store --file={runtime.legacy_credentials_path()}"], check=True)
-            subprocess.run([git, "config", "--global", "--add", "credential.https://github.com.helper", "osxkeychain"], check=True)
-            runtime.legacy_credentials_path().write_text(accounts.store_line("secret"))
-            self.assertTrue(self.acc.legacy_traces()["globalHelper"])      # seen although it is not the last value
-            self.assertEqual(sorted(self.acc.remove_legacy_traces()), ["globalHelper", "plainStore"])
-            values = subprocess.run([git, "config", "--global", "--get-all", "credential.https://github.com.helper"],
-                                    capture_output=True, text=True).stdout.split()
-            self.assertEqual(values, ["osxkeychain"])                            # the other helper stays
-            self.assertFalse(runtime.legacy_credentials_path().exists())
-        self._with_global(run)
-
-    def test_store_file_stays_while_a_helper_still_points_at_it(self):
-        def run(git, gc):
-            gc.write_text("")
-            runtime.legacy_credentials_path().write_text("x")
-            orig = self.acc._global_helper_values
-            self.acc._global_helper_values = lambda: [f"store --file={runtime.legacy_credentials_path()}"]   # unset failed
-            try:
-                removed = self.acc.remove_legacy_traces()
-            finally:
-                self.acc._global_helper_values = orig
-            self.assertNotIn("plainStore", removed)
-            self.assertTrue(runtime.legacy_credentials_path().exists())
-        self._with_global(run)
-
-    def test_a_foreign_helper_is_left_alone(self):
-        def run(git, gc):
-            subprocess.run([git, "config", "--global", "credential.https://github.com.helper", "osxkeychain"], check=True)
-            self.assertFalse(self.acc.legacy_traces()["globalHelper"])
-            self.assertEqual(self.acc.remove_legacy_traces(), [])
-            self.assertIn("osxkeychain", gc.read_text())
-        self._with_global(run)
-
-    def test_single_token_is_moved_into_an_account_file(self):
-        runtime.legacy_auth_path().write_text(json.dumps({"token": "old-tok"}))
-        login = self.acc.migrate_legacy_token(lambda tok: (200, {"login": "tester", "id": 7}) if tok == "old-tok" else (401, None))
-        self.assertEqual(login, "tester")
-        self.assertEqual(self.acc.token_for("tester"), "old-tok")
-        self.assertFalse(runtime.legacy_auth_path().exists())
-
-    def test_dead_single_token_is_dropped(self):
-        runtime.legacy_auth_path().write_text(json.dumps({"token": "dead"}))
-        self.assertIsNone(self.acc.migrate_legacy_token(lambda tok: (401, None)))
-        self.assertFalse(runtime.legacy_auth_path().exists())
-        self.assertEqual(self.acc.list_accounts(), [])
-
-    def test_offline_keeps_the_single_token_for_a_later_try(self):
-        runtime.legacy_auth_path().write_text(json.dumps({"token": "maybe-alive"}))
-        self.assertIsNone(self.acc.migrate_legacy_token(lambda tok: (0, None)))
-        self.assertTrue(runtime.legacy_auth_path().exists())
-
-    def test_no_legacy_file_is_a_no_op(self):
-        self.assertIsNone(self.acc.migrate_legacy_token(lambda tok: self.fail("must not be called")))
-
+class TestCityLookup(_Tmp):
     def test_city_lookup_is_case_insensitive_and_ignores_the_default_city(self):
         self.acc.save_account("tester", "tok", 1)
         self.acc.bind_city_login("4dcitygml/Sample-Munich-Station", "tester")
         self.assertEqual(self.acc.city_login("4dcitygml/sample-munich-station"), "tester")
-        self.assertIsNone(self.acc.city_login("4dcitygml/sample-tokyo-station"))
+        self.assertIsNone(self.acc.city_login("4dcitygml/sample-city"))
 
 
 class TestMachineAndErrors(_Tmp):
@@ -355,7 +221,7 @@ class TestMachineAndErrors(_Tmp):
         self.assertEqual([cfg[k] for k in sorted(cfg)], [19, 19, 19, 19])
 
     def test_the_commit_identity_is_the_accounts_noreply_address(self):
-        # NOTES-v3.2.0 24 (6): given to the commit alone; nothing is written into a configuration
+        # given to the commit alone; nothing is written into a configuration
         self.acc.save_account("tester", "tok", 42)
         self.assertEqual(self.acc.commit_identity("tester"), {"name": "tester", "email": "42+tester@users.noreply.github.com"})
         self.assertEqual(self.acc.commit_identity(None), {"name": "", "email": ""})

@@ -15,14 +15,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.machine import only_on
-from tests.support import TOKYO, TempHome, runtime
+from tests.support import SAMPLE_CITY, TempHome, runtime
 from attr_editor import copies  # noqa: E402
 
 
 class _Home(unittest.TestCase):
     def setUp(self):
         self.home = self.enterContext(TempHome())
-        self.path = copies.path(TOKYO)
+        self.path = copies.path(SAMPLE_CITY)
 
     def aside(self) -> list:
         return sorted(p.name for p in self.path.parent.iterdir() if ".bad-" in p.name)
@@ -33,28 +33,28 @@ class _Home(unittest.TestCase):
 
 class TestABrokenFileIsKeptAside(_Home):
     def test_a_file_that_does_not_parse_is_kept_under_a_name_with_the_time_and_said(self):
-        copies.update(TOKYO, "a" * 40, kind="attribute")
+        copies.update(SAMPLE_CITY, "a" * 40, kind="attribute")
         text = self.path.read_text(encoding="utf-8")
         self.path.write_text(text.replace("}\n", "},\n").rstrip() + ",", encoding="utf-8")    # a trailing comma of a hand edit
         broken = self.path.read_bytes()
         said = StringIO()
         with redirect_stderr(said):
-            copies.update(TOKYO, "b" * 40, kind="attribute")
-        self.assertEqual(list(copies.read(TOKYO)), ["b" * 40])
+            copies.update(SAMPLE_CITY, "b" * 40, kind="attribute")
+        self.assertEqual(list(copies.read(SAMPLE_CITY)), ["b" * 40])
         kept = self.aside()
         self.assertEqual(len(kept), 1)
         self.assertEqual((self.path.parent / kept[0]).read_bytes(), broken)
         self.assertIn(kept[0], said.getvalue())
 
     def test_a_file_with_a_byte_order_mark_is_read_and_loses_nothing(self):
-        copies.update(TOKYO, "a" * 40, kind="attribute")
+        copies.update(SAMPLE_CITY, "a" * 40, kind="attribute")
         self.path.write_bytes(b"\xef\xbb\xbf" + self.path.read_bytes())
-        copies.update(TOKYO, "b" * 40, kind="attribute")
-        self.assertEqual(sorted(copies.read(TOKYO)), ["a" * 40, "b" * 40])
+        copies.update(SAMPLE_CITY, "b" * 40, kind="attribute")
+        self.assertEqual(sorted(copies.read(SAMPLE_CITY)), ["a" * 40, "b" * 40])
         self.assertEqual(self.aside(), [])
 
     def test_a_file_that_cannot_be_read_is_not_replaced(self):
-        copies.update(TOKYO, "a" * 40, kind="attribute")
+        copies.update(SAMPLE_CITY, "a" * 40, kind="attribute")
         before = self.path.read_bytes()
         real = Path.read_text
 
@@ -63,7 +63,7 @@ class TestABrokenFileIsKeptAside(_Home):
                 raise PermissionError("denied")
             return real(path, *a, **k)
         with patch.object(Path, "read_text", refused), self.assertRaises(OSError):
-            copies.update(TOKYO, "b" * 40, kind="attribute")
+            copies.update(SAMPLE_CITY, "b" * 40, kind="attribute")
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.aside(), [])
 
@@ -72,8 +72,8 @@ class TestABrokenFileIsKeptAside(_Home):
         for wrong in ('{"copies": []}', '{"copies": "x"}', '[1, 2]'):
             self.path.write_text(wrong, encoding="utf-8")
             with redirect_stderr(StringIO()):
-                copies.update(TOKYO, "c" * 40, kind="attribute")
-            self.assertEqual(list(copies.read(TOKYO)), ["c" * 40], wrong)
+                copies.update(SAMPLE_CITY, "c" * 40, kind="attribute")
+            self.assertEqual(list(copies.read(SAMPLE_CITY)), ["c" * 40], wrong)
         self.assertEqual(len(self.aside()), 3)
 
     def test_the_settings_file_is_set_aside_the_same_way(self):
@@ -86,21 +86,21 @@ class TestABrokenFileIsKeptAside(_Home):
 
 class TestTheWriteIsAtomicAndAlone(_Home):
     def test_a_failed_write_leaves_the_old_file_and_no_temporary_file(self):
-        copies.update(TOKYO, "a" * 40, kind="attribute")
+        copies.update(SAMPLE_CITY, "a" * 40, kind="attribute")
         before = self.path.read_bytes()
         with patch.object(os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            copies.update(TOKYO, "b" * 40, kind="attribute")
+            copies.update(SAMPLE_CITY, "b" * 40, kind="attribute")
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.leftovers(), [])
 
     def test_two_writers_at_once_lose_no_record(self):
         names = [f"{i:040x}" for i in range(12)]
-        threads = [threading.Thread(target=copies.update, args=(TOKYO, n), kwargs={"kind": "attribute"}) for n in names]
+        threads = [threading.Thread(target=copies.update, args=(SAMPLE_CITY, n), kwargs={"kind": "attribute"}) for n in names]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        self.assertEqual(sorted(copies.read(TOKYO)), names)
+        self.assertEqual(sorted(copies.read(SAMPLE_CITY)), names)
         self.assertEqual(self.leftovers(), [])
 
 
@@ -109,7 +109,7 @@ class TestTheCopiesArePrivate(_Home):
     def test_the_folder_is_the_persons_alone_and_so_is_the_file(self):
         old = os.umask(0o022)
         try:
-            copies.update(TOKYO, "a" * 40, kind="attribute")
+            copies.update(SAMPLE_CITY, "a" * 40, kind="attribute")
         finally:
             os.umask(old)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
@@ -121,7 +121,7 @@ class TestTheCopiesArePrivate(_Home):
         self.path.write_text('{"copies": {}}', encoding="utf-8")
         self.path.chmod(0o644)
         self.path.parent.chmod(0o755)
-        copies.update(TOKYO, "a" * 40, kind="attribute")
+        copies.update(SAMPLE_CITY, "a" * 40, kind="attribute")
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
 

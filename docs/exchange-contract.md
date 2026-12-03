@@ -1155,8 +1155,8 @@ A complete attribute proposal (A12):
 
 - One commit as in A2's example, its author and committer the sender's
   noreply address.
-- The issue's title: `属性修正: 地上階数` (tokyo repo — repo language; English
-  also works). It becomes the pull request's title.
+- The issue's title: `Attribut korrigieren: Geschosszahl` (a city repository in another language — repo
+  language; English also works). It becomes the pull request's title.
 - The text: what the proposer wrote, and in the `reason` field the reason, which the
   kit writes as the last section under the `<!--sec:reason-->` heading.
 - Once judged and looked at: a pull request from `intake/<issue>-<commit>` whose

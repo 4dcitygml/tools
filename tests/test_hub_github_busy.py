@@ -10,7 +10,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from tests.support import TOKYO, load_app, runtime
+from tests.support import SAMPLE_CITY, load_app, runtime
 
 hub = load_app("hub_github_busy_app", "tools/hub/app.py")
 
@@ -58,7 +58,7 @@ class TestTheHubSaysGitHubIsBusy(unittest.TestCase):
         self.assertFalse(fail(_Handler(), ValueError("other")))
 
     def test_a_screen_action_lets_it_through_to_the_route(self):
-        fake = types.SimpleNamespace(_of_the_city=lambda: (None, "ann", TOKYO), _git_as_account=contextlib.nullcontext,
+        fake = types.SimpleNamespace(_of_the_city=lambda: (None, "ann", SAMPLE_CITY), _git_as_account=contextlib.nullcontext,
                                      _intake_clone=lambda nwo: "/nowhere", _screen_kept={})
         with patch.object(hub.city_screen.issue_screen, "act", side_effect=GitHubBusy()):
             with self.assertRaises(GitHubBusy):
@@ -70,7 +70,7 @@ class TestTheHubSaysGitHubIsBusy(unittest.TestCase):
     def test_the_proposals_list_says_the_sentence(self):
         fake = types.SimpleNamespace(root="/nowhere", _session=types.SimpleNamespace(github_login=lambda: ("t", "ann")),
                                      _kept_copies=lambda nwo: [], kit_github=lambda token: None)
-        with patch.object(runtime, "upstream_nwo", lambda root: TOKYO), \
+        with patch.object(runtime, "upstream_nwo", lambda root: SAMPLE_CITY), \
                 patch.object(hub.propose, "mine", side_effect=GitHubBusy()):
             said = hub.Hub._fetch_contributions(fake)
         self.assertEqual((said["ok"], said["reason"], said["login"]), (False, SENTENCE, "ann"))

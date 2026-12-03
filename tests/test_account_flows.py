@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.machine import require
-from tests.support import TOKYO, TempHome, github, serve, accounts, fresh_hub, load_app, make_clone, runtime
+from tests.support import SAMPLE_CITY, TempHome, github, serve, accounts, fresh_hub, load_app, make_clone, runtime
 
 hub = load_app("hub_flows", "tools/hub/app.py")
 
@@ -28,7 +28,7 @@ class TestAccountFlows(unittest.TestCase):
     def setUp(self):
         require("git")
         # account store, settings and the clone all live under a temporary HOME
-        self._home = TempHome(city=TOKYO)
+        self._home = TempHome(city=SAMPLE_CITY)
         self.home = self._home.__enter__()
         self.acc = accounts
         self.gh = github()
@@ -67,11 +67,11 @@ class TestAccountFlows(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"{}")
 
-    def make_clone(self, origin=f"https://github.com/{TOKYO}.git"):
-        return make_clone(self.home / "clone", TOKYO, origin=origin)
+    def make_clone(self, origin=f"https://github.com/{SAMPLE_CITY}.git"):
+        return make_clone(self.home / "clone", SAMPLE_CITY, origin=origin)
 
     def activate(self, root):
-        hub.SESSION.start(root, TOKYO, sync=False)
+        hub.SESSION.start(root, SAMPLE_CITY, sync=False)
 
     def test_the_screens_3d_view_reads_a_side_of_a_proposal_by_any_tile_code(self):
         # D-3a2: the route took mesh codes only (\d{8,9}); Munich's tile 690_5335_1 got a 404. Now a side of a proposal
@@ -94,28 +94,23 @@ class TestAccountFlows(unittest.TestCase):
     def test_the_setup_page_names_the_requested_city(self):
         # D-3a5 / D-3c2: "cannot reach {url}" always named the practice city (Munich), whatever
         # city the setup was started for
-        hub.SESSION.start(None, TOKYO)
+        hub.SESSION.start(None, SAMPLE_CITY)
         page = self.get("/", raw=True)
-        self.assertIn(f"https://github.com/{TOKYO}", page)
+        self.assertIn(f"https://github.com/{SAMPLE_CITY}", page)
         self.assertNotIn("sample-munich-station", page)
 
-    # -- setup mode: hand-over, choice, import --
-    def test_setup_mode_hand_over_then_choice_then_import_from_the_city(self):
-        runtime.legacy_credentials_path().write_text(accounts.store_line("y"))
-        hub.SESSION.start(None, TOKYO)
+    # -- setup mode: choice, import --
+    def test_setup_mode_choice_then_import_from_the_city(self):
+        hub.SESSION.start(None, SAMPLE_CITY)
         page = self.get("/", raw=True)
         self.assertIn('"MODE": "setup"', page)
         st = self.get("/api/setup/status")
         self.assertEqual((st["mode"], st["chosen"], st["login"]), ("setup", False, None))
-        self.assertTrue(st["legacy"]["plainStore"])
-        code, r = self.post("/api/auth/legacy", {"remove": True})
-        self.assertEqual(r["removed"], ["plainStore"])
-        self.assertTrue(r["status"]["legacyReviewed"])
         # this computer's CLI sign-in, on request only
         code, r = self.post("/api/auth/machine")
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["status"]["login"], "mach")
-        self.assertEqual(self.acc.city_login("4dcitygml/sample-tokyo-station"), "mach")
+        self.assertEqual(self.acc.city_login("4dcitygml/sample-city"), "mach")
         self.assertNotIn("fork", r["status"])            # v3: no copy on GitHub, no step for one
         self.assertTrue(r["status"]["access"])
         self.assertNotEqual(self.post("/api/setup/fork")[0], 200)   # the endpoint is gone
@@ -123,18 +118,18 @@ class TestAccountFlows(unittest.TestCase):
         with patch.object(hub.SESSION.setup, "start", lambda url, dest: started.append(url)):
             code, r = self.post("/api/setup/clone", {})
         self.assertTrue(r["ok"], r)
-        self.assertEqual(started, [f"https://github.com/{TOKYO}.git"])   # cloned from the city itself
+        self.assertEqual(started, [f"https://github.com/{SAMPLE_CITY}.git"])   # cloned from the city itself
         self.assertFalse([c for c in self.gh.calls if c[0] != "GET"], self.gh.calls)   # nothing created on GitHub
 
     def test_the_import_waits_for_an_account(self):
-        hub.SESSION.start(None, TOKYO)
+        hub.SESSION.start(None, SAMPLE_CITY)
         started = []
         with patch.object(hub.SESSION.setup, "start", lambda url, dest: started.append(url)):
             code, r = self.post("/api/setup/clone", {})
         self.assertEqual((code, r.get("error"), started), (400, "Connect to GitHub first", []))
 
     def test_unknown_and_revoked_choices_are_explained(self):
-        hub.SESSION.start(None, TOKYO)
+        hub.SESSION.start(None, SAMPLE_CITY)
         code, r = self.post("/api/auth/use", {"login": "nobody"})
         self.assertFalse(r["ok"])
         self.assertIn("Choose one of the options", r["error"])
@@ -160,10 +155,10 @@ class TestAccountFlows(unittest.TestCase):
     # -- account mode: an existing clone without a recorded account --
     def test_account_mode_choice_reaches_the_dashboard_and_origin_stays_the_city(self):
         # a clone of v2: origin is the person's fork; the hub makes it the city when it opens the clone
-        root = self.make_clone(origin="https://github.com/olduser/sample-tokyo-station.git")
+        root = self.make_clone(origin="https://github.com/olduser/sample-city.git")
         self.acc.save_account("alice", "tok-a", 1)
         self.activate(root)
-        self.assertEqual(hub.SESSION.hub.nwo(), TOKYO)
+        self.assertEqual(hub.SESSION.hub.nwo(), SAMPLE_CITY)
         self.assertIn('"MODE": "account"', self.get("/", raw=True))
         self.assertEqual(self.get("/api/status")["account"], None)
         code, r = self.post("/api/auth/use", {"login": "alice"})
@@ -172,7 +167,7 @@ class TestAccountFlows(unittest.TestCase):
         self.assertIn("<header>", self.get("/", raw=True))
         status = self.get("/api/status")
         self.assertEqual((status["account"], status["gitUser"], status["gitEmail"], status["nwo"]),
-                         ("alice", "alice", "1+alice@users.noreply.github.com", TOKYO))
+                         ("alice", "alice", "1+alice@users.noreply.github.com", SAMPLE_CITY))
         # switch to bob: the dashboard again, origin does not follow the account
         code, r = self.post("/api/auth/disconnect")
         self.assertIn('"MODE": "account"', self.get("/", raw=True))
@@ -180,16 +175,14 @@ class TestAccountFlows(unittest.TestCase):
         code, r = self.post("/api/auth/use", {"login": "bob"})
         self.assertTrue(r["ok"], r)
         self.assertIn("<header>", self.get("/", raw=True))
-        self.assertEqual(hub.SESSION.hub.nwo(), TOKYO)
+        self.assertEqual(hub.SESSION.hub.nwo(), SAMPLE_CITY)
         self.assertEqual(self.get("/api/status")["gitEmail"], "2+bob@users.noreply.github.com")
         self.assertFalse([c for c in self.gh.calls if c[0] != "GET"], self.gh.calls)
 
     def test_settings_and_forget(self):
         root = self.make_clone()
         self.acc.save_account("alice", "tok-a", 1)
-        self.acc.bind_city_login("4dcitygml/sample-tokyo-station", "alice")
-        runtime.save_config({"repo": str(root)})   # a hub-v1.3 settings file
-        runtime.migrate_config()                    # as the hub does at start (S18)
+        self.acc.bind_city_login("4dcitygml/sample-city", "alice")
         self.activate(root)
         self.assertEqual(hub.SESSION.login, "alice")         # recorded account adopted at start
         s = self.get("/api/settings")
@@ -204,15 +197,15 @@ class TestAccountFlows(unittest.TestCase):
         self.gh.down = False
         code, r = self.post("/api/settings/forget")
         cfg = runtime.read_config()
-        self.assertIn("4dcitygml/sample-tokyo-station", cfg.get("cities", {}))      # the folder's registration stays (and with it the copies)
+        self.assertIn("4dcitygml/sample-city", cfg.get("cities", {}))      # the folder's registration stays (and with it the copies)
         self.assertIsNotNone(runtime.last_clone())
-        self.assertFalse(runtime.read_config()["cities"]["4dcitygml/sample-tokyo-station"].get("login"))     # the account choice is forgotten
+        self.assertFalse(runtime.read_config()["cities"]["4dcitygml/sample-city"].get("login"))     # the account choice is forgotten
         self.assertIn('"MODE": "account"', self.get("/", raw=True))                  # the next start asks for an account
 
     def test_revoked_token_while_running_unbinds_and_explains(self):
         root = self.make_clone()
         self.acc.save_account("alice", "tok-a", 1)
-        self.acc.bind_city_login("4dcitygml/sample-tokyo-station", "alice")
+        self.acc.bind_city_login("4dcitygml/sample-city", "alice")
         self.activate(root)
         del self.gh.users["tok-a"]                          # revoked on GitHub
         st = self.get("/api/status")
@@ -224,7 +217,7 @@ class TestAccountFlows(unittest.TestCase):
     def test_delete_account_from_settings(self):
         self.acc.save_account("alice", "tok-a", 1)
         self.acc.save_account("bob", "tok-b", 2)
-        hub.SESSION.start(None, TOKYO)
+        hub.SESSION.start(None, SAMPLE_CITY)
         self.post("/api/auth/use", {"login": "alice"})
         code, r = self.post("/api/accounts/delete", {"login": "bob"})
         self.assertEqual([a["login"] for a in self.acc.list_accounts()], ["alice"])
@@ -235,7 +228,7 @@ class TestAccountFlows(unittest.TestCase):
     # -- B01: what GitHub said about reaching a city answers for one account and one city --
     def test_another_city_is_asked_for_its_own_access(self):
         self.acc.save_account("alice", "tok-a", 1)
-        hub.SESSION.start(None, TOKYO)
+        hub.SESSION.start(None, SAMPLE_CITY)
         self.post("/api/auth/use", {"login": "alice"})
         self.assertTrue(hub.SESSION.upstream_ok())
         hub.SESSION.city = "4dcitygml/sample-munich-station"

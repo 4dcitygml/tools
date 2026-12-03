@@ -6,7 +6,7 @@ Every city is exported by `scripts/export_citygml3.py` (REQ-dialect-packs sectio
 
 ## Current scope
 
-Only handles the following building ADEs used in the Tokyo Station sample.
+Only handles the following building ADEs used in the PLATEAU sample data.
 
 - BuildingIDAttribute, BuildingDetailAttribute
 - BuildingRiverFloodingRiskAttribute, BuildingHighTideRiskAttribute
@@ -60,4 +60,4 @@ This initial version alone does not complete the CityGML 3.0 distribution packag
 
 The current default namespace `https://4dcitygml.github.io/schemas/i4dur/1.0` is provisional and recorded as such in the manifest. The generated output will not be formally distributed until the publication location is confirmed and finalized.
 
-This repository carries a manual workflow, `export-citygml3.yml` (moved from the Tokyo Station sample on 2026-09-30). It takes a city repository and a ref of it; the data folders come from the city's declaration, and the converter is this repository at the commit the run is dispatched on, so `provenance.txt` in the artifact names both commits. The export runs twice and the two results must be byte-identical; the result is a 7-day artifact, and nothing is committed or pushed to the source. A pack whose output uses a provisional namespace (PLATEAU's i4d-UR) needs the explicit `accept_provisional` input; before formal deployment, dispatch from a release tag and remove that input.
+This repository carries a manual workflow, `export-citygml3.yml` (moved from a practice city on 2026-09-30). It takes a city repository and a ref of it; the data folders come from the city's declaration, and the converter is this repository at the commit the run is dispatched on, so `provenance.txt` in the artifact names both commits. The export runs twice and the two results must be byte-identical; the result is a 7-day artifact, and nothing is committed or pushed to the source. A pack whose output uses a provisional namespace (PLATEAU's i4d-UR) needs the explicit `accept_provisional` input; before formal deployment, dispatch from a release tag and remove that input.

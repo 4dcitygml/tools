@@ -16,13 +16,6 @@ Files (readable by the owner only; locations in runtime.py):
                                            commands (never in argv) and read here for the
                                            REST calls (V2: the token was stored twice)
 
-Earlier versions kept one token for the whole computer (~/.citygml_auth.json),
-wrote the commit identity into the global Git configuration and, on some
-computers, left a global credential helper pointing at a plain-text store
-(~/.citygml_git_credentials). `legacy_traces()` finds those, `migrate_legacy_token()`
-moves the token into an account file and `remove_legacy_traces()` removes only
-what an earlier version of these tools wrote itself.
-
 Standard library only; shared by the hub and the editors.
 """
 from __future__ import annotations
@@ -76,28 +69,14 @@ def _stored_token(path: Path) -> str:
 
 def store_for(login) -> "Path | None":
     """The credential store git gets for this account's network commands, or None
-    (no account, or its store is gone): see runtime.git_args.
-
-    A store whose line ends in CR LF is rewritten from the account's token first:
-    hub-v1.3.1 and earlier wrote it in text mode, which on Windows turned the LF into
-    CR LF, and git's credential store ignores such a line (a push then failed with
-    "could not read Username ... terminal prompts disabled")."""
+    (no account, or its store is gone): see runtime.git_args."""
     if not login:
         return None
     try:
         path = credentials_path(login)
     except ValueError:
         return None
-    if not path.is_file():
-        return None
-    try:
-        if b"\r" in path.read_bytes():
-            token = _stored_token(path)
-            if token:
-                _write_private(path, store_line(token))
-    except OSError:
-        pass
-    return path
+    return path if path.is_file() else None
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -135,32 +114,6 @@ def load_account(login) -> "dict | None":
 
 def token_for(login) -> str:
     return str((load_account(login) or {}).get("token") or "")
-
-
-# Kept by decision (maintainer, 2026-12-01): an account file of v2 may still meet a newer hub.
-def migrate_tokens() -> int:
-    """Once at start (as runtime.migrate_config): an account file of an earlier version that
-    still carries the token gets it moved into its credential store, the token's one copy, and
-    loses the copy (V2). Idempotent; returns how many files it rewrote."""
-    folder = runtime.auth_dir()
-    moved = 0
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-        try:
-            login = safe_login(path.stem)
-            data = runtime.read_json(path, default=None)
-        except ValueError:
-            continue
-        if not isinstance(data, dict) or "token" not in data:
-            continue
-        token = str(data.pop("token") or "")
-        try:
-            if token and _stored_token(credentials_path(login)) != token:
-                _write_private(credentials_path(login), store_line(token))
-            _write_private(path, json.dumps(data))
-            moved += 1
-        except OSError:
-            continue
-    return moved
 
 
 def public_record(login) -> "dict | None":
@@ -222,7 +175,7 @@ def city_login(city) -> "str | None":
     if not city:
         return None
     cities = runtime.read_config().get("cities")
-    entry = cities.get(str(city).lower()) if isinstance(cities, dict) else None
+    entry = cities.get(runtime.settings_key(cities, city)) if isinstance(cities, dict) else None
     login = (entry or {}).get("login") if isinstance(entry, dict) else None
     try:
         return safe_login(login) if login and load_account(login) else None
@@ -235,14 +188,6 @@ def bind_city_login(city, login) -> None:
     runtime.city_entry(city, login=safe_login(login) if login else None)
 
 
-def is_legacy_acknowledged() -> bool:
-    return bool(runtime.read_config().get("legacyReviewed"))
-
-
-def acknowledge_legacy() -> None:
-    runtime.update_config(lambda cfg: cfg.__setitem__("legacyReviewed", time.strftime("%Y-%m-%d")))
-
-
 def login_for_clone(root) -> "str | None":
     """The account an editor works as for this clone: the binding of the clone's city in
     the shared settings, read fresh on every call (when the hub rebinds the city while the
@@ -252,97 +197,11 @@ def login_for_clone(root) -> "str | None":
     return (city_login(city) or None) if city else None
 
 
-# ---- what earlier versions left on this computer ----
-
-def _global_helper_values() -> list:
-    """Every global credential helper for github.com (the key may hold several values)."""
-    try:
-        r = runtime.git(None, "config", "--global", "--get-all", "credential.https://github.com.helper", timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
-
-
-def _is_our_legacy_helper(value: str) -> bool:
-    """True only for the exact helper an earlier version wrote (a plain-text store at our path)."""
-    if not value.startswith("store "):
-        return False
-    m = re.search(r"--file=(\S+)", value)
-    if not m:
-        return False
-    legacy = runtime.legacy_credentials_path()
-    target = m.group(1).strip("'\"")
-    candidates = {str(legacy), legacy.as_posix(), "~/" + legacy.name}
-    return target in candidates or Path(os.path.expanduser(target)) == legacy
-
 
 def machine_identity() -> dict:
     """The computer's global Git identity (shown on the settings screen, never changed)."""
     return {key: runtime.git_output(None, "config", "--global", "--get", f"user.{key}", timeout=10)
             for key in ("name", "email")}
-
-
-def legacy_traces() -> dict:
-    """What an earlier version may have left behind, for the one-time hand-over screen."""
-    traces = {
-        "legacyAuth": runtime.legacy_auth_path().is_file(),
-        "plainStore": runtime.legacy_credentials_path().is_file(),
-        "globalHelper": any(_is_our_legacy_helper(v) for v in _global_helper_values()),
-        "machineIdentity": machine_identity(),
-    }
-    traces["any"] = bool(traces["legacyAuth"] or traces["plainStore"] or traces["globalHelper"])
-    return traces
-
-
-def migrate_legacy_token(fetch_status) -> "str | None":
-    """Move the single token of earlier versions into an account file.
-
-    fetch_status(token) -> (HTTP status, {"login", "id", "name"} or None). Returns the
-    login, or None when there was nothing to move. The old file is removed only after
-    a successful move or when GitHub answered 401 (the token is dead); being offline
-    changes nothing."""
-    legacy = runtime.legacy_auth_path()
-    token = str(runtime.read_json(legacy).get("token") or "")
-    if not token:
-        return None
-    code, user = fetch_status(token)
-    login = None
-    if user and user.get("login"):
-        try:
-            save_account(user["login"], token, user.get("id"), user.get("name") or "")
-            login = safe_login(user["login"])
-        except ValueError:
-            login = None
-    if login or code == 401:
-        try:
-            legacy.unlink()
-        except OSError:
-            pass
-    return login
-
-
-def remove_legacy_traces() -> list:
-    """Remove only what an earlier version of these tools wrote. Returns what was removed."""
-    removed = []
-    legacy = runtime.legacy_credentials_path()
-    ours = [v for v in _global_helper_values() if _is_our_legacy_helper(v)]
-    if ours:   # none without git
-        try:
-            # only the values that are ours; other helpers on the same key stay
-            r = runtime.git(None, "config", "--global", "--unset-all", "credential.https://github.com.helper",
-                            r"^store .*" + re.escape(legacy.name), timeout=10)
-            if r.returncode == 0:
-                removed.append("globalHelper")
-        except (OSError, subprocess.SubprocessError):
-            pass
-    still_referenced = any(_is_our_legacy_helper(v) for v in _global_helper_values())
-    if legacy.is_file() and not still_referenced:
-        try:
-            legacy.unlink()
-            removed.append("plainStore")
-        except OSError:
-            pass
-    return removed
 
 
 # ---- this computer's GitHub (the CLI's sign-in), only on explicit request ----

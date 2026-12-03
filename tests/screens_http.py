@@ -26,7 +26,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import test_upstream_sync as fx
-from tests.support import TOKYO, TempHome, accounts, bind_account, fresh_hub, kit_github, load_app, runtime
+from tests.support import SAMPLE_CITY, TempHome, accounts, bind_account, fresh_hub, kit_github, load_app, runtime
 
 from attr_editor import app as attr          # noqa: E402  (tools/ is on sys.path through tests.support)
 
@@ -53,7 +53,6 @@ ROUTES = {
     ("hub", "auth_start"): "/api/auth/start",
     ("hub", "auth_use"): "/api/auth/use",
     ("hub", "auth_machine"): "/api/auth/machine",
-    ("hub", "auth_legacy"): "/api/auth/legacy",
     ("hub", "auth_disconnect"): "/api/auth/disconnect",
     ("hub", "accounts_delete"): "/api/accounts/delete",
     ("hub", "settings_forget"): "/api/settings/forget",
@@ -62,7 +61,6 @@ ROUTES = {
     ("hub", "update_opened"): "/api/update/opened",
     ("hub", "stop"): "/api/stop",
     ("hub", "restart"): "/api/restart",
-    ("hub", "shortcut"): "/api/shortcut",
     ("hub", "refresh"): "/api/refresh",
     ("hub", "missing"): "/no-such-page",
     # the city's people's screen
@@ -180,9 +178,9 @@ def make_city(base: Path, home: Path) -> Path:
     GIT_CONFIG_GLOBAL: HOME's .gitconfig, see Screens), so the hub's clone, the
     editors' fetch of the city's main and the screen's intake clone reach it, and nothing else. Returns the
     person's clone of the city (made as the setup screen makes it), with the intake's own bare clone beside the account's files."""
-    owner = base / "github" / TOKYO.split("/")[0]
+    owner = base / "github" / SAMPLE_CITY.split("/")[0]
     owner.mkdir(parents=True)
-    up = fx.make_upstream(owner).rename(owner / TOKYO.split("/")[1])
+    up = fx.make_upstream(owner).rename(owner / SAMPLE_CITY.split("/")[1])
     (owner / (up.name + ".git")).symlink_to(up.name)
     (up / GML_PATH).write_text(building_gml(), encoding="utf-8")
     (up / "city/udx/bldg" / PICTURE).parent.mkdir(parents=True, exist_ok=True)
@@ -196,9 +194,9 @@ def make_city(base: Path, home: Path) -> Path:
     fx.git(up, "commit", "-q", "-m", "a building with walls")
     (home / ".gitconfig").write_text(f'[url "{(base / "github").as_posix()}/"]\n\tinsteadOf = https://github.com/\n', encoding="utf-8")
     clone = base / "clone"
-    city = f"https://github.com/{TOKYO}.git"
+    city = f"https://github.com/{SAMPLE_CITY}.git"
     subprocess.run(["git", "clone", "-q", city, str(clone)], check=True, capture_output=True)
-    intake = home / ".citygml" / "intake" / TOKYO.replace("/", "__")
+    intake = home / ".citygml" / "intake" / SAMPLE_CITY.replace("/", "__")
     intake.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "-q", "--bare", "--no-tags", city, str(intake)], check=True, capture_output=True)
     return clone
@@ -234,7 +232,7 @@ class Screens:
 
     def _enter(self) -> "Screens":
         stack = self._stack
-        self.home = stack.enter_context(TempHome(city=TOKYO))
+        self.home = stack.enter_context(TempHome(city=SAMPLE_CITY))
         base = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         # every git of this server reads the temporary HOME's .gitconfig as its global file (the url rewrite
         # make_city writes), not the test session's empty one
@@ -255,8 +253,8 @@ class Screens:
         fresh_hub(hub)
         accounts.save_account("bob", "tok-b", 2)
         if self._signed_in:
-            bind_account(TOKYO, "alice", "tok-a", 1)
-        hub.SESSION.start(self.clone if self._with_clone else None, TOKYO, sync=self._sync)
+            bind_account(SAMPLE_CITY, "alice", "tok-a", 1)
+        hub.SESSION.start(self.clone if self._with_clone else None, SAMPLE_CITY, sync=self._sync)
         self._start("hub", hub.Handler)       # the one server: the hub with the editors mounted
         return self
 
@@ -378,10 +376,3 @@ def machine_sign_in(token: str):
     return patch.object(accounts, "machine_token", lambda run=None: token)
 
 
-@contextlib.contextmanager
-def desktop(create):
-    """The desktop launcher is made by `create(dest_dir, display_name, city, logo)` (returns its path); nothing is
-    shown in Finder or Explorer and no launcher script is installed."""
-    with patch.object(hub.shortcuts, "create_shortcut", create), patch.object(hub.shortcuts, "reveal", lambda path: None), \
-            patch.object(hub.shortcuts, "ensure_launcher", lambda: None):
-        yield
