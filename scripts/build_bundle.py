@@ -72,7 +72,7 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
     entries.append((hub / "preset.json", f"{LIB}/preset.json", PLAIN))
     entries.append((hub / "city_screen.py", f"{LIB}/city_screen.py", PLAIN))   # the screen of the city's people on the issue
     entries.append((hub / "session.py", f"{LIB}/session.py", PLAIN))   # the account side and the process state
-    entries.append((hub / "older_hub.py", f"{LIB}/older_hub.py", PLAIN))   # closing an older hub of the same clone
+    entries.append((hub / "older.py", f"{LIB}/older.py", PLAIN))   # what a start tidies (older versions, this one running)
     # the shared modules, in program/scripts/ as in the source tree (runtime.py puts the folder on
     # sys.path): the A10 marker table and the building identity rule
     # are shared with CI, and the rows the editors judge a proposal by before they send are CI's own
@@ -104,7 +104,7 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
                 "issue_stage/issue_screen.py", "issue_stage/issue_showing.py", "proposer/__init__.py", "proposer/propose.py",
                 "proposer/proposal_sender.py", "proposer/proposal_status.py"):
         entries.append((repo_root / "kit" / rel, f"{LIB}/kit/{rel}", PLAIN))
-    # the per-user launchers the installer copies into place (citygml.sh keeps its execute bit)
+    # the per-user launchers the hub copies into the tools folder (citygml.sh keeps its execute bit)
     entries.append((repo_root / "install" / "release" / "citygml.sh", f"{LIB}/citygml.sh", EXEC))
     entries.append((repo_root / "install" / "release" / "citygml.ps1", f"{LIB}/citygml.ps1", PLAIN))
     for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):

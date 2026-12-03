@@ -66,7 +66,7 @@ def smoke(program: pathlib.Path, flavor: str, git_smoke=None) -> None:
             raise RuntimeError(f"hub does not use the bundled MinGit: {hub.runtime.git_exe()}")
         if not hub.runtime.python_bundled() or pathlib.Path(hub.runtime.python_exe()).resolve().parent != (program / "PythonPortable").resolve():
             raise RuntimeError(f"hub does not use the bundled PythonPortable: {hub.runtime.python_exe()}")
-        if hub.Hub(pathlib.Path(git_smoke), hub.Session())._git("rev-parse", "--is-inside-work-tree") != "true":
+        if hub.runtime.git(pathlib.Path(git_smoke), "rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
             raise RuntimeError("hub cannot read a repository with the bundled MinGit")
 
 

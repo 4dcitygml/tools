@@ -80,8 +80,7 @@ class TestWhenTheHubWarms(unittest.TestCase):
         s = hub_session.Session.__new__(hub_session.Session)
         s.hub_class, s.account, s.updates = mock.Mock(), mock.Mock(), mock.Mock()
         runtime = hub_session.runtime
-        with mock.patch.object(hub_session.git_sync, "origin_to_city"), \
-                mock.patch.object(runtime, "upstream_url", return_value=None), \
+        with mock.patch.object(runtime, "upstream_url", return_value=None), \
                 mock.patch.object(runtime, "clone_city", return_value=None), \
                 mock.patch.object(runtime, "remember_clone"):
             opened = s.open_clone(Path("x"), sync=False)

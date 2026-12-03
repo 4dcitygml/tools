@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support import REPO_ROOT, TOKYO, TempHome, accounts, load_app, runtime
+from tests.support import REPO_ROOT, SAMPLE_CITY, TempHome, accounts, load_app, runtime
 
 DOC = (REPO_ROOT / "docs" / "client-runtime-contract.md").read_text(encoding="utf-8")
 hub = load_app("rt_hub", "tools/hub/app.py")
@@ -35,7 +35,7 @@ class TestDocumentedChannels(unittest.TestCase):
     def test_files_ports_and_endpoints(self):
         for token in ("~/.citygml_attr_editor.json", "citygml-hub/<hub-vX.Y.Z>/program/hub.py",
                       "`8760`", "`/attr/`", "`/tex/`", "`GET /api/status`",
-                      "`GET /api/update`", "`POST /api/update/fetch`", "`POST /api/shortcut`",
+                      "`GET /api/update`", "`POST /api/update/fetch`",
                       "citygml-hub-<ver>-macos.zip", "citygml-hub-<ver>-windows-full.zip", "`min_hub`",
                       "`runtime.py`"):
             self.assertIn(token, DOC, token)
@@ -55,8 +55,6 @@ class TestDocumentedChannels(unittest.TestCase):
                      "read_config", "update_config", "git_exe", "git_args", "github_api", "upstream_url",
                      "min_hub", "below_min_hub", "require_min_hub", "latest_hub_release", "releases_api", "UpdateManager"):
             self.assertTrue(callable(getattr(runtime, name, None)), name)
-        for name in ("running_hub_for", "create_city_shortcut"):
-            self.assertTrue(callable(getattr(hub, name, None)), name)
 
     def test_shared_modules_and_launchers_exist(self):
         for rel in ("tools/git_sync.py", "tools/shortcuts.py", "scripts/pr_markers.py", "scripts/building_identity.py",
@@ -95,24 +93,24 @@ class TestSharedSettingsFile(unittest.TestCase):
 
     def test_every_writer_keeps_the_other_writers_keys(self):
         accounts.save_account("tester", "tok", 1)
-        accounts.bind_city_login(TOKYO, "tester")                         # the hub's account screen
-        runtime.save_config({"repo": "/x/tokyo", "lang": "ja"})          # the editor after its own setup
-        runtime.remember_clone(TOKYO, "/x/tokyo")                         # the hub at the next start
+        accounts.bind_city_login(SAMPLE_CITY, "tester")                         # the hub's account screen
+        runtime.save_config({"repo": "/x/sample-city", "lang": "ja"})          # the editor after its own setup
+        runtime.remember_clone(SAMPLE_CITY, "/x/sample-city")                         # the hub at the next start
         cfg = runtime.read_config()
-        self.assertEqual((cfg["cities"][TOKYO]["login"], cfg["cities"][TOKYO]["repo"], cfg["lang"]),
-                         ("tester", "/x/tokyo", "ja"))
+        self.assertEqual((cfg["cities"][SAMPLE_CITY]["login"], cfg["cities"][SAMPLE_CITY]["repo"], cfg["lang"]),
+                         ("tester", "/x/sample-city", "ja"))
         runtime.save_config({"repo": "/x/munich"})
-        self.assertEqual(runtime.read_config()["cities"][TOKYO]["login"], "tester")   # nothing dropped
+        self.assertEqual(runtime.read_config()["cities"][SAMPLE_CITY]["login"], "tester")   # nothing dropped
 
     def test_documented_example_round_trips(self):
         example = json.loads(DOC[DOC.index("```json") + 7:DOC.index("```", DOC.index("```json") + 7)]
                              .replace("/…/", "/tmp/").replace("2026-09-06T…", "2026-09-06T00:00:00+0000"))
-        self.assertEqual(set(example), {"repo", "lang", "cities", "legacyReviewed"})
+        self.assertEqual(set(example), {"lang", "cities"})
         self.assertEqual(set(next(iter(example["cities"].values()))), {"repo", "last_used", "login"})
 
     def test_write_failure_never_raises(self):
         runtime.config_path().mkdir()                                     # a directory where the file should be
-        runtime.save_config({"repo": "C:/data/sample-tokyo-station"})    # write_text would raise OSError
+        runtime.save_config({"repo": "C:/data/sample-city"})    # write_text would raise OSError
 
 
 class TestStatusShape(unittest.TestCase):

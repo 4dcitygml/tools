@@ -35,13 +35,18 @@ on:
   pull_request:
     paths:
       # everything the zip carries or that builds it (hub-v1.3.1: runtime.py and the
-      # other shared modules were missing here, so a hotfix to them had no PR build)
+      # other shared modules were missing here, so a hotfix to them had no PR build);
+      # tests/test_workflow_lint.py checks this list against scripts/build_bundle.py
       - '.github/workflows/release-hub.yml'
       - '.github/workflows/release-publish.yml'
       - 'tools/**'
       - 'scripts/**'
       - 'kit/**'
       - 'install/**'
+      - 'dialects/**'
+      - 'schemas/**'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
     inputs:
@@ -173,6 +178,40 @@ jobs:
           $smoke = Join-Path $env:RUNNER_TEMP "mingit-smoke\work"
           & $py scripts\verify_bundle.py $zip --flavor windows --git-smoke $smoke
           if ($LASTEXITCODE -ne 0) { throw "verification under the bundled Python failed" }
+      - name: Exercise older.py's Windows commands for real on throwaway items (bundled Python, no network)
+        # The process listing (Win32_Process, base64 command lines, parent PIDs) finds a stand-in python started from a
+        # fake <tools>/citygml-hub/hub-v0.0.1/program/hub.py, end() ends it, and to_trash moves that fake older version
+        # folder to the Recycle Bin. Everything lives under RUNNER_TEMP; nothing asks GitHub.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $unpacked = Join-Path $env:RUNNER_TEMP "older-bundle"
+          Expand-Archive -Path "${{ steps.build.outputs.path }}" -DestinationPath $unpacked -Force
+          $prog = Join-Path $unpacked "citygml-hub\program"
+          $env:CITYGML_TOOLS_DIR = Join-Path $env:RUNNER_TEMP "older-tools"
+          $env:CITYGML_HUB_TAG = "hub-v99.9.9"
+          $check = Join-Path $env:RUNNER_TEMP "older-check.py"
+          Set-Content -Encoding utf8 -Path $check -Value @'
+          import os, pathlib, subprocess, sys
+          sys.path.insert(0, sys.argv[1])
+          import older
+          fake = pathlib.Path(os.environ["CITYGML_TOOLS_DIR"]) / "citygml-hub" / "hub-v0.0.1"
+          (fake / "program").mkdir(parents=True)
+          (fake / "program" / "hub.py").write_text("import time\ntime.sleep(300)\n", encoding="utf-8")
+          child = subprocess.Popen([sys.executable, str(fake / "program" / "hub.py")])
+          listed = older.processes()
+          found = [(pid, ppid, older.version_of(line)) for pid, ppid, line in listed or [] if pid == child.pid]
+          if found != [(child.pid, os.getpid(), "hub-v0.0.1")]:
+              sys.exit(f"the listing did not find the stand-in {child.pid} as hub-v0.0.1 under {os.getpid()}: {found}")
+          if older.end({child.pid: "hub-v0.0.1"}) != [child.pid]:
+              sys.exit(f"end() did not end the stand-in {child.pid}")
+          child.wait(timeout=30)
+          if not older.to_trash(fake) or fake.exists():
+              sys.exit(f"to_trash did not move {fake} to the Recycle Bin")
+          print("older.py on Windows OK: listed, ended, moved to the Recycle Bin")
+          '@
+          & (Join-Path $prog "PythonPortable\python.exe") $check $prog
+          if ($LASTEXITCODE -ne 0) { throw "older.py's Windows commands failed" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         # On PRs, only assemble and verify. Do not depend on artifact storage quota.
         if: github.event_name != 'pull_request'
@@ -180,9 +219,14 @@ jobs:
           name: hub-windows
           path: ${{ steps.build.outputs.path }}
       - name: Test the Windows installer (install/release/citygml.ps1) and the bootstrap against the built zip
+        id: installer
         # Runs the per-user launcher the way a resident's PowerShell 5.1 would, with the
-        # test hooks pointing at this build instead of the GitHub API / download:
-        # first run installs into a versioned folder, second run starts it without network.
+        # test hooks pointing at this build instead of the GitHub API / download, and its loop for real:
+        # the zip's program/hub.py is replaced by tests/fixtures/stand_in_hub.py (it prints
+        # STAND-IN <tag> <arguments>), run by the bundled Python. First run installs into a versioned
+        # folder, second run starts it without network; exit code 75 starts the newer copy; the city's
+        # Start menu entry made by shortcuts.create_windows_shortcut is read back and run (the launcher copy as a
+        # scriptblock with -FromCopy: it starts what is installed and does not look for a newer release).
         shell: powershell
         working-directory: tools/hub/dist
         run: |
@@ -194,7 +238,13 @@ jobs:
           # be above the installer's hub-v1.2.0 floor, or the second run would try to fetch a newer one.
           if ($ver -notmatch '^v\d+\.\d+\.\d+$') { $ver = "v99.0.0" }
           $assetName = "citygml-hub-$ver-windows-full.zip"
-          $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content -Encoding ascii -Path $env:GITHUB_OUTPUT -Value "ver=$ver"   # the one-line command steps below expect this tag
+          # the same zip with the stand-in hub (no request to GitHub, no hub started)
+          $standIn = Join-Path $env:RUNNER_TEMP "stand-in-$assetName"
+          python "..\..\..\tests\fixtures\stand_in_hub.py" --make-zip $zip.FullName $standIn
+          if ($LASTEXITCODE -ne 0) { throw "the stand-in zip was not made" }
+          Add-Content -Encoding ascii -Path $env:GITHUB_OUTPUT -Value "asset=$standIn"   # the one-line command step below installs it too
+          $sha = (Get-FileHash $standIn -Algorithm SHA256).Hash.ToLowerInvariant()
           # GitHub's latest release: one object
           $rel = @{ tag_name = "hub-$ver"; draft = $false; prerelease = $false; html_url = "x";
                     assets = @(@{ name = $assetName; browser_download_url = "u"; digest = "sha256:$sha" }) }
@@ -202,25 +252,32 @@ jobs:
           ConvertTo-Json -InputObject $rel -Depth 5 | Set-Content -Encoding UTF8 $json
           $env:CITYGML_TOOLS_DIR = Join-Path $env:RUNNER_TEMP "citygml-tools"
           $env:CITYGML_RELEASES_JSON = $json
-          $env:CITYGML_ASSET_FILE = $zip.FullName
-          $env:CITYGML_NO_EXEC = "1"
+          $env:CITYGML_ASSET_FILE = $standIn
           $script = Resolve-Path "..\..\..\install\release\citygml.ps1"
           $boot = Resolve-Path "..\..\..\install\citygml.ps1"   # the one-line command's bootstrap (install-v1)
           # The child's stderr must not become a terminating error here; judge by exit code and output.
           $ErrorActionPreference = "Continue"
           $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script "4dcitygml/sample-newyork-station" 2>&1 | Out-String
           Write-Host $out
-          if ($LASTEXITCODE -ne 0 -or $out -notmatch "EXEC hub-$ver 4dcitygml/sample-newyork-station") { throw "installer first run failed" }
+          if ($LASTEXITCODE -ne 0 -or -not $out.Contains("STAND-IN hub-$ver --city 4dcitygml/sample-newyork-station")) { throw "installer first run failed" }
           if (-not (Test-Path (Join-Path $env:CITYGML_TOOLS_DIR "citygml-hub\hub-$ver\program\PythonPortable\python.exe"))) { throw "installed layout missing bundled Python" }
           Remove-Item Env:CITYGML_RELEASES_JSON; Remove-Item Env:CITYGML_ASSET_FILE
           $out2 = & powershell -NoProfile -ExecutionPolicy Bypass -File $script "4dcitygml/sample-newyork-station" 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or $out2 -notmatch "EXEC hub-$ver") { Write-Host $out2; throw "installer second run (no network) failed" }
+          if ($LASTEXITCODE -ne 0 -or -not $out2.Contains("STAND-IN hub-$ver --city")) { Write-Host $out2; throw "installer second run (no network) failed" }
           # the hub's "Get it now" = the launcher's fetch mode (the way runtime.fetch_latest_hub calls it):
           # with the hooks pointing at this build it installs (already there) and prints the tag
-          $env:CITYGML_RELEASES_JSON = $json; $env:CITYGML_ASSET_FILE = $zip.FullName
+          $env:CITYGML_RELEASES_JSON = $json; $env:CITYGML_ASSET_FILE = $standIn
           $out3 = & powershell -NoProfile -ExecutionPolicy Bypass -File $script -FetchLatest 2>&1 | Out-String
           $tag = ($out3.Trim() -split "`r?`n")[-1]
           if ($LASTEXITCODE -ne 0 -or $tag -ne "hub-$ver") { Write-Host $out3; throw "fetch mode failed (last line '$tag')" }
+          # ...and a failed fetch ends with 1 and the finished sentence as stderr's last line (what fetch_latest_hub shows);
+          # Start-Process keeps stderr raw, as Python's subprocess reads it (no PowerShell error record around it)
+          $env:CITYGML_RELEASES_JSON = Join-Path $env:RUNNER_TEMP "no-such-releases.json"
+          $errFile = Join-Path $env:RUNNER_TEMP "fetch-stderr.txt"
+          $p = Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -FetchLatest" -NoNewWindow -Wait -PassThru -RedirectStandardError $errFile -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP "fetch-stdout.txt")
+          $last = @(@(Get-Content $errFile) | Where-Object { $_.Trim() })[-1]   # @( ) again: one line alone would be a string, and [-1] its last character
+          if ($p.ExitCode -ne 1 -or $last -ne "Could not reach GitHub to look up the latest version. Check the internet connection and try again.") { Get-Content $errFile | Write-Host; throw "failed fetch mode: exit $($p.ExitCode), last stderr line '$last'" }
+          $env:CITYGML_RELEASES_JSON = $json
           # the one-line command run again (script text, no file behind it, as [scriptblock]::Create((irm …)) runs it):
           # a newer release is published (same zip under a higher name) → it is installed next to the old one and started
           $ver2 = "v99.1.0"
@@ -230,22 +287,105 @@ jobs:
           ConvertTo-Json -InputObject $rel2 -Depth 5 | Set-Content -Encoding UTF8 $json2
           $env:CITYGML_RELEASES_JSON = $json2
           $out4 = & powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Get-Content -Raw '$script'))) 4dcitygml/sample-newyork-station" 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or $out4 -notmatch "Updated the editing tools: hub-$ver2 installed next to hub-$ver" -or $out4 -notmatch "EXEC hub-$ver2 4dcitygml/sample-newyork-station") { Write-Host $out4; throw "one-line command run again did not update" }
+          if ($LASTEXITCODE -ne 0 -or $out4 -notmatch "Updated the editing tools: hub-$ver2 installed next to hub-$ver" -or -not $out4.Contains("STAND-IN hub-$ver2 --city 4dcitygml/sample-newyork-station")) { Write-Host $out4; throw "one-line command run again did not update" }
           if (-not (Test-Path (Join-Path $env:CITYGML_TOOLS_DIR "citygml-hub\hub-$ver\program\hub.py"))) { throw "the previous version was not left in place" }
           # the README's one-line command through the bootstrap: it fetches this installer (here a local file) and runs it
           $env:CITYGML_INSTALLER_URL = $script.Path
           $out6 = & powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Get-Content -Raw '$boot'))) 4dcitygml/sample-newyork-station" 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or $out6 -notmatch "up to date \(hub-$ver2\)" -or $out6 -notmatch "EXEC hub-$ver2 4dcitygml/sample-newyork-station") { Write-Host $out6; throw "the bootstrap did not run the installer" }
+          if ($LASTEXITCODE -ne 0 -or $out6 -notmatch "up to date \(hub-$ver2\)" -or -not $out6.Contains("STAND-IN hub-$ver2 --city 4dcitygml/sample-newyork-station")) { Write-Host $out6; throw "the bootstrap did not run the installer" }
           Remove-Item Env:CITYGML_INSTALLER_URL
           # …and offline, the one-line command starts what is installed instead of failing
           $env:CITYGML_RELEASES_JSON = Join-Path $env:RUNNER_TEMP "no-such-releases.json"
           $out5 = & powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Get-Content -Raw '$script'))) 4dcitygml/sample-newyork-station" 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or $out5 -notmatch "Could not check for a newer version; starting the installed hub-$ver2" -or $out5 -notmatch "EXEC hub-$ver2") { Write-Host $out5; throw "one-line command offline did not start the installed version" }
-          Write-Host "installer OK: first run installed hub-$ver, second run started it without network, fetch mode answers hub-$ver, one-line command updated to hub-$ver2, the bootstrap runs it, and it starts offline"
+          if ($LASTEXITCODE -ne 0 -or $out5 -notmatch "Could not check for a newer version; starting the installed hub-$ver2" -or -not $out5.Contains("STAND-IN hub-$ver2 --city")) { Write-Host $out5; throw "one-line command offline did not start the installed version" }
+          # the loop: the stand-in ends with 75 after copying its version folder to a newer tag, the launcher starts that one
+          $ver3 = "v99.2.0"
+          Set-Content -Encoding ascii -Path (Join-Path $env:CITYGML_TOOLS_DIR "citygml-hub\restart-once") -Value "hub-$ver3 75"
+          $out7 = & powershell -NoProfile -ExecutionPolicy Bypass -File $script "4dcitygml/sample-newyork-station" 2>&1 | Out-String
+          $runs = @($out7 -split "`r?`n" | Where-Object { $_ -like "STAND-IN *" })
+          if ($LASTEXITCODE -ne 0 -or ($runs -join "|") -ne "STAND-IN hub-$ver2 --city 4dcitygml/sample-newyork-station|STAND-IN hub-$ver3 --city 4dcitygml/sample-newyork-station") { Write-Host $out7; throw "exit code 75 did not start the newer version" }
+          # the city's Start menu entry, made by the installed program (shortcuts.ensure_launcher writes the launcher copy
+          # first: the launchers no longer copy themselves), read back through WScript.Shell and run
+          $prog = Join-Path $env:CITYGML_TOOLS_DIR "citygml-hub\hub-$ver3\program"
+          $menu = Join-Path $env:RUNNER_TEMP "start-menu"
+          New-Item -ItemType Directory -Force $menu | Out-Null
+          $lnk = (& "$prog\PythonPortable\python.exe" -c "import sys, pathlib; sys.path.insert(0, sys.argv[1]); import shortcuts; shortcuts.ensure_launcher(); print(shortcuts.create_windows_shortcut(pathlib.Path(sys.argv[2]), 'Sample City', '4dcitygml/sample-newyork-station'))" $prog $menu | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $lnk)) { throw "no Start menu entry was made ($lnk)" }
+          $entry = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+          Write-Host "Start menu entry: $($entry.TargetPath) $($entry.Arguments)"
+          # the entry runs the launcher copy's text as a scriptblock (a policy on script files does not block it), as a start from the file
+          if ($entry.TargetPath -notlike "*\powershell.exe" -or $entry.Arguments -like "*-File *" -or -not $entry.Arguments.Contains("[scriptblock]::Create((Get-Content -Raw -LiteralPath ") -or -not $entry.Arguments.Contains("'4dcitygml/sample-newyork-station' -FromCopy")) { throw "the Start menu entry does not run the hand-over command" }
+          $lnkOut = Join-Path $env:RUNNER_TEMP "start-menu-run.txt"
+          $run = Start-Process -FilePath $entry.TargetPath -ArgumentList $entry.Arguments -WorkingDirectory $entry.WorkingDirectory -NoNewWindow -Wait -PassThru -RedirectStandardOutput $lnkOut -RedirectStandardError "$lnkOut.err"
+          $said = Get-Content -Raw $lnkOut
+          if ($run.ExitCode -ne 0 -or -not $said.Contains("STAND-IN hub-$ver3 --city 4dcitygml/sample-newyork-station") -or $said.Contains("Could not check for a newer version")) { Write-Host $said; Get-Content "$lnkOut.err" | Write-Host; throw "the Start menu entry did not start the installed version" }
+          Write-Host "installer OK: first run installed hub-$ver, second run started it without network, fetch mode answers hub-$ver, one-line command updated to hub-$ver2, the bootstrap runs it, it starts offline, exit code 75 starts hub-$ver3, and the Start menu entry starts it"
+      - name: Test the README's one-line command as pasted into Command Prompt and into Windows PowerShell 5.1
+        # One step: a process started in one step is not relied on to outlive it. The one-line command
+        # reads the bootstrap with irm from a URL; here that URL is this checkout's install/ folder,
+        # served on 127.0.0.1 (port chosen by the system) with .ps1 as text/plain; charset=utf-8 (what
+        # raw.githubusercontent.com answers), so the bootstrap and the installer arrive over HTTP and no
+        # request leaves the runner. tests/test_windows_commands.py ties both command lines below to
+        # install/citygml.ps1's header (only the URL and the city differ). The release answer and the zip
+        # are the installer step's (this build with the stand-in hub.py), so no hub starts.
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.installer.outputs.ver }}"
+          $serverPy = Join-Path $env:RUNNER_TEMP "serve-install.py"
+          Set-Content -Encoding ascii -Path $serverPy -Value @'
+          import functools, http.server, sys
+          handler = http.server.SimpleHTTPRequestHandler
+          handler.extensions_map = {**handler.extensions_map, ".ps1": "text/plain; charset=utf-8"}
+          server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(handler, directory=sys.argv[1]))
+          print(server.server_address[1], flush=True)
+          server.serve_forever()
+          '@
+          $log = Join-Path $env:RUNNER_TEMP "serve-install.log"
+          $server = Start-Process python -ArgumentList "-u", "`"$serverPy`"", "`"$((Resolve-Path install).Path)`"" -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+          try {
+            $port = $null
+            for ($i = 0; $i -lt 300 -and -not $port; $i++) {
+              if ($server.HasExited) { Get-Content "$log.err" -ErrorAction SilentlyContinue | Write-Host; throw "the loopback server for install/ exited (code $($server.ExitCode))" }
+              if ((Test-Path $log) -and ((Get-Content -Raw $log) -match "^(\d+)")) { $port = $Matches[1] } else { Start-Sleep -Milliseconds 100 }
+            }
+            if (-not $port) { throw "the loopback server for install/ did not report its port within 30 seconds" }
+            $base = "http://127.0.0.1:$port"
+            $probe = Invoke-WebRequest -UseBasicParsing "$base/citygml.ps1"
+            if ($probe.Headers["Content-Type"] -ne "text/plain; charset=utf-8") { throw "install/citygml.ps1 served as '$($probe.Headers["Content-Type"])', not text/plain; charset=utf-8" }
+            $env:CITYGML_RELEASES_JSON = Join-Path $env:RUNNER_TEMP "releases.json"
+            $env:CITYGML_ASSET_FILE = "${{ steps.installer.outputs.asset }}"
+            $env:CITYGML_INSTALLER_URL = "$base/release/citygml.ps1"
+            $expected = "STAND-IN hub-$ver --city 4dcitygml/sample-newyork-station"
+            # The child's stderr must not become a terminating error here; judge by exit code and output.
+            $ErrorActionPreference = "Continue"
+            # Command Prompt: the command line alone in a .cmd file, run the way `shell: cmd` steps run
+            # (the line holds no % ! ^, so a batch file and an interactive prompt read it alike).
+            $env:CITYGML_TOOLS_DIR = Join-Path $env:RUNNER_TEMP "citygml-tools-cmd"
+            $cmdFile = Join-Path $env:RUNNER_TEMP "one-line.cmd"
+            Set-Content -Encoding ascii -Path $cmdFile -Value @"
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm $base/citygml.ps1))) 4dcitygml/sample-newyork-station"
+          "@
+            $outC = cmd.exe /d /c $cmdFile 2>&1 | Out-String
+            $rcC = $LASTEXITCODE
+            Write-Host $outC
+            if ($rcC -ne 0) { throw "the one-line command failed in cmd.exe with exit code $rcC" }
+            if (-not $outC.Contains($expected)) { throw "the one-line command in cmd.exe printed no '$expected'" }
+            # Windows PowerShell 5.1: the same line typed at its prompt
+            $env:CITYGML_TOOLS_DIR = Join-Path $env:RUNNER_TEMP "citygml-tools-powershell"
+            $outP = powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm $base/citygml.ps1))) 4dcitygml/sample-newyork-station" 2>&1 | Out-String
+            $rcP = $LASTEXITCODE
+            Write-Host $outP
+            if ($rcP -ne 0) { throw "the one-line command failed in Windows PowerShell with exit code $rcP" }
+            if (-not $outP.Contains($expected)) { throw "the one-line command in Windows PowerShell printed no '$expected'" }
+            Write-Host "one-line command OK in cmd.exe and in Windows PowerShell: hub-$ver"
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
 
   macos-zip:
     # M1: a zip that bundles no binaries and uses the CLT python3 + git (no signing needed).
-    # program/citygml.sh is stored with the execute bit set (the installer copies it into place).
+    # program/citygml.sh is stored with the execute bit set (the hub copies it into the tools folder).
     needs: validate-release
     runs-on: ubuntu-latest
     steps:
@@ -270,12 +410,15 @@ jobs:
           path: ${{ steps.build.outputs.path }}
       - name: Test the macOS installer (install/release/citygml.sh) and the bootstrap against the built zip
         # Same idea as the Windows step: the per-user launcher with the test hooks
-        # (fake releases payload + local asset) — first run installs, second run needs no network.
+        # (fake releases payload + local asset) — first run installs, second run needs no network; the
+        # zip's program/hub.py is replaced by tests/fixtures/stand_in_hub.py, so the launcher's loop really runs.
         shell: bash
         run: |
           set -euo pipefail
-          zip="${{ steps.build.outputs.path }}"
-          ver="${zip##*/citygml-hub-}"; ver="${ver%-macos.zip}"
+          built="${{ steps.build.outputs.path }}"
+          ver="${built##*/citygml-hub-}"; ver="${ver%-macos.zip}"
+          zip="$RUNNER_TEMP/stand-in.zip"
+          python3 tests/fixtures/stand_in_hub.py --make-zip "$built" "$zip"
           # PR builds are versioned "dev"; present the file under a contract-shaped name above
           # the installer's hub-v1.2.0 floor (else the second run would try to fetch a newer one).
           [[ "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || ver="v99.0.0"
@@ -287,23 +430,24 @@ jobs:
                             "assets": [{"name": f"citygml-hub-{ver}-macos.zip", "browser_download_url": "u", "digest": f"sha256:{sha}"}]}))
           PY
           export CITYGML_TOOLS_DIR="$RUNNER_TEMP/citygml-tools" CITYGML_RELEASES_JSON="$RUNNER_TEMP/releases.json" \
-                 CITYGML_ASSET_FILE="$zip" CITYGML_NO_EXEC=1
+                 CITYGML_ASSET_FILE="$zip"
           out="$(bash install/release/citygml.sh 4dcitygml/sample-newyork-station)"
-          echo "$out"; grep -q "EXEC hub-$ver 4dcitygml/sample-newyork-station" <<<"$out"
+          echo "$out"; grep -qF "STAND-IN hub-$ver --city 4dcitygml/sample-newyork-station" <<<"$out"
           test -f "$CITYGML_TOOLS_DIR/citygml-hub/hub-$ver/program/hub.py"
           test -x "$CITYGML_TOOLS_DIR/citygml-hub/hub-$ver/program/citygml.sh"
           # the README's one-line command through the bootstrap (install-v1): it fetches this installer and runs it
           boot="$(CITYGML_INSTALLER_URL="file://$PWD/install/release/citygml.sh" bash -c "$(cat install/citygml.sh)" -- 4dcitygml/sample-newyork-station)"
-          grep -q "up to date (hub-$ver)" <<<"$boot" && grep -q "EXEC hub-$ver 4dcitygml/sample-newyork-station" <<<"$boot" \
+          grep -q "up to date (hub-$ver)" <<<"$boot" && grep -qF "STAND-IN hub-$ver --city 4dcitygml/sample-newyork-station" <<<"$boot" \
             || { echo "$boot"; echo "the bootstrap did not run the installer"; exit 1; }
           unset CITYGML_RELEASES_JSON CITYGML_ASSET_FILE
           out2="$(bash install/release/citygml.sh 4dcitygml/sample-newyork-station)"
-          grep -q "EXEC hub-$ver" <<<"$out2"
+          grep -qF "STAND-IN hub-$ver --city" <<<"$out2"
           # the hub's "Get it now" = the launcher's fetch mode: the version is already installed, so it
-          # answers with the tag and downloads nothing (no releases / asset hooks are set any more)
-          out3="$(bash install/release/citygml.sh --fetch-latest 2>&1 || true)"
-          echo "$out3" | tail -n 1 | grep -q "^hub-v" || { echo "$out3"; echo "fetch mode failed"; exit 1; }
-          echo "installer OK: first run installed hub-$ver, the bootstrap runs it, second run started it without network, fetch mode answers a tag"
+          # answers with the tag and downloads nothing. Its API call (curl) reads the latest-release
+          # answer above as a file:// URL: the same code path, no network and no rate limit.
+          out3="$(CITYGML_RELEASES_API="file://$RUNNER_TEMP/releases.json" bash install/release/citygml.sh --fetch-latest 2>&1 || true)"
+          [ "$(tail -n 1 <<<"$out3")" = "hub-$ver" ] || { echo "$out3"; echo "fetch mode failed"; exit 1; }
+          echo "installer OK: first run installed hub-$ver, the bootstrap runs it, second run started it without network, fetch mode answers hub-$ver"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         # W8: the installers travel with every hub release (the bootstrap fetches them from the latest)
         if: github.event_name != 'pull_request'

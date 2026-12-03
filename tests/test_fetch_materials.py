@@ -47,11 +47,11 @@ class FetchStaysInsideTheFolder(unittest.TestCase):
         material = schema["properties"]["materials"]["items"]["properties"]
         for bad in ("../x.zip", "a/b.zip", "a\\b.zip", ".."):
             self.assertTrue(provenance_manifest.validate(bad, material["name"]), bad)
-        self.assertEqual(provenance_manifest.validate("13100_tokyo23-ku_2020_citygml_4_2_op.zip", material["name"]), [])
+        self.assertEqual(provenance_manifest.validate("12345_example-city_2020_citygml_1_op.zip", material["name"]), [])
         member = material["members"]["items"]["properties"]["path"]
         for bad in ("../x.gml", "a/../../x.gml", "/etc/x", "a\\b.gml", "C:x.gml"):
             self.assertTrue(provenance_manifest.validate(bad, member), bad)
-        self.assertEqual(provenance_manifest.validate("13100_tokyo23-ku_2020_citygml_4_2_op/udx/bldg/a_op.gml", member), [])
+        self.assertEqual(provenance_manifest.validate("12345_example-city_2020_citygml_1_op/udx/bldg/a_op.gml", member), [])
 
     def test_every_manifest_is_checked_before_anything_is_fetched(self):
         # before: only semantic-correction validated first; fetch_materials took any JSON

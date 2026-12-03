@@ -1,6 +1,6 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""The building chooser (NOTES-v3.2.0 item 38, shape B): one page with the map, opened from the hub; its one output is
+"""The building chooser: one page with the map, opened from the hub; its one output is
 a building reference handed to a tool as `<tool url>?tile=<code>&bid=<gml:id>`. It knows no tool: the hub hands it the
 tools and the data owner, so the map side can be changed alone."""
 from __future__ import annotations

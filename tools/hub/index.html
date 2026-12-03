@@ -99,8 +99,6 @@
     <div id="updateText"></div>
     <div id="updateActions" style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"></div>
   </section>
-  <section id="olderHub" class="warnbox" hidden style="margin-bottom:12px"></section>
-  <section id="olderResult" class="warnbox" hidden style="margin-bottom:12px"></section>
   <section id="welcome" hidden>
     <h2 data-i18n="hub.welcome_title">🎉 Ready to go — what to do first</h2>
     <p data-i18n="hub.welcome_body">In the "Tools" section below, first press the green "Open" button of "Choose a building". The map opens in a new tab: pick a building there, then open it in a tool. You can leave this hub tab open.</p>
@@ -190,10 +188,9 @@ async function loadStatus() {
     `<div><span class="k">${t('hub.stat_git_user')}</span>${esc(s.gitUser || t('hub.stat_unset'))} &lt;${esc(s.gitEmail || '')}&gt;</div>` +
     `<div><span class="k">GitHub</span>${g.login ? `✅ ${t('hub.stat_connected_user', { login: esc(g.login) })}` : t('hub.stat_disconnected')}</div>` +
     renderSyncLine(s.sync) +
-    (s.hubTag ? `<div><span class="k">${t('hub.stat_version')}</span>${esc(s.hubTag)} · <a href="#" onclick="makeShortcut();return false">${t('hub.shortcut_make')}</a><span id="shortcutResult"></span></div>` : '') +
+    (s.hubTag ? `<div><span class="k">${t('hub.stat_version')}</span>${esc(s.hubTag)}</div>` : '') +
     `<div><a href="#" onclick="stopTools();return false">${t('hub.stop')}</a></div>`;
   renderGhWarn(g, s.account);
-  renderOlder(s.older);
   // problems and suggestions are written on GitHub, in the city's own issue forms
   if (s.issuesUrl) { $('feedbackOpen').href = s.issuesUrl; $('feedbackOpen').hidden = false; }
   if (s.sync && (s.sync.state === 'pending')) setTimeout(loadStatus, 3000);
@@ -219,7 +216,7 @@ function renderSyncLine(sync) {
   return `<div><span class="k">${t('hub.stat_data')}</span>${text}</div>`;
 }
 
-// Tool updates: announced only; downloaded on request; applied at the next start.
+// Tool updates: announced only; downloaded on request; started by the Restart button (or the next start).
 let updateDismissed = false;
 async function loadUpdate(opened) {      // opened: the page was opened or reloaded (the server checks again after a while)
   if (toolRestarting) return;            // restartTools has the band
@@ -249,23 +246,6 @@ async function loadUpdate(opened) {      // opened: the page was opened or reloa
   if (f.state !== 'running' && !blocked) actions += `<button onclick="updateDismissed=true;loadUpdate()">${t('hub.update_later')}</button>`;
   $('updateText').innerHTML = text.trim(); $('updateActions').innerHTML = actions; box.hidden = false;
   if (f.state === 'running') setTimeout(loadUpdate, 2000);
-}
-// An older version of the tools still serving this city (found at this start): offered to be closed
-function renderOlder(o) {
-  const box = $('olderHub');
-  if (!o) { box.hidden = true; return; }
-  box.innerHTML = `${t('hub.older_running', { tag: esc(o.tag || '?'), url: esc(o.url) })}
-    <div style="margin-top:6px"><button onclick="closeOlder()">${t('hub.older_close')}</button></div>`;
-  box.hidden = false;
-}
-async function closeOlder() {
-  const o = (await api('/api/status')).older; if (!o) return loadStatus();
-  if (!confirm(t('hub.older_confirm', { tag: o.tag || '?' }))) return;
-  const box = $('olderResult');
-  try { box.innerHTML = ((await api('/api/older/close', {})).lines || []).map(esc).join('<br>'); }
-  catch (e) { box.textContent = e.message; }
-  box.hidden = !box.innerHTML;
-  loadStatus();
 }
 async function stopTools() {      // the server answers, then ends; the heartbeat (common.js) then says the tool has stopped
   if (!confirm(t('hub.stop_confirm'))) return;

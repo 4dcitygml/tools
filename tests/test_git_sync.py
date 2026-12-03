@@ -225,7 +225,6 @@ class TestOneGitProgram(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 gs.runtime.git(d, "status")
             self.assertEqual(gs.runtime.git_output(d, "status"), "", "git_output answers '' without git")
-            self.assertFalse(gs.origin_to_city(d, "https://github.com/city/data"), "origin_to_city changes nothing without git")
             run.assert_not_called()
 
 

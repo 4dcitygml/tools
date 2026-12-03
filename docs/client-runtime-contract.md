@@ -15,7 +15,8 @@ their own settings, clones and ports and nothing here can collide with them.
 
 Rules of change: additive only within runtime-v1 (new keys, new endpoints,
 new files). Renaming or removing anything here is runtime-v2 and needs a
-migration in the launcher.
+migration in the hub, which writes the launcher copy and tidies what older
+versions left (sections 3 and 4).
 
 ## 1. One process per clone
 
@@ -34,6 +35,7 @@ migration in the launcher.
 |---|---|
 | `CITYGML_UPSTREAM=<owner/repo>` | Which city's clone to use. Selects the clone only; a clone whose `4dcitygml.json` names another city is not adopted (the process opens its setup screen instead). |
 | `CITYGML_HUB_TAG=<hub-vX.Y.Z>` | The version being started (the launcher passes the folder name). Used for the update banner and `min_hub`. |
+| `--city <owner/repo>` | The city the launcher started (the launchers pass it). A later start finds this hub by it in the process list (section 4). |
 | `--repo <path>` | Explicit clone (developers). Wins over the environment. |
 | `--port <n>` | Preferred port. If taken by another city's process, the next free port (+2 steps) is used. |
 | `--no-browser` | Do not open the browser. |
@@ -50,7 +52,7 @@ own screen — never through the GitHub CLI.
 
 Test hooks (never set by launchers in normal use): `CITYGML_TOOLS_DIR`,
 `CITYGML_RELEASES_JSON`, `CITYGML_RELEASES_API`, `CITYGML_ASSET_FILE`,
-`CITYGML_NO_EXEC`, `CITYGML_INSTALLER_URL` (the installer the bootstrap runs), `CITYGML_TOOLS_REPO` (the repository
+`CITYGML_INSTALLER_URL` (the installer the bootstrap runs), `CITYGML_TOOLS_REPO` (the repository
 that publishes the releases and the launcher, default `4dcitygml/tools`; the
 same name the city workflows and the manifest scripts read);
 `CITYGML_OAUTH_CLIENT_ID` (development).
@@ -59,32 +61,35 @@ same name the city workflows and the manifest scripts read);
 
 ```
 ~/Documents/citygml-tools/                     (Windows: %USERPROFILE%\Documents\citygml-tools\)
-  citygml.sh | citygml.ps1                     per-user launcher (copied from the bundle / the latest hub release)
-  <City name>.app | <City name>.lnk            desktop launcher, embeds the city id only
-  citygml-hub/<hub-vX.Y.Z>/program/hub.py      one folder per installed version; the newest is started
+  citygml.sh | citygml.ps1                     per-user launcher, written by the hub from its own copy when it differs
+  citygml-hub/<hub-vX.Y.Z>/program/hub.py      one folder per installed version; the newest is started,
+                                               older ones go to the trash once a newer one serves
   <temp>/citygml-hub-stage*                    transient, one per run (D-5-3), while the launcher verifies a download
 ~/Documents/CityGML Data (<repo name>)/        the city clone (one per city)
 ~/.citygml_attr_editor.json                    shared settings (below)
 ~/.citygml/auth/<login>.json                   one GitHub connection per account (token, id; 0600)
 ~/.citygml/auth/<login>.git-credentials        the same token in git-credential-store format (0600)
-~/.citygml_auth.json, ~/.citygml_git_credentials   earlier versions only; migrated / offered for removal
+~/.citygml_auth.json, ~/.citygml_git_credentials   earlier versions only; moved to the trash by the hub at start
+~/Applications/<City name>.app                 the city's app (Windows: <City name>.lnk in the Start menu's
+                                               Programs folder), registered by the hub when missing; embeds the city id only
 ```
+
+Nothing is deleted: what the hub tidies (older version folders, the sign-in files of
+earlier versions, the icons earlier hubs made on macOS) is moved to the trash.
 
 Shared settings file (`~/.citygml_attr_editor.json`):
 
 ```json
 {
-  "repo": "/…/CityGML Data (sample-munich-station)",
   "lang": "ja",
   "cities": {
     "4dcitygml/sample-munich-station": {"repo": "/…/CityGML Data (sample-munich-station)", "last_used": "2026-09-06T…", "login": "example-user"}
-  },
-  "legacyReviewed": "2026-09-07"
+  }
 }
 ```
 
-- `cities[<owner/repo>].repo` is the clone of that city; `repo` is the last
-  used clone (kept for tools that know only one clone); `lang` is the UI language.
+- `cities[<owner/repo>].repo` is the clone of that city; the last used clone is
+  the entry with the newest `last_used`; `lang` is the UI language.
 - `cities[<owner/repo>].login` is the GitHub account that city uses (hub-v1.3):
   its token comes from `~/.citygml/auth/<login>.json` (no fork: proposals go to the city itself),
   and its noreply address is written into the clone's **local** git config. A
@@ -95,8 +100,6 @@ Shared settings file (`~/.citygml_attr_editor.json`):
 - Network git commands pass `-c credential.helper=` and
   `-c credential.https://github.com.helper=store --file=<the account's .git-credentials>`;
   the token is never placed in the command line.
-- `legacyReviewed` records that the one-time hand-over screen (what earlier
-  versions left on the computer) was shown.
 - **Writers merge; they never replace the file.** Keys they do not own must survive.
   Writes are atomic (temporary file in the same folder, then rename), so a
   concurrent writer never sees a torn file. Two writers racing on the *same*
@@ -112,10 +115,12 @@ Shared settings file (`~/.citygml_attr_editor.json`):
   serves and reuses it when it is the same clone:
   `GET /api/status` → `{"repo": "<clone path>", "hubTag": …, "sync": …}`. This
   response is part of the contract.
-- Starting a second process for the same clone is avoided (the existing
-  page is opened instead) — for the same version only. A hub of another version
-  left running for the clone (an update, or hub-v1.0.x reporting no `hubTag`) is
-  named on the console and the new version starts on the next free port.
+- Before that, a start reads this user's processes from the operating system
+  (`older.tidy`). Ours from another version folder (the launcher starts the
+  newest, so an older one), for any city, are closed without asking, a line each
+  on the console; the start's own ancestors are never closed. A hub of the same
+  version already serving the same city (its `--city`) is opened instead of
+  starting a second one.
 
 ## 5. Installed code and updates
 
@@ -142,9 +147,11 @@ Shared settings file (`~/.citygml_attr_editor.json`):
   downloaded unless the user asks: the one-line command (the script arriving
   from the network, not from a file) installs the newest release when it is
   newer than what is installed, and starts what is installed when the lookup
-  fails; the desktop launcher (the copy in the tools folder) never looks for
-  updates, later versions come by the hub's *Get it now* (`POST /api/update/fetch`)
-  after the automatic check (`GET /api/update`). A new version is used from the
+  fails; the launcher copy in the tools folder (what the city's app runs) never
+  looks for updates, later versions come by the hub's *Get it now* (`POST /api/update/fetch`)
+  after the automatic check (`GET /api/update`). A new version is used after
+  *Restart* (`POST /api/restart`: the hub ends with exit code 75, the launcher's
+  loop starts the newest installed version, which opens a new tab) or from the
   next start.
   The launcher is the one place that downloads, verifies and unpacks a release:
   *Get it now* runs its fetch mode (`citygml.sh --fetch-latest` /
@@ -166,7 +173,8 @@ Shared settings file (`~/.citygml_attr_editor.json`):
 | `GET /api/status` | hub | `repo`, `branch`, `nwo`, `hubTag`, `sync.state`, `github.login` |
 | `GET /api/update` | hub | `running`, `latest`, `available`, `minHub`, `minHubOk`, `fetch.state` |
 | `POST /api/update/fetch` | hub | starts the verified download; `fetch.state` reports progress |
-| `POST /api/shortcut` | hub | creates the desktop launcher for the bound city |
+| `POST /api/restart` | hub | ends the hub with exit code 75 (after a running send); the launcher starts the newest installed version |
+| `POST /api/stop` | hub | ends the hub after its answer |
 
 ## 6b. Sharing a clone between tools
 
@@ -177,8 +185,8 @@ a tool's own work lives on branches it created (`edit/…`, `tex/…`) and no to
 touches another tool's branches; tools read data files, they never rewrite
 `4dcitygml.json`, `theme.json` or the logo. What remains is git's own
 `index.lock`: two git commands on one clone at the same instant fail for one of
-them — treat that as a retry, not an error. Desktop launchers are named after the
-city; a tool that is not the hub must use its own name for its launcher.
+them — treat that as a retry, not an error. The city's app is named after the
+city; a tool that is not the hub must use its own name for its app.
 
 ## 7. What a new core module must not do
 

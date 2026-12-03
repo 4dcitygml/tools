@@ -23,6 +23,8 @@ PYTHON_MODULES = ("pyproj",)      # needed as an importable module, not as a pro
 ONLY_ON: list = [
     ("test_city_logo.TestResolveLogo.test_symlink_escaping_root_rejected", "not-windows",
      "a symbolic link needs a privilege on Windows"),
+    ("test_hub_older.TestOurs.test_a_linked_folder_names_the_same_tools_folder_on_either_side", "not-windows",
+     "a symbolic link needs a privilege on Windows"),
     ("test_https_certificates.TestCertificateSelection.test_macos_roots_work_with_the_reported_empty_python_store",
      "macos", "reads the macOS system root bundle"),
     ("test_https_certificates.TestCertificateSelection.test_existing_roots_are_kept", "macos",
@@ -32,6 +34,7 @@ ONLY_ON: list = [
     ("test_install_launcher.TestLauncher", "macos", "the per-user launcher is the macOS one"),
     ("test_runtime_copy_files.TestTheCopiesArePrivate", "not-windows", "Windows keeps its default access rules"),
     ("test_shortcuts.TestMacApp", "macos", "a macOS .app bundle"),
+    ("test_shortcuts.TestMacLaunchRuns", "macos", "a macOS .app bundle run through open and Terminal"),
 ]
 
 PLATFORMS = {

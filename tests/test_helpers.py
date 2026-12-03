@@ -125,7 +125,7 @@ class TestSupport(unittest.TestCase):
         with serve(hub):
             self.assertEqual(runtime.github_api("/user", "tok-b"), (200, {"login": "bob", "id": 2, "type": "User"}))
             self.assertEqual(runtime.github_api("/user", "nobody")[0], 401)
-            self.assertEqual(runtime.github_api("/repos/4dcitygml/sample-tokyo-station", "tok-a")[0], 200)
+            self.assertEqual(runtime.github_api("/repos/4dcitygml/sample-city", "tok-a")[0], 200)
             self.assertEqual(runtime.github_api("/repos/4dcitygml/sample-munich-station", "tok-a")[0], 404)
             hub.down = True
             with self.assertRaises(OSError):

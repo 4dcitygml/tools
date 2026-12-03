@@ -78,7 +78,8 @@
    "tests/test_screens_http_hub.py",
    "tests/test_semantic_registry.py",
    "tests/test_split_4th_mesh.py",
-   "tests/test_val3dity_gate.py"
+   "tests/test_val3dity_gate.py",
+   "tests/test_windows_commands.py"
   ],
   [
    "kit/tests/test_gh_client.py",

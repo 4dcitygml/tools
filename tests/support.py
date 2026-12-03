@@ -73,7 +73,7 @@ def english_t(app: str) -> str:
 REAL_HOLD_AWAKE = runtime._hold_awake
 runtime._hold_awake = lambda: lambda: None
 
-TOKYO = "4dcitygml/sample-tokyo-station"
+SAMPLE_CITY = "4dcitygml/sample-city"
 MUNICH = "4dcitygml/sample-munich-station"
 
 # Everything the tools read from the environment, cleared for the duration of a test.
@@ -171,7 +171,7 @@ class TempHome:
         return False
 
 
-def make_clone(root: Path, city: str = TOKYO, origin: "str | None" = None) -> Path:
+def make_clone(root: Path, city: str = SAMPLE_CITY, origin: "str | None" = None) -> Path:
     """A minimal clone: 4dcitygml.json naming the city and one building file; a git
     repository with the given origin when origin is not None (git must be installed). The city has
     moved to v3, so the editors send to it (#99)."""
@@ -189,7 +189,7 @@ def make_clone(root: Path, city: str = TOKYO, origin: "str | None" = None) -> Pa
 USERS = (("tok-a", "alice", 1), ("tok-b", "bob", 2), ("tok-m", "mach", 3))
 
 
-def github(city: str = TOKYO, users=USERS):
+def github(city: str = SAMPLE_CITY, users=USERS):
     """The kit's in-memory GitHub (kit/tests/fake_github.py, the one fake GitHub of all the tests) holding the
     repository `city`, whose accounts are `users` (token, login, id). Its `calls` record each request as
     (method, path), `down = True` takes the connection away, a token removed from `users` is refused.
@@ -237,7 +237,7 @@ def fresh_hub(hub):
     return hub.SESSION
 
 
-def kit_fake(city: str = TOKYO, users=(("tok-a", "alice", 1),)):
+def kit_fake(city: str = SAMPLE_CITY, users=(("tok-a", "alice", 1),)):
     """github() for `city` with `users`, and a client of the kit's for a token on it: (FakeGitHub, client(token))."""
     hub = github(city, users)
     from shared.gh_client import GitHub
@@ -245,7 +245,7 @@ def kit_fake(city: str = TOKYO, users=(("tok-a", "alice", 1),)):
 
 
 @contextlib.contextmanager
-def kit_github(*repo_classes, city: str = TOKYO, users=(("tok-a", "alice", 1),)):
+def kit_github(*repo_classes, city: str = SAMPLE_CITY, users=(("tok-a", "alice", 1),)):
     """The editors' send (Repo.kit_send) against the kit's in-memory GitHub (kit_fake) for each of
     `repo_classes`; the kit's wait before the data goes in is recorded in `hub.waits`, not slept.
     Yields the FakeGitHub."""
@@ -267,7 +267,7 @@ def bind_account(city: str, login: str, token: str, user_id: int) -> None:
     accounts.bind_city_login(city, login)
 
 
-def ready_to_send(repo, city: str = TOKYO, login: str = "alice", token: str = "tok-a", user_id: int = 1) -> None:
+def ready_to_send(repo, city: str = SAMPLE_CITY, login: str = "alice", token: str = "tok-a", user_id: int = 1) -> None:
     """What the send asks for (Repo._send_blocked): the account bound to the city (its commit is given
     the account's name and noreply address; where the clone was cloned from plays no part)."""
     bind_account(city, login, token, user_id)

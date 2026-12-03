@@ -196,7 +196,7 @@ class TestTheImageAsTheRuleAsks(unittest.TestCase):
                          {img: {"width": 300, "height": 200, "quality": 87, "size": size, "bytes": tex.image_room(0)}})
 
     def test_a_replacement_names_its_images_size_beside_what_a_proposal_carries(self):
-        # NOTES-v3.2.0 19 (4): a replacement keeps the size of the image it replaces, so the page refuses a photo
+        # a replacement keeps the size of the image it replaces, so the page refuses a photo
         # on an atlas whose image is larger than a proposal carries when the photo is put on, not at the send
         img = self._textured(_jpeg(87, 300, 200))
         size = (self.repo.bldg_dir / img).stat().st_size

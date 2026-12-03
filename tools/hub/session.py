@@ -86,8 +86,6 @@ class AuthManager:
         self._chosen: "str | None" = None   # an account chosen before the city is known (setup)
         self._user = runtime.Memo()      # GitHub's answer (status, user) for a token (who)
         self._machine = runtime.Memo()
-        self._legacy: "dict | None" = None
-        self._migrated = False
 
     # ---- binding to the city ----
     @property
@@ -111,17 +109,6 @@ class AuthManager:
     def attach(self) -> None:
         """Adopt the account recorded for the session's city (at start; nothing is chosen silently)."""
         self._user.clear()
-        threading.Thread(target=self._migrate_legacy, name="citygml-auth-migrate", daemon=True).start()
-
-    def _migrate_legacy(self) -> None:
-        """Move the single token of earlier versions into an account file (needs one API call)."""
-        if self._migrated:
-            return
-        self._migrated = True
-        try:
-            accounts.migrate_legacy_token(lambda token: self.who(token, fresh=True))
-        except Exception:
-            pass
 
     def clone_opened(self) -> None:
         """A clone is served from now on: record the binding when the account was chosen
@@ -269,29 +256,8 @@ class AuthManager:
             login = ""
         return self._machine.set({"login": login} if login else None, self.MACHINE_TTL)
 
-    def legacy(self) -> dict:
-        """What earlier versions left on this computer (found once per process)."""
-        with self.lock:
-            if self._legacy is not None:
-                return self._legacy
-        found = accounts.legacy_traces()
-        with self.lock:
-            self._legacy = found
-        return found
-
-    def review_legacy(self, remove: bool) -> list:
-        """The hand-over screen was read; optionally remove what an earlier version wrote."""
-        removed = []
-        if remove:
-            removed = accounts.remove_legacy_traces()
-        accounts.acknowledge_legacy()
-        with self.lock:
-            self._legacy = None
-        return removed
-
     def state(self) -> dict:
         user = self.user() if self.login else None
-        legacy = self.legacy()
         if not self.login:
             self.machine()
         with self.lock:
@@ -308,8 +274,6 @@ class AuthManager:
                 "city": self.city,
                 "accounts": [a["login"] for a in accounts.list_accounts()],
                 "machine": self._machine.get()[1],
-                "legacy": legacy if legacy.get("any") else None,
-                "legacyReviewed": bool(accounts.is_legacy_acknowledged()),
             }
 
     # ---- a new sign-in (device flow) ----
@@ -470,11 +434,12 @@ class Session:
         Nothing is downloaded unasked."""
         root = Path(root).resolve()
         self.hub = self.hub_class(root, self)
-        git_sync.origin_to_city(root, runtime.upstream_url(root), log=print)   # an older clone may name another origin
         # the clone's own city or none: a clone that names no city is not filed under the
         # city the launcher asked for
         self.city = runtime.clone_city(root)
         runtime.remember_clone(self.city, root)
+        if runtime.running_hub_tag():   # an installed version: the city's app in Applications / the Start menu, once
+            threading.Thread(target=shortcuts.register, args=(root,), name="citygml-app", daemon=True).start()
         self.account.clone_opened()
         self.updates.set_min_hub(root, final=not (sync and runtime.git_exe()))
         self.hub.warm()   # the tiles are read in the background; after the sync again, for what it changed
@@ -509,11 +474,6 @@ class Session:
         if root is not None:
             self.open_clone(root, sync=sync)
         self.account.attach()
-        if runtime.running_hub_tag():
-            try:
-                shortcuts.ensure_launcher()   # the person's launcher keeps up with the installed version
-            except OSError:
-                pass
 
     def try_activate(self) -> None:
         """After the setup screen's clone finished: serve it (the screen keeps polling until then).
@@ -593,7 +553,6 @@ class Session:
                 "tools": str(runtime.tools_dir()),
                 "hubs": str(runtime.hubs_dir()),
             },
-            "legacy": auth.get("legacy"),
         }
 
 

@@ -19,7 +19,7 @@ from tests.support import REPO_ROOT, TempHome, load_app, route, runtime
 COMMON = (REPO_ROOT / "tools" / "common.js").read_text(encoding="utf-8")
 SCREENS = ["hub/index.html", "hub/city-screen.html", "hub/setup.html", "hub/settings.html",
            "attr_editor/index.html", "attr_editor/viewer.html", "tex_editor/index.html"]
-SHARED = ("$", "esc", "api", "toast", "ago", "makeShortcut", "showErrBanner", "postJson")
+SHARED = ("$", "esc", "api", "toast", "ago", "showErrBanner", "postJson")
 
 STUBS = """
 globalThis.window = globalThis;

@@ -80,16 +80,6 @@ def auth_dir() -> Path:
     return home() / ".citygml" / "auth"
 
 
-def legacy_auth_path() -> Path:
-    """Earlier versions: one token for the whole computer (migrated by the hub)."""
-    return home() / ".citygml_auth.json"
-
-
-def legacy_credentials_path() -> Path:
-    """Earlier versions: a plain-text git credential store (offered for removal)."""
-    return home() / ".citygml_git_credentials"
-
-
 def _installed_tools_dir() -> "Path | None":
     """<tools> when this program runs from <tools>/citygml-hub/<hub-vX.Y.Z>/program (wherever
     that folder is); None in a source tree."""
@@ -98,7 +88,7 @@ def _installed_tools_dir() -> "Path | None":
 
 
 def tools_dir() -> Path:
-    """The tools folder: launcher, desktop icons and the installed versions. The folder this
+    """The tools folder: launcher and the installed versions. The folder this
     program is installed in; else CITYGML_TOOLS_DIR (a test hook shared with the launcher);
     else ~/Documents/citygml-tools. Every other place is derived from this one."""
     env = os.environ.get("CITYGML_TOOLS_DIR")
@@ -114,13 +104,14 @@ LAUNCHER_NAME = "citygml.ps1" if WINDOWS else "citygml.sh"
 
 
 def launcher_path() -> Path:
-    """The per-user launcher the desktop icons run (copied from the bundle)."""
+    """The per-user launcher the city's app runs (the hub copies it from the bundle: shortcuts.ensure_launcher)."""
     return tools_dir() / LAUNCHER_NAME
 
 
 def launcher_source() -> Path:
-    """The launcher shipped with this program (program/ in the bundle, install/ in the source tree)."""
-    for cand in (SHARED_DIR / LAUNCHER_NAME, SHARED_DIR.parent / "install" / LAUNCHER_NAME):
+    """The launcher shipped with this program (program/ in the bundle, install/release/ in the source tree; install/
+    holds the one-line command's bootstrap, not the launcher)."""
+    for cand in (SHARED_DIR / LAUNCHER_NAME, SHARED_DIR.parent / "install" / "release" / LAUNCHER_NAME):
         if cand.is_file():
             return cand
     return SHARED_DIR / LAUNCHER_NAME
@@ -138,7 +129,7 @@ def read_json(path, default=None):
 # ---- versions (contract §5) ----
 
 def version_tuple(tag) -> "tuple | None":
-    """(X, Y, Z) of a hub tag (scripts/release_tags.py; a lab prerelease's suffix is ordered with
+    """(X, Y, Z) of a hub tag (scripts/release_tags.py; a prerelease's suffix is ordered with
     its version)."""
     return release_tags.version_key(str(tag or "").strip(), "hub")
 
@@ -425,62 +416,12 @@ def update_config(mutate) -> dict:
     return update_json(config_path(), mutate)
 
 
-CONFIG_VERSION = 2
-
-
-def migrate_config() -> bool:
-    """Bring the settings file to the current form, once.
-
-    Version 2: the city entries (`cities[<owner/repo>]`, keys in lower case) are the one place
-    for a city's clone and account; the single `repo` slot of hub-v1.0 to v1.3 ("the last used
-    clone") is folded into the entry of that clone's city and removed. The last used clone is the
-    city entry with the newest `last_used`. The old file is kept once as <file>.v1.bak.
-
-    Runs at the start of the hub and of each editor, before anything else reads the settings;
-    idempotent, under the settings file's lock. Returns True when it changed the file."""
-    changed = []
-
-    def mutate(cfg: dict) -> None:
-        if not cfg:      # a file first written by this version: of its form from the start, nothing to keep
-            cfg["version"] = CONFIG_VERSION
-        if cfg.get("version") == CONFIG_VERSION:
-            return
-        backup = config_path().with_name(config_path().name + ".v1.bak")
-        if not backup.exists():
-            try:
-                backup.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            except OSError:
-                pass
-        raw = cfg.get("cities") if isinstance(cfg.get("cities"), dict) else {}
-        cities: dict = {}
-        for key, entry in raw.items():
-            city = city_key(key)
-            if city and isinstance(entry, dict):
-                cities[city] = {**cities.get(city, {}), **entry}   # "Owner/Repo" and "owner/repo" were one city
-        legacy = str(cfg.pop("repo", "") or "")
-        if legacy and has_building_data(legacy):
-            city = clone_city(legacy)
-            if city:
-                entry = cities.get(city, {})
-                if not entry.get("repo"):
-                    entry["repo"] = legacy
-                entry.setdefault("last_used", time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-                cities[city] = entry
-        cfg["cities"] = cities
-        cfg["version"] = CONFIG_VERSION
-        changed.append(True)
-
-    update_config(mutate)
-    return bool(changed)
-
-
 def save_config(values: dict) -> dict:
     """Merge values into the settings file (never replaces keys another tool wrote)."""
     return update_config(lambda cfg: cfg.update(values))
 
 
 # ---- the city (contract §1) ----
-
 
 
 def normalize_upstream(value) -> "str | None":
@@ -637,9 +578,16 @@ def detect_repo() -> "Path | None":
     return None
 
 
+def settings_key(cities: dict, city) -> str:
+    """The key of city in the settings' cities: the lower-case one, or as hubs 1.2.0-1.3.3 may have written it, with
+    upper-case letters (read and written as it is; the file is not converted)."""
+    key = str(city or "").lower()
+    return key if key in cities else next((k for k in cities if str(k).lower() == key), key)
+
+
 def city_entry(city, *, forget: bool = False, **changes) -> dict:
     """The one writer of a city's entry in the settings (cities[<owner/repo>], the key in lower
-    case): changes are merged into the entry (a value None
+    case, or as an older hub wrote it: settings_key): changes are merged into the entry (a value None
     removes that key), or forget=True removes the whole entry. Merged, never replaced, so a key
     another tool wrote survives. Returns the entry as written ({} when forgotten or no city)."""
     key = str(city or "").lower()
@@ -647,16 +595,17 @@ def city_entry(city, *, forget: bool = False, **changes) -> dict:
 
     def mutate(cfg: dict) -> None:
         cities = cfg.get("cities") if isinstance(cfg.get("cities"), dict) else {}
+        found = settings_key(cities, key)
         if forget:
-            cities.pop(key, None)
+            cities.pop(found, None)
         else:
-            entry = dict(cities.get(key)) if isinstance(cities.get(key), dict) else {}
+            entry = dict(cities.get(found)) if isinstance(cities.get(found), dict) else {}
             for name, value in changes.items():
                 if value is None:
                     entry.pop(name, None)
                 else:
                     entry[name] = value
-            cities[key] = entry
+            cities[found] = entry
             written.update(entry)
         cfg["cities"] = cities
 
@@ -675,7 +624,8 @@ def saved_clone_for(city: str) -> "Path | None":
     """The remembered clone of city, verified against the clone's own 4dcitygml.json: a clone
     of another city is never returned, whatever the settings say."""
     cities = read_config().get("cities")
-    entry = cities.get(city) if isinstance(cities, dict) and isinstance(cities.get(city), dict) else {}
+    entry = cities.get(settings_key(cities, city)) if isinstance(cities, dict) else None
+    entry = entry if isinstance(entry, dict) else {}
     own = str(entry.get("repo") or "")
     return Path(own) if own and has_building_data(own) and clone_city(own) == city else None
 
@@ -1057,9 +1007,12 @@ class LocalHandler(BaseHTTPRequestHandler):
         return p if p.is_relative_to(base.resolve()) else None
 
 
-def serve(handler, port: int, banner: list, open_browser: bool = True) -> None:
-    """Run the local server on 127.0.0.1:port until Ctrl-C. banner lines may carry {url}."""
+def serve(handler, port: int, banner: list, open_browser: bool = True, started=None) -> None:
+    """Run the local server on 127.0.0.1:port until Ctrl-C. banner lines may carry {url}; started() is called once the
+    port is bound."""
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
+    if started:
+        started()
     url = f"http://localhost:{port}/"
     for line in banner:
         print(line.replace("{url}", url))
@@ -1150,15 +1103,15 @@ def free_port(start: int, step: int = 2, tries: int = 20) -> int:
     return port
 
 
-# ---- Tool updates (hub-v1.2.0): check automatically, fetch on request, apply at the next start ----
+# ---- Tool updates (hub-v1.2.0): check automatically, fetch on request, apply at Restart or the next start ----
 # The version of the hub is decided by 4dcitygml/tools releases (cities distribute no
 # code and pin no client version). At start the hub asks the releases API once; a
 # newer version is announced in a banner. "Get it now" runs the launcher's fetch mode
 # (fetch_latest_hub: download, SHA-256 digest check, unpack into the versioned
 # folder next to the running one). Nothing is downloaded without that click, and the
 # running hub is never modified; the launcher picks the newest installed version at
-# the next start. A city may declare `min_hub` in 4dcitygml.json: an older hub can view
-# but cannot send or request a retry (require_min_hub, from hub-v1.5.0 on); the
+# Restart (the hub's exit code 75) or the next start. A city may declare `min_hub` in
+# 4dcitygml.json: an older hub can view but cannot send or request a retry (require_min_hub, from hub-v1.5.0 on); the
 # banner says why and stays. It is read from the clone at every look at the state, since any
 # sync may bring the city's new min_hub. A newer version already installed next to the running
 # one is "ready" without asking GitHub (offline after a restart too).

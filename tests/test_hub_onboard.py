@@ -20,12 +20,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.machine import require
 from tests.repos import GitRepo, git
-from tests.support import (MUNICH, EnglishEnv, TempHome, accounts, catalog_file, clone_author, fake_git, kit_fake, load_app,
+from tests.support import (MUNICH, EnglishEnv, TempHome, accounts, catalog_file, fake_git, kit_fake, load_app,
                            reset_git, runtime)
 import dialects
 
@@ -82,10 +81,9 @@ class TestSetupHtml(unittest.TestCase):
         self.assertIn("const STEPS = [t('hub.setup_step_connect'),\n  t('hub.setup_step_clone')];", h)
         self.assertEqual((EN["hub.setup_step_connect"], EN["hub.setup_step_clone"]), ("Connect", "Import"))
         # Zero input fields as a rule; only the destination override (folded into "Advanced
-        # settings") and the hand-over screen's one checkbox (hub-v1.2.1).
-        self.assertEqual(h.count("<input"), 2)
+        # settings").
+        self.assertEqual(h.count("<input"), 1)
         self.assertIn('id="dest"', h)
-        self.assertIn('type="checkbox" id="legacyRemove"', h)
         self.assertNotIn("fork URL", h)
 
     def test_device_flow_explains_tab_round_trip_before_opening_github(self):
@@ -109,7 +107,7 @@ class TestSetupHtml(unittest.TestCase):
         # three buttons on the account screen; nothing connects without a click.
         h = setup_html()
         self.assertNotIn("s.reusedAuth", h)
-        for fn in ("screenLegacy", "doUse(", "doMachine()", "doLegacy()"):
+        for fn in ("doUse(", "doMachine()"):
             self.assertIn(fn, h)
         for key in ("hub.account_use_machine", "hub.account_use_saved", "hub.account_use_new", "hub.account_title"):
             self.assertIn(key, h)
@@ -126,13 +124,6 @@ class TestSetupHtml(unittest.TestCase):
         self.assertIn('window.CITYGML = {"DEFAULT_DEST": "C:\\\\Users\\\\someone', html)
         self.assertNotIn("</script><b>", html)
         self.assertIn("const { UPSTREAM, DEFAULT_DEST, MODE, START } = window.CITYGML;", setup_html())
-
-    def test_hand_over_screen_lists_traces_and_removes_only_our_own(self):
-        h = setup_html()
-        self.assertIn("Handover from the earlier version", h)
-        self.assertIn("The Git settings of this computer are not changed", h)
-        self.assertIn("only that; your own Git identity and sign-ins stay", h)
-        self.assertIn("legacyPending ? screenLegacy", h)
 
     def test_clone_steps_explain_waiting_and_safe_retry(self):
         h = seen(setup_html())
@@ -852,50 +843,6 @@ class TestWindowsBundle(unittest.TestCase):
                 self.assertEqual(runtime.git_args(net=False), [exe])
                 self.assertNotIn("manager", " ".join(runtime.git_args(net=True)))
 
-    def test_a_v2_clone_gets_the_city_as_origin_and_nothing_else_changes(self):
-        # v2 cloned from the person's fork and kept origin there; v3 sends to the city and has no
-        # fork, so the hub makes origin the city when it opens the clone. Branches, unsent work,
-        # the working tree and every other setting stay as they are.
-        def run(*args):
-            return git(d, *args)
-
-        def local_config():
-            return set(run("config", "--local", "--list").splitlines())
-        with tempfile.TemporaryDirectory() as d, TempHome():
-            root = Path(d)
-            (root / "4dcitygml.json").write_text(json.dumps({"repo": "4dcitygml/sample-munich-station", "data_dirs": ["x"]}))
-            (root / "x").mkdir(); (root / "x" / "a.gml").write_text("<x/>")
-            run("init", "-q", "-b", "main")
-            clone_author(root, "tester", 1)          # as the hub of v2 wrote it
-            run("add", "."); run("commit", "-qm", "city")
-            run("remote", "add", "origin", "https://github.com/tester/sample-munich-station-1.git")   # a renamed fork
-            run("update-ref", "refs/remotes/origin/main", "HEAD")
-            run("branch", "--set-upstream-to=origin/main", "main")
-            run("switch", "-qc", "edit/b1-20260101"); (root / "x" / "a.gml").write_text("<y/>")
-            run("commit", "-qam", "unsent"); run("switch", "-q", "main")
-            (root / "x" / "a.gml").write_text("<dirty/>")                                       # work in progress
-            refs, config = run("for-each-ref", "--format=%(refname) %(objectname)"), local_config()
-            session = hub.Session()
-            session.open_clone(root)
-            self.assertEqual(run("remote", "get-url", "origin"), "https://github.com/4dcitygml/sample-munich-station.git")
-            self.assertEqual(session.hub.nwo(), "4dcitygml/sample-munich-station")
-            self.assertEqual(config ^ local_config(), {                                       # the one setting
-                "remote.origin.url=https://github.com/tester/sample-munich-station-1.git",
-                "remote.origin.url=https://github.com/4dcitygml/sample-munich-station.git"})
-            self.assertEqual(run("for-each-ref", "--format=%(refname) %(objectname)"), refs)  # every branch as it was
-            self.assertEqual((root / "x" / "a.gml").read_text(), "<dirty/>")
-            # opened again: nothing to do; the city over SSH, a remote not on GitHub, no city: left alone
-            self.assertFalse(hub.session.git_sync.origin_to_city(root, runtime.upstream_url(root)))
-            for url in ("git@github.com:4dcitygml/sample-munich-station.git", "git@github.com-alias:tester/x.git", "/srv/mirror"):
-                run("remote", "set-url", "origin", url)
-                self.assertFalse(hub.session.git_sync.origin_to_city(root, runtime.upstream_url(root)))
-                self.assertEqual(run("remote", "get-url", "origin"), url)
-            run("remote", "set-url", "origin", "https://github.com/tester/sample-munich-station.git")
-            self.assertFalse(hub.session.git_sync.origin_to_city(root, None))
-            with patch.object(runtime, "git_exe", lambda: None):
-                self.assertFalse(hub.session.git_sync.origin_to_city(root, runtime.upstream_url(root)))
-            self.assertEqual(run("remote", "get-url", "origin"), "https://github.com/tester/sample-munich-station.git")
-
     def test_network_git_uses_only_the_accounts_store_on_every_platform(self):
         # hub-v1.2.1: system Git and bundled Git alike — the account's store, the
         # computer's helper list reset, the token never in argv.
@@ -919,13 +866,6 @@ class TestWindowsBundle(unittest.TestCase):
             spaced.write_text("x")
             self.assertTrue(any("'" in a for a in runtime.git_args(net=True, store=spaced)))
 
-    def test_hub_repo_commands_use_resolved_git(self):
-        seen = []
-        fake_run = lambda args, **kwargs: seen.append(args) or SimpleNamespace(returncode=0, stdout="true\n")
-        with fake_git("/bundle/PortableGit/cmd/git.exe", True), patch.object(runtime.subprocess, "run", fake_run):
-            with tempfile.TemporaryDirectory() as d:
-                self.assertEqual(hub.Hub(Path(d), hub.SESSION)._git("status"), "true")
-        self.assertEqual(seen[0][0], "/bundle/PortableGit/cmd/git.exe")
 
 class TestAuthFlow(_EnglishEnv):
     """Verifies the device-flow state machine and the account choices with HTTP stubbed out."""
@@ -1041,7 +981,7 @@ class TestAuthFlow(_EnglishEnv):
         self.assertEqual(session.login, "tester")
         self.assertEqual(session.token(), "saved-token")
         other = hub.Session()
-        other.start(None, "4dcitygml/sample-tokyo-station")
+        other.start(None, "4dcitygml/sample-city")
         self.assertIsNone(other.login)   # another city never inherits the account
 
     def test_disconnect_unbinds_and_can_delete(self):
@@ -1149,21 +1089,9 @@ class TestAuthFlow(_EnglishEnv):
         st = self.mgr.state()
         self.assertEqual(st["machine"], {"login": "mach"})
 
-    def test_legacy_review_removes_only_on_request(self):
-        legacy = runtime.legacy_credentials_path()
-        legacy.write_text(accounts.store_line("y"))
-        st = self.mgr.state()
-        self.assertTrue(st["legacy"]["plainStore"])
-        self.assertFalse(st["legacyReviewed"])
-        self.assertEqual(self.mgr.review_legacy(False), [])
-        self.assertTrue(legacy.exists())
-        self.assertTrue(self.mgr.state()["legacyReviewed"])
-        self.assertEqual(self.mgr.review_legacy(True), ["plainStore"])
-        self.assertFalse(legacy.exists())
-
     def test_sign_in_offline_is_a_plain_sentence(self):
         def fake(url, f, timeout=15):
-            raise hub.urllib.error.URLError("no network")
+            raise hub.session.urllib.error.URLError("no network")
         runtime.post_form = fake
         with self.assertRaises(RuntimeError) as ctx:
             self.mgr.start()

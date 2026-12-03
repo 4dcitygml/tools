@@ -365,6 +365,27 @@ class WorkflowLintTest(unittest.TestCase):
         self.assertEqual(text.count("run: python3 scripts/verify_bundle.py") + text.count("run: python scripts/verify_bundle.py"), 2)
         self.assertIn("verify_bundle.py $zip --flavor windows --git-smoke", text)
 
+    def test_release_builds_run_on_every_pull_request_that_changes_what_they_pack(self) -> None:
+        # A path the archive carries but the pull_request filter leaves out (dialects/, schemas/, LICENSE, NOTICE
+        # before 2026-12-02) let a change to it reach a release without a PR build of the archive.
+        from scripts import build_bundle, build_common_tools
+        hub = {src.relative_to(TOOLS).as_posix() for flavor in build_bundle.FLAVORS
+               for src, _, _ in build_bundle.manifest(TOOLS, flavor)}
+        tools = set(build_common_tools.source_files(TOOLS))
+        for workflow, packed in (("release-hub.yml", hub | {"scripts/build_bundle.py", "scripts/verify_bundle.py"}),
+                                 ("release-tools.yml", tools | {"scripts/build_common_tools.py"})):
+            filters = pull_request_paths((TOOLS / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+            self.assertTrue(filters, workflow)
+            missed = sorted(p for p in packed | {f".github/workflows/{workflow}"} if not any(f.fullmatch(p) for f in filters))
+            self.assertEqual(missed, [], f"{workflow}: on.pull_request.paths leaves out what the archive carries")
+
+
+def pull_request_paths(text: str) -> "list[re.Pattern]":
+    """The globs under on.pull_request.paths, as patterns (GitHub's glob: ** any path, * one name)."""
+    block = re.search(r"^  pull_request:\n    paths:\n((?:      (?:- .*|#.*)\n)+)", text, re.M)
+    globs = re.findall(r"^      - '([^']+)'", block.group(1), re.M) if block else []
+    return [re.compile(".*".join("[^/]*".join(map(re.escape, part.split("*"))) for part in g.split("**"))) for g in globs]
+
 
 if __name__ == "__main__":
     unittest.main()

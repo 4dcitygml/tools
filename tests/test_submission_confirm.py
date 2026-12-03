@@ -12,7 +12,7 @@ import os
 import unittest
 
 from tests.machine import require
-from tests.support import REPO_ROOT, TOKYO, TempHome, accounts, load_app, make_clone
+from tests.support import REPO_ROOT, SAMPLE_CITY, TempHome, accounts, load_app, make_clone
 
 attr = load_app("attr_confirm", "tools/attr_editor/app.py")
 
@@ -22,7 +22,7 @@ class TestSubmissionInfo(unittest.TestCase):
         require("git")
         self._home = TempHome()
         home = self._home.__enter__()
-        self.root = make_clone(home / "clone", TOKYO, origin="https://github.com/someone/sample-tokyo-station.git")
+        self.root = make_clone(home / "clone", SAMPLE_CITY, origin="https://github.com/someone/sample-city.git")
 
     def tearDown(self):
         self._home.__exit__(None, None, None)
@@ -31,13 +31,13 @@ class TestSubmissionInfo(unittest.TestCase):
         info = attr.Repo(self.root).submission_info()
         self.assertIsNone(info["account"])
         self.assertEqual(info["identity"], {"name": "", "email": ""})
-        self.assertEqual(info["upstream"], TOKYO)
+        self.assertEqual(info["upstream"], SAMPLE_CITY)
         self.assertIn("choose the GitHub account", info["blocked"])
         self.assertNotIn("origin", info)                                   # v3: where the clone came from is not asked
 
     def test_with_the_citys_account_everything_is_named(self):
         accounts.save_account("tester", "tok", 42)
-        accounts.bind_city_login(TOKYO, "tester")
+        accounts.bind_city_login(SAMPLE_CITY, "tester")
         info = attr.Repo(self.root).submission_info()
         self.assertEqual(info["account"], "tester")
         self.assertEqual(info["identity"], {"name": "tester", "email": "42+tester@users.noreply.github.com"})
@@ -48,7 +48,7 @@ class TestSubmissionInfo(unittest.TestCase):
         accounts.save_account("fromhub", "tok2", 7)
         os.environ["CITYGML_ACCOUNT"] = "fromhub"
         self.assertIsNone(attr.Repo(self.root).submission_info()["account"])
-        accounts.bind_city_login(TOKYO, "fromhub")
+        accounts.bind_city_login(SAMPLE_CITY, "fromhub")
         self.assertEqual(attr.Repo(self.root).submission_info()["account"], "fromhub")
 
     def test_tex_editor_shares_the_confirmation(self):

@@ -65,7 +65,7 @@ class TestJudgeCommitSaysWhetherItIsAProposal(unittest.TestCase):
 class TestPaths(unittest.TestCase):
     """W3: the names git lists are the names, not git's quoted form (non-ASCII, a quote, a backslash)."""
 
-    NAMES = ["data/é.gml", "data/東京.gml", 'data/a"b.gml', "data/c\\d.gml", "data/plain.gml"]
+    NAMES = ["data/é.gml", "data/πόλη.gml", 'data/a"b.gml', "data/c\\d.gml", "data/plain.gml"]
 
     def test_a_listed_name_is_the_name(self):
         with tempfile.TemporaryDirectory() as tmp:

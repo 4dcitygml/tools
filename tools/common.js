@@ -63,38 +63,13 @@ function uvBox(uvs, iw, ih) {
   };
 }
 
-// The desktop icon for this city; the result goes into #shortcutResult
-async function makeShortcut() {
-  const out = document.getElementById('shortcutResult');
-  const show = text => { if (out) out.textContent = ' ' + text; };
-  show('…');
-  try {
-    const r = await api('/api/shortcut', {});
-    show(t('common.shortcut_done', {name: r.name}));
-  } catch (e) {
-    show(t('common.shortcut_failed', {reason: e.message}));
-  }
-}
-
 // Restart with the installed newer version (the hub's "ready" band, on the dashboard and in settings): the server lets a
-// running send finish, ends, and its launcher starts the new version in the same terminal. `out` shows the server's words
-// for where that stands; the page reloads once the hub went away and answers again, or says after about 60 s without
-// one how to start the tools by hand.
-let toolRestarting = false;   // meanwhile the stop banner and the error banner stay away
+// running send finish, ends, and its launcher starts the new version in the same terminal, which opens a new tab as any
+// start does. `out` shows the server's one sentence; this page follows nothing.
+let toolRestarting = false;   // from then on the stop banner and the error banner stay away
 async function restartTools(out) {
   toolRestarting = true; $('stopBanner')?.remove();
-  let said;
-  try { said = await api('/api/restart', {}); } catch (e) { toolRestarting = false; out.textContent = e.message; return; }
-  out.textContent = said.waiting;
-  let gone = 0;
-  const poll = async () => {
-    const answered = await api('/api/status').then(() => true, () => false);
-    if (answered && gone) return location.reload();   // the hub went away and answers again
-    if (!answered && !gone) { gone = Date.now(); out.textContent = said.restarting; }
-    if (gone && Date.now() - gone > 60000) { out.textContent = said.failed; return; }
-    setTimeout(poll, 1000);
-  };
-  poll();
+  try { out.textContent = (await api('/api/restart', {})).said; } catch (e) { toolRestarting = false; out.textContent = e.message; }
 }
 
 // Unexpected errors on screen, so they are seen without opening the console
@@ -120,7 +95,7 @@ function banner(id, text) {   // its look: common.css
 // connection means it stopped (no route of its own: the page itself is asked).
 let toolStopped = false;
 function heartbeat() {
-  if (toolRestarting) return;   // restartTools follows the server meanwhile
+  if (toolRestarting) return;   // restartTools has said what happens
   fetch(location.pathname, {method: 'HEAD', cache: 'no-store'}).then(() => {
     toolStopped = false;
     $('stopBanner')?.remove();

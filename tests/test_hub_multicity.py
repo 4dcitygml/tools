@@ -2,8 +2,8 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
 """hub-v1.2.0: one clone per city, the start script's city only selects the clone,
-the clone's own 4dcitygml.json defines the city; ports step aside; a running hub is
-reused."""
+the clone's own 4dcitygml.json defines the city; ports step aside (a running hub of the
+same city is reused: tests/test_hub_older.py)."""
 from __future__ import annotations
 
 import json
@@ -11,16 +11,15 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.support import MUNICH, TOKYO, make_clone, TempHome, load_app, runtime
+from tests.support import SAMPLE_CITY, make_clone, TempHome, load_app, runtime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+OTHER_CITY = "4dcitygml/sample-other-city"   # a second city beside SAMPLE_CITY
 hub = load_app("hub_multicity_app", "tools/hub/app.py")
 
 
@@ -36,8 +35,8 @@ class _ConfigSandbox(unittest.TestCase):
 
 class TestConfigPerCity(_ConfigSandbox):
     def test_city_key_normalizes_every_form(self):
-        for form in (TOKYO, "https://github.com/" + TOKYO, "git@github.com:" + TOKYO + ".git", TOKYO.upper()):
-            self.assertEqual(runtime.city_key(form), TOKYO)
+        for form in (SAMPLE_CITY, "https://github.com/" + SAMPLE_CITY, "git@github.com:" + SAMPLE_CITY + ".git", SAMPLE_CITY.upper()):
+            self.assertEqual(runtime.city_key(form), SAMPLE_CITY)
         self.assertIsNone(runtime.city_key("/Users/someone/clone"))
         self.assertIsNone(runtime.city_key(""))
 
@@ -47,81 +46,62 @@ class TestConfigPerCity(_ConfigSandbox):
         self.assertEqual(runtime.read_config(), {"lang": "ja", "repo": "/x"})
 
     def test_remember_and_find_clone_per_city(self):
-        tokyo = make_clone(self.tmp / "tokyo", TOKYO)
-        munich = make_clone(self.tmp / "munich", MUNICH)
-        runtime.remember_clone(TOKYO, tokyo)
-        runtime.remember_clone(MUNICH, munich)
+        first = make_clone(self.tmp / "first", SAMPLE_CITY)
+        other = make_clone(self.tmp / "other", OTHER_CITY)
+        runtime.remember_clone(SAMPLE_CITY, first)
+        runtime.remember_clone(OTHER_CITY, other)
         cfg = runtime.read_config()
         self.assertNotIn("repo", cfg)                                 # no single slot any more (S18)
-        self.assertEqual(runtime.last_clone(), munich)                # last used, from the city entries
-        self.assertEqual(set(cfg["cities"]), {TOKYO, MUNICH})
-        self.assertEqual(runtime.saved_clone_for(TOKYO), tokyo)
-        self.assertEqual(runtime.saved_clone_for(MUNICH), munich)
+        self.assertEqual(runtime.last_clone(), other)                # last used, from the city entries
+        self.assertEqual(set(cfg["cities"]), {SAMPLE_CITY, OTHER_CITY})
+        self.assertEqual(runtime.saved_clone_for(SAMPLE_CITY), first)
+        self.assertEqual(runtime.saved_clone_for(OTHER_CITY), other)
 
     def test_another_citys_clone_is_never_adopted(self):
-        tokyo = make_clone(self.tmp / "tokyo", TOKYO)
-        runtime.save_config({"repo": str(tokyo)})                          # legacy single slot, tokyo
-        self.assertIsNone(runtime.saved_clone_for(MUNICH))                 # munich must go to setup, not reuse tokyo
-        runtime.save_config({"cities": {MUNICH: {"repo": str(tokyo)}}})    # even a wrong per-city entry is verified
-        self.assertIsNone(runtime.saved_clone_for(MUNICH))
+        first = make_clone(self.tmp / "first", SAMPLE_CITY)
+        runtime.save_config({"cities": {SAMPLE_CITY: {"repo": str(first)}}})   # the first city's clone
+        self.assertIsNone(runtime.saved_clone_for(OTHER_CITY))                 # the other city must go to setup, not reuse the first
+        runtime.save_config({"cities": {OTHER_CITY: {"repo": str(first)}}})    # even a wrong per-city entry is verified
+        self.assertIsNone(runtime.saved_clone_for(OTHER_CITY))
 
-    def test_a_hub_v1_3_settings_file_is_migrated_once(self):
-        # S18 (maintainer, 2026-09-30): one migration at start instead of fallbacks in every reader
-        tokyo = make_clone(self.tmp / "tokyo", TOKYO)
-        munich = make_clone(self.tmp / "munich", MUNICH)
-        v13 = {"repo": str(tokyo), "lang": "de", "legacyReviewed": "2026-09-01",
-               "cities": {"4DCityGML/Sample-Tokyo-Station": {"login": "alice"},             # other spelling
-                          MUNICH: {"repo": str(munich), "login": "bob", "last_used": "2026-09-02T10:00:00+0000"},
-                          "someone/forgotten-city": {"repo": str(self.tmp / "gone")}}}
-        runtime.save_config(v13)
-        self.assertTrue(runtime.migrate_config())
-        cfg = runtime.read_config()
-        self.assertEqual(cfg["version"], runtime.CONFIG_VERSION)
-        self.assertNotIn("repo", cfg)
-        self.assertEqual(cfg["cities"][TOKYO]["repo"], str(tokyo))          # the single slot, into its city
-        self.assertEqual(cfg["cities"][TOKYO]["login"], "alice")            # merged with the other spelling
-        self.assertEqual(cfg["cities"][MUNICH]["login"], "bob")
-        self.assertIn("someone/forgotten-city", cfg["cities"])              # kept: its clone may come back
-        self.assertEqual((cfg["lang"], cfg["legacyReviewed"]), ("de", "2026-09-01"))   # nothing else dropped
-        backup = runtime.config_path().with_name(runtime.config_path().name + ".v1.bak")
-        self.assertEqual(json.loads(backup.read_text(encoding="utf-8"))["repo"], str(tokyo))
-        self.assertEqual(runtime.saved_clone_for(TOKYO), tokyo)
-        self.assertFalse(runtime.migrate_config())                           # once
-        self.assertFalse(runtime.migrate_config.__doc__ is None)
-
-    def test_a_settings_file_first_written_by_this_version_is_never_migrated(self):
-        self.assertFalse(runtime.migrate_config())                            # the first start: no file yet
-        runtime.save_config({"lang": "ja"})                                   # a write of this version
-        self.assertFalse(runtime.migrate_config())                            # the next start
-        self.assertEqual(runtime.read_config(), {"version": runtime.CONFIG_VERSION, "lang": "ja"})
-        self.assertFalse(runtime.config_path().with_name(runtime.config_path().name + ".v1.bak").exists())
+    def test_an_entry_an_older_hub_wrote_with_upper_case_letters_is_found_not_converted(self):
+        """Hubs 1.2.0-1.3.3 may have written the key as the city was typed: it is read as it is and written back so."""
+        clone = make_clone(self.tmp / "first", SAMPLE_CITY)
+        old_key = SAMPLE_CITY.upper()
+        runtime.save_config({"cities": {old_key: {"repo": str(clone), "login": "alice"}}})
+        self.assertEqual(runtime.saved_clone_for(SAMPLE_CITY), clone)
+        self.assertEqual(runtime.city_entry(SAMPLE_CITY, last_used="t"), {"repo": str(clone), "login": "alice", "last_used": "t"})
+        self.assertEqual(runtime.read_config()["cities"], {old_key: {"repo": str(clone), "login": "alice", "last_used": "t"}},
+                         "the old key is kept, no lower-case copy is added")
+        runtime.city_entry(SAMPLE_CITY, forget=True)
+        self.assertEqual(runtime.read_config()["cities"], {})
 
     def test_one_writer_of_a_city_entry(self):
         # 3c-1: the cities[] entry was written in four places (remember_clone, the binding, the
         # forget route, the migration); runtime.city_entry writes it, merged, never replaced
-        runtime.city_entry(TOKYO, repo="/x", custom="kept")
-        runtime.city_entry(TOKYO.upper(), login="alice")
-        self.assertEqual(runtime.read_config()["cities"][TOKYO.lower()], {"repo": "/x", "custom": "kept", "login": "alice"})
-        self.assertEqual(runtime.city_entry(TOKYO, login=None), {"repo": "/x", "custom": "kept"})
-        runtime.city_entry(TOKYO, forget=True)
-        self.assertNotIn(TOKYO.lower(), runtime.read_config()["cities"])
+        runtime.city_entry(SAMPLE_CITY, repo="/x", custom="kept")
+        runtime.city_entry(SAMPLE_CITY.upper(), login="alice")
+        self.assertEqual(runtime.read_config()["cities"][SAMPLE_CITY.lower()], {"repo": "/x", "custom": "kept", "login": "alice"})
+        self.assertEqual(runtime.city_entry(SAMPLE_CITY, login=None), {"repo": "/x", "custom": "kept"})
+        runtime.city_entry(SAMPLE_CITY, forget=True)
+        self.assertNotIn(SAMPLE_CITY.lower(), runtime.read_config()["cities"])
         import re
         for rel in ("tools/hub/app.py", "tools/hub/city_screen.py", "tools/hub/session.py", "tools/accounts.py", "tools/attr_editor/app.py", "tools/tex_editor/app.py"):
             src = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertEqual(re.findall(r'cities\[[^\]]+\] = |cities\.pop\(', src), [], rel)
 
     def test_clone_city_reads_the_clone_not_the_environment(self):
-        tokyo = make_clone(self.tmp / "tokyo", TOKYO)
-        os.environ["CITYGML_UPSTREAM"] = MUNICH
-        self.assertEqual(runtime.clone_city(tokyo), TOKYO)
-        self.assertEqual(runtime.requested_city(), MUNICH)
+        first = make_clone(self.tmp / "first", SAMPLE_CITY)
+        os.environ["CITYGML_UPSTREAM"] = OTHER_CITY
+        self.assertEqual(runtime.clone_city(first), SAMPLE_CITY)
+        self.assertEqual(runtime.requested_city(), OTHER_CITY)
         # The sync target is the clone's own city, whatever the start script asked for (V1, F7).
-        self.assertEqual(runtime.upstream_url(tokyo), "https://github.com/" + TOKYO)
+        self.assertEqual(runtime.upstream_url(first), "https://github.com/" + SAMPLE_CITY)
 
     def test_default_dest_is_named_after_the_city(self):
         session = hub.Session()                                    # HOME is the empty temp folder
-        session.city = MUNICH
-        self.assertTrue(session.default_dest().endswith("CityGML Data (sample-munich-station)"))
+        session.city = OTHER_CITY
+        self.assertTrue(session.default_dest().endswith("CityGML Data (sample-other-city)"))
         session.city = None
         self.assertTrue(session.default_dest().endswith("CityGML Data"))
 
@@ -141,36 +121,10 @@ class TestPortsAndReuse(unittest.TestCase):
             busy = s.getsockname()[1]
             self.assertEqual(runtime.free_port(busy), busy + 2)
 
-    def test_running_hub_for_matches_only_the_same_clone(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-
-            class H(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    body = json.dumps({"ok": True, "repo": str(root), "hubTag": "hub-v1.0.2"}).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-
-                def log_message(self, *a):
-                    pass
-
-            srv = HTTPServer(("127.0.0.1", 0), H)
-            port = srv.server_address[1]
-            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-            t.start()
-            try:
-                self.assertEqual(hub.running_hub_for(root, port, tries=1), (f"http://localhost:{port}/", "hub-v1.0.2"))
-                self.assertIsNone(hub.running_hub_for(root / "other", port, tries=1))
-            finally:
-                srv.shutdown()
-
 
 class TestStartupSelectsTheRightClone(_ConfigSandbox):
-    """End to end: a Munich start with only a Tokyo clone remembered opens the setup
-    screen (import) instead of adopting — and rewriting — the Tokyo clone."""
+    """End to end: a start for another city with only the first city's clone remembered opens the setup
+    screen (import) instead of adopting — and rewriting — the first city's clone."""
 
     def _start(self, env_city: str, port: int) -> str:
         env = dict(os.environ, CITYGML_UPSTREAM=env_city, HOME=str(self.tmp), CITYGML_LANG="en")
@@ -191,20 +145,20 @@ class TestStartupSelectsTheRightClone(_ConfigSandbox):
             proc.wait()
         return "\n".join(lines)
 
-    def test_munich_start_does_not_touch_the_tokyo_clone(self):
-        tokyo = make_clone(self.tmp / "tokyo", TOKYO)
-        before = sorted(p.name for p in tokyo.iterdir())
-        (self.tmp / ".citygml_hub.json").write_text(json.dumps({"repo": str(tokyo)}), encoding="utf-8")
+    def test_another_citys_start_does_not_touch_the_first_clone(self):
+        first = make_clone(self.tmp / "first", SAMPLE_CITY)
+        before = sorted(p.name for p in first.iterdir())
+        (self.tmp / ".citygml_hub.json").write_text(json.dumps({"repo": str(first)}), encoding="utf-8")
         # The subprocess reads ~/.citygml_attr_editor.json under HOME=self.tmp
-        (self.tmp / ".citygml_attr_editor.json").write_text(json.dumps({"repo": str(tokyo)}), encoding="utf-8")
+        (self.tmp / ".citygml_attr_editor.json").write_text(json.dumps({"repo": str(first)}), encoding="utf-8")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        out = self._start(MUNICH, port)
+        out = self._start(OTHER_CITY, port)
         self.assertNotIn("Repository:", out, out)          # setup mode, no clone adopted
         self.assertIn("citygml-hub:", out, out)
-        self.assertEqual(sorted(p.name for p in tokyo.iterdir()), before)
-        self.assertEqual(json.loads((tokyo / "4dcitygml.json").read_text())["repo"], TOKYO)
+        self.assertEqual(sorted(p.name for p in first.iterdir()), before)
+        self.assertEqual(json.loads((first / "4dcitygml.json").read_text())["repo"], SAMPLE_CITY)
 
 
 if __name__ == "__main__":

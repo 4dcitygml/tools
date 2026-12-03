@@ -144,7 +144,7 @@ class TestCityCrs(unittest.TestCase):
 
     def test_geographic_and_foot_projections_go_to_utm(self):
         from scripts.val3dity_gate import _target_crs
-        self.assertEqual(_target_crs("EPSG:6697", self._root("35.68 139.77 10")), "EPSG:32654")       # Tokyo, lat lon h
+        self.assertEqual(_target_crs("EPSG:6697", self._root("35.68 139.77 10")), "EPSG:32654")       # UTM zone 54, lat lon h
         self.assertEqual(_target_crs("EPSG:2263", self._root("988847.9 211227.4 8.6")), "EPSG:32618")  # New York, ftUS
 
     def test_reprojection_respects_axis_order_and_names_the_target(self):

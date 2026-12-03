@@ -43,7 +43,7 @@ directory-set hash below is the SHA-256 of the sorted concatenation of
      PLATEAU distribution ZIP; 2.0 fetched 2026-09-02 from the official schema
      directory https://www.geospatial.jp/iur/schemas/ (MLIT, Japan; canonical
      namespace host https://www.geospatial.jp/iur/). uro/2.0/urbanObject.xsd
-     is byte-identical to the copy in the Tokyo 23 wards 2020 (v4) ZIP.
+     is byte-identical to the copy in a 2020 (v4) PLATEAU dataset ZIP.
    - Terms: distributed as part of the PLATEAU open data program
      (CC BY 4.0 attribution: 国土交通省 Project PLATEAU)
    - Set hash: 623d2139989b8463521d869cf002a0ba3247ff22beafc3cfa3add4a0be007d0f

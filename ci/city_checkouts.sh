@@ -39,9 +39,11 @@ PY
   git init -q "$target"
   git -C "$target" remote add origin "https://github.com/${repository}.git"
   git -C "$target" fetch -q --depth 1 --filter=blob:none origin "$ref"
-  # the data folders from the declaration (scripts/city_declaration.py), plus provenance/
+  # the data folders from the declaration (scripts/city_declaration.py), plus provenance/; a failing reader stops the
+  # run (pipefail and set -e on the assignment: a trailing command inside the substitution would hide it)
   data="$({ git -C "$target" show "FETCH_HEAD:4dcitygml.json" 2>/dev/null || true; } \
-    | python3 "$TOOLS/scripts/city_declaration.py" | sed 's#^#!/#; s#$#/#'; echo '!/provenance/')"
+    | python3 "$TOOLS/scripts/city_declaration.py" | sed 's#^#!/#; s#$#/#')"
+  data="$data !/provenance/"
   git -C "$target" sparse-checkout set --no-cone '/*' $data
   git -C "$target" checkout -q --detach FETCH_HEAD
   echo "$folder: ${repository}@${ref:0:12} ($(git -C "$target" ls-files | wc -l | tr -d ' ') tracked files)"

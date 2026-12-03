@@ -4,8 +4,6 @@
   "common.ago_day": "{n} 日前",
   "common.err_banner": "⚠ エラー：{msg}（クリックで閉じる）",
   "common.err_foreign_request": "このリクエストはこのツール自身の画面から送られたものではないため、受け付けませんでした。",
-  "common.shortcut_done": "{name} を作りました。デスクトップや Dock へドラッグしてください。次回からはこのアイコンで開けます。",
-  "common.shortcut_failed": "アイコンを作れませんでした：{reason}",
   "common.keep_terminal_open": "このウィンドウは閉じないでください（閉じるとツールが止まります）。",
   "common.tool_stopped": "ツールが止まりました。ターミナルのウィンドウを閉じた場合は、前と同じ方法で起動し直してから、このページを再読み込みしてください。",
   "common.back_to_hub": "← ハブに戻る",

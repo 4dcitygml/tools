@@ -309,7 +309,8 @@ class ReportContractTest(unittest.TestCase):
     def test_practice_repositories_are_validated_like_any_other(self):
         # The practice repositories run the whole pipeline (Exchange Contract Part C): a stale
         # report is a stale report there too.
-        self.assertFalse(gate.evaluate(self.api, '4dcitygml/sample-tokyo-station', self.pr)['valid'])   # another repository's report
+        for practice in ('4dcitygml/sample-munich-station', '4dcitygml/sample-newyork-station', '4dcitygml/sample-tokyo-station'):
+            self.assertFalse(gate.evaluate(self.api, practice, self.pr)['valid'], practice)   # another repository's report
         self.assertTrue(self.evaluate()['valid'])
         self.pr['body'] = 'changed after the report'
         self.assertEqual(self.evaluate()['reason'], 'report-stale')

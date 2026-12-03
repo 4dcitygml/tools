@@ -11,7 +11,7 @@ from scripts import building_compare as C
 from scripts.building_compare import compare
 
 PLATEAU = dialects.dialect("plateau")
-TOKYO_FRAME = C.Frame(C.LATLON.transform, 35.71)   # the fixtures: latitude, longitude, height
+FIXTURE_FRAME = C.Frame(C.LATLON.transform, 35.71)   # the fixtures: latitude, longitude, height
 
 
 def citygml(buildings: list[tuple[str, str, list[tuple[float, float]], str]]) -> str:
@@ -49,7 +49,7 @@ class YearlyCityGMLMeshTest(unittest.TestCase):
             new_path = Path(directory) / "new.gml"
             old_path.write_text(old_xml, encoding="utf-8")
             new_path.write_text(new_xml, encoding="utf-8")
-            return C.load_buildings(old_path, TOKYO_FRAME, PLATEAU), C.load_buildings(new_path, TOKYO_FRAME, PLATEAU)
+            return C.load_buildings(old_path, FIXTURE_FRAME, PLATEAU), C.load_buildings(new_path, FIXTURE_FRAME, PLATEAU)
 
     def test_id_change_with_same_lod0_uses_fingerprint(self):
         ring = [(35.70, 139.70), (35.70, 139.701), (35.701, 139.701), (35.701, 139.70), (35.70, 139.70)]
@@ -88,7 +88,7 @@ class YearlyCityGMLMeshTest(unittest.TestCase):
 
 class TestTheFrame(unittest.TestCase):
     """D-4b5: the comparison assumed JGD2011 latitude / longitude, three-dimensional posLists and a
-    Tokyo reference latitude. It reads the file's own CRS and dimension now."""
+    fixed reference latitude. It reads the file's own CRS and dimension now."""
 
     def write(self, d, srs, poslist, dimension="3", corners=("0 0", "1 1")):
         path = Path(d) / "t.gml"
