@@ -130,7 +130,7 @@
       <span id="sourceStatus"></span>
       <span style="flex:1"></span>
       <button id="btnDiscard" disabled data-i18n="editor.btn_discard">Discard changes</button>
-      <button id="btnPr" class="primary" disabled data-i18n="editor.btn_submit_changes">Send changes</button>
+      <button id="btnPr" class="primary" disabled data-i18n="editor.btn_submit_changes">Send proposal</button>
     </div>
   </div>
 </div>
@@ -138,18 +138,18 @@
 <div id="modalBack">
   <div id="modal">
     <h2 data-i18n="editor.modal_title">Send your proposal to the city</h2>
-    <div class="sub" data-i18n="editor.modal_sub">The city data is not changed directly; a readable summary for the city's people is generated from the selected sources and the before/after values.</div>
+    <div class="sub" data-i18n="editor.modal_sub">The city data is not changed directly; a readable summary for the city's staff is generated from the selected sources and the before/after values.</div>
     <div class="sub" id="modalTarget"></div>
     <div id="prPreview"></div>
     <table id="modalTable"><thead><tr><th data-i18n="editor.th_item">Item</th><th data-i18n="editor.th_old">Before</th><th data-i18n="editor.th_new">After</th><th data-i18n="editor.th_source">Source</th></tr></thead><tbody></tbody></table>
-    <label id="prReasonLabel" style="font-weight:600; font-size:12px;">Reason and supporting evidence (required)</label>
+    <label id="prReasonLabel" style="font-weight:600; font-size:12px;" data-i18n="editor.reason_label">Reason and evidence (required)</label>
     <textarea id="prReason"></textarea>
     <div id="pretestResult"><div class="pretestNote" data-i18n="editor.pretest_note_initial">Before sending, your changes are checked on this computer.</div></div>
     <div id="submitConfirm" style="display:none"></div>
     <div id="modalBtns">
       <button id="btnCancel" data-i18n="editor.btn_cancel">Cancel</button>
       <button id="btnPretest" data-i18n="editor.btn_pretest">Check before sending</button>
-      <button id="btnReview" class="primary" disabled data-i18n="editor.btn_review">Review before sending</button>
+      <button id="btnReview" class="primary" disabled data-i18n="editor.btn_review">Show what will be sent</button>
       <button id="btnSubmit" class="primary" disabled style="display:none" data-i18n="editor.btn_send_confirmed">Send as shown</button>
       <button id="btnDoneClose" class="primary" style="display:none;" data-i18n="editor.btn_done_close">Close and return to the Attribute Editor</button>
     </div>
@@ -811,13 +811,11 @@ $('btnSubmit').onclick = async () => {
   $('btnSubmit').disabled = true;
   $('btnPretest').disabled = true;
   $('modalResult').innerHTML = sendingHtml();
-  whileSending(true);
   try {
-    const res = await api('/api/send/attr', {...proposalPayload(), earlier, policyVersion: shownPolicy}).catch(unanswered);
-    whileSending(false);
+    const res = await api('/api/send/attr', {...proposalPayload(), policyVersion: shownPolicy}).catch(unanswered);
     $('modalResult').innerHTML = sentHtml(res);
     pretestPassed = false;
-    // received: nothing on the screen sends it again
+    // handed over: nothing on the screen sends it again
     $('btnCancel').style.display = 'none';
     $('btnPretest').style.display = 'none';
     $('btnReview').style.display = 'none';
@@ -834,8 +832,7 @@ $('btnSubmit').onclick = async () => {
     // Load the building again to refresh the display (modal stays open)
     await openBuilding();
   } catch (e) {
-    whileSending(false);
-    earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
+    earlierAfter(e);   // a send the checks stopped leaves its copy; a reload opens on it
     $('modalResult').innerHTML = `<span style="color:var(--danger)">❌ ${esc(e.message)}</span>`;
     if (e.noAnswer) {   // no Send, check or review button until the dialog is opened again
       pretestPassed = false;

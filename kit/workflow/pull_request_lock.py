@@ -2,7 +2,7 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
 """The pull request stage, the repository's side: when a pull request is opened, whoever
-opened it, its conversation is locked to the city's people (GitHub's lock: those who may
+opened it, its conversation is locked to the city's staff (GitHub's lock: those who may
 write still comment and review). The talk with a proposer is on the proposal's issue,
 where image data is kept out of sight; a pull request is the city's fair copy.
 

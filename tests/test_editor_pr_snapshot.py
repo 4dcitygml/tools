@@ -42,12 +42,12 @@ class TestEditorPrSnapshot(pp._PushFixture):
 
     def capture(self, send) -> dict:
         result = send()
-        branch, issue = result["branch"], self.hub.nodes[result["receipt"]]
+        branch, commit, issue = result["branch"], result["commit"], self.hub.nodes[self.receipt(result)]      # the order's send, as the hub's sender repeats it
         return {
             "resultKeys": sorted(result),
             "branch": normalized(branch),
-            "commitMessage": normalized(git(self.clone, "log", "-1", "--format=%B", branch)),
-            "changedFiles": git(self.clone, "diff", "--name-only", f"{branch}~1", branch).splitlines(),
+            "commitMessage": normalized(git(self.clone, "log", "-1", "--format=%B", commit)),
+            "changedFiles": git(self.clone, "diff", "--name-only", f"{commit}~1", commit).splitlines(),
             "issue": {"title": issue["title"], "text": fmt.human_part(issue["versions"][0][1]),
                       "about": fmt.parse([issue["versions"][1][1]])["meta"]["about"]},
         }

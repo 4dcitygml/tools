@@ -6,7 +6,7 @@
 One process serves one city clone: it keeps the clone's main in line with the city
 repository (git_sync), serves the attribute and texture editors (/attr/, /tex/) on the
 same server, holds the GitHub account the city is bound to (accounts), lists the person's own
-proposals, offers the screen of the city's people, and announces newer tool versions (applied at
+proposals, offers the screen of the city's staff, and announces newer tool versions (applied at
 Restart or the next start). At start it hands over once through the launcher copy when it had to
 rewrite it, tidies what older versions left (tools/hub/older.py) and registers the city's app when
 it is missing. Everything it needs travels in its own folder (runtime.py and the other shared
@@ -29,7 +29,7 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 APP_DIR = Path(__file__).resolve().parent
 # The shared runtime (program/runtime.py in the bundle, tools/runtime.py in the source
@@ -43,9 +43,10 @@ import runtime  # noqa: E402
 import accounts  # noqa: E402
 import git_sync  # noqa: E402
 import shortcuts  # noqa: E402
-import city_screen  # noqa: E402  (the screen of the city's people on the issue, next to the hub)
+import city_screen  # noqa: E402  (the screen of the city's staff on the issue, next to the hub)
 import session  # noqa: E402  (the account side and the process state, next to the hub)
 import older  # noqa: E402  (what a start tidies: older versions, this version already running; next to the hub)
+import sender  # noqa: E402  (the one sender of the editors' orders, next to the hub)
 from attr_editor import app as attr  # noqa: E402  (the editors: route groups of this server)
 from tex_editor import app as tex  # noqa: E402
 from chooser import app as chooser  # noqa: E402  (the building chooser: the map, handed the data owner and the tools)
@@ -115,6 +116,7 @@ class Hub(city_screen.Screen):
         self._editor_lock = threading.Lock()
         self._warm_lock = threading.Lock()
         self._contributions = runtime.Memo()   # the account's proposals / issues, for that account
+        self.sender = sender.Sender(self._orders, self._send_order)   # the editors' orders, sent one at a time
 
     # ---- Repository / account status ----
     def nwo(self) -> "str | None":
@@ -150,7 +152,36 @@ class Hub(city_screen.Screen):
         with self._editor_lock:
             if self._editor is None:
                 self._editor = tex.TexRepo(self.root)
+                self._editor.ordered = self._ordered
             return self._editor
+
+    def _ordered(self) -> None:
+        """An order was made: the remembered list lacks its row, and the sender is woken."""
+        self._contributions.clear()
+        self.sender.wake()
+
+    def _send_order(self, order: dict) -> bool:
+        """The sender's send of one order; an order that is none any more changed the list, so the remembered one is forgotten."""
+        ended = self.editor().send_order(order)
+        if ended:
+            self._contributions.clear()
+        return ended
+
+    def _orders(self) -> list:
+        """The clone's orders to send (the editors' Repo.orders); none from a clone the editors cannot read."""
+        try:
+            return self.editor().orders()
+        except Exception as e:  # noqa: BLE001 - such a clone says so when an editor is opened
+            print(f"  the proposals waiting to be sent were not read ({type(e).__name__})")
+            return []
+
+    def send_orders(self) -> bool:
+        """Wake the sender, which repeats the send of every order of the clone: at the hub's start, once the city is
+        synced and the account is known. False without an account (nothing is sent as nobody)."""
+        if not self._session.login:
+            return False
+        self.sender.wake()
+        return True
 
     def warm(self) -> threading.Thread:
         """Read every tile's footprints in the background (a streaming read of the map data only), so that the chooser
@@ -182,9 +213,11 @@ class Hub(city_screen.Screen):
     def contributions(self, force: bool = False) -> dict:
         login = self._session.login
         fresh, data = self._contributions.get(login)
-        if fresh and not force:
-            return data
-        return self._contributions.set(self._fetch_contributions(), 30, key=login)
+        if not fresh or force:
+            data = self._contributions.set(self._fetch_contributions(), 30, key=login)
+            if any(p["status"] == "order" for p in data["proposals"]):
+                self.sender.wake()   # GitHub was read just now and the list holds an order: the sender is woken (it returns at once; the send runs behind the answer)
+        return data
 
     def kit_github(self, token: str) -> GitHub:
         """The kit's GitHub client for one action, the one way the list and the screen reach GitHub (tests hand in the
@@ -192,7 +225,8 @@ class Hub(city_screen.Screen):
         return GitHub(token, longest=LONGEST_WAIT)
 
     # A proposal that has to be sent again (the kit says so: `next` is "again") opens in its editor on the copy of what was sent, where this
-    # computer holds one; a copy that no row of the list has is listed at once (the kit matches them). No table of states here.
+    # computer holds one. The orders to send are listed before the proposals, read from the refs and the copies at each refresh; an order
+    # whose commit GitHub holds as a whole proposal is that proposal's row only. No table of states here.
 
     def _fetch_contributions(self) -> dict:
         """The account's proposals and how each stands, as the kit reads them (propose.mine), and
@@ -209,8 +243,7 @@ class Hub(city_screen.Screen):
             reason = tr("hub.err_gh_not_connected")
             return {"ok": False, "reason": reason, "login": None, **empty}
         try:
-            kept = self._kept_copies(nwo)
-            found = propose.mine(self.kit_github(token), nwo, login, kept)
+            found = propose.mine(self.kit_github(token), nwo, login)
         except GitHubBusy:
             return {"ok": False, "reason": github_busy(), "login": login, **empty}
         except GitHubError as exc:
@@ -223,31 +256,31 @@ class Hub(city_screen.Screen):
             p["title"] = issue_showing.shown(str(p["title"]), line=True)
             if "reason" in p:
                 p["reason"] = issue_showing.shown(str(p["reason"] or ""))
-        by_commit = {copy["commit"]: copy for copy in kept}
+        kept = copies.read(nwo)      # the editors' saved input, by commit: what "Open again" opens on
         for p in found["proposals"]:
-            p["open"] = self._opening(by_commit.get(p["copy"])) if p["next"] == "again" else None
-        for one in found.pop("unsent"):     # a copy no row has: listed at once, as a row without a number
-            found["proposals"].append({**one, "receipt": None, "number": None, "url": None, "issue": None, "open": self._opening(by_commit[one["copy"]]),
-                                       "title": " ".join(part for part in (one["building"], one["tile"]) if part) or one["copy"][:8]})
-        found["proposals"].sort(key=lambda p: p["updated"], reverse=True)
-        merged = sum(p["status"] == "merged" for p in found["proposals"])
+            p["open"] = self._opening(p.get("commit"), kept.get(p.get("commit"))) if p["next"] == "again" else None
+        proposals = self._order_rows({p.get("commit") for p in found["proposals"]}) + found["proposals"]
+        merged = sum(p["status"] == "merged" for p in proposals)
         return {"ok": True, "login": login, "nwo": nwo,
-                "proposals": found["proposals"], "issues": found["other"], "merged": merged, "badge": badge_for(merged)}
+                "proposals": proposals, "issues": found["other"], "merged": merged, "badge": badge_for(merged)}
 
-    def _kept_copies(self, nwo: str) -> list:
-        """What this computer kept of the proposals it sent to the city (one file per city beside the settings, written by the editors'
-        send): each record with its commit. [] when there is none."""
-        return [{**record, "commit": commit} for commit, record in copies.read(nwo).items()]
+    def _order_rows(self, held: set) -> list:
+        """The rows of what this computer has still to send, none of them a proposal yet (no number, no link), the latest first as the
+        proposals under them: each order with the one line "order". An order whose commit is in `held` (GitHub holds its proposal)
+        has that proposal's row."""
+        return [{"receipt": None, "number": None, "url": None, "issue": None, "status": "order", "next": "wait", "open": None,
+                 "title": issue_showing.shown(str(o["copy"].get("title") or o["commit"][:8]), line=True), "updated": str(o["copy"].get("time") or "")}
+                for o in self._orders() if o["commit"] not in held][::-1]
 
-    def _opening(self, copy: "dict | None") -> "dict | None":
-        """Where "Open again" goes for a copy: {"url" (the editor's page), "tile", "bid", "copy"}, or None when it cannot be opened on this computer: no
-        copy here, or a texture copy whose commit this clone no longer holds (the editor reads the sent images from it)."""
+    def _opening(self, commit: "str | None", copy: "dict | None") -> "dict | None":
+        """Where "Open again" goes for the copy of `commit`: {"url" (the editor's page), "tile", "bid", "copy"}, or None when it cannot be opened on
+        this computer: no copy here, or a texture copy whose commit this clone no longer holds (the editor reads the sent images from it)."""
         if not copy:
             return None
         tool = "tex_editor" if copy.get("kind") == "texture" else "attr_editor"
-        if tool == "tex_editor" and runtime.git(self.root, "cat-file", "-e", "--", f"{copy['commit']}^{{commit}}").returncode:
+        if tool == "tex_editor" and runtime.git(self.root, "cat-file", "-e", "--", f"{commit}^{{commit}}").returncode:
             return None
-        return {"url": TOOLS[tool]["url"], "tile": copy.get("tile") or "", "bid": copy.get("building") or "", "copy": copy["commit"]}
+        return {"url": TOOLS[tool]["url"], "tile": copy.get("tile") or "", "bid": copy.get("building") or "", "copy": commit}
 
 
 # --------------------------------------------------------------------------
@@ -311,6 +344,11 @@ def _setup_clone(h, m) -> None:
     h._json({"ok": True})
 
 
+def _setup_open(h, m) -> None:
+    SESSION.open_again()
+    h._json({"ok": True})
+
+
 def _needs_clone(h, m) -> "bool | None":
     if SESSION.hub is not None:
         return False
@@ -352,7 +390,8 @@ RESTART_CODE = 75   # the launcher (install/release/citygml.sh, .ps1) then start
 
 def _restart(h, m) -> None:
     """Restart with the installed newer version (the "ready" band): answer at once with what the page says; then,
-    holding the clone's lock so that a running send finishes first, end the server. main() ends with RESTART_CODE, the
+    holding the clone's lock so that an editor's request that writes the clone finishes first, end the server (a
+    proposal being sent in the background is cut and sent again at the start that follows). main() ends with RESTART_CODE, the
     launcher starts the newest installed version, and it opens a new tab as any start does."""
     city = SESSION.city
     h._json({"ok": True, "said": tr("hub.restart_new_tab", command=shortcuts.start_command(city)) if city else ""})
@@ -388,7 +427,7 @@ ROUTES = [
     _get(r"/api/settings", lambda h, m: h._json(SESSION.settings_payload())),
     _get(r"/api/contributions", lambda h, m: h._json({"ok": True, **SESSION.hub.contributions()})),
     _get(r"/api/screen/permission", lambda h, m: h._json(SESSION.hub.screen_entry())),
-    _get(r"/api/screen", lambda h, m: h._json(SESSION.hub.screen_queue())),
+    _get(r"/api/screen", lambda h, m: h._json(SESSION.hub.screen_queue(parse_qs(urlsplit(h.path).query).get("cursor", [None])[0]))),      # the record's next page
     _get(r"/api/screen/(\d+)", lambda h, m: h._json(SESSION.hub.screen_detail(int(m[1])))),
     _get(r"/api/screen/(\d+)/(content|items|views|history)", lambda h, m: h._json(getattr(SESSION.hub, "screen_" + m[2])(int(m[1])))),
     _get(r"/api/screen/(\d+)/(before|after)/api/building/([^/]+)/([^/]+)",
@@ -402,6 +441,7 @@ ROUTES = [
     _post(r"/api/accounts/delete", _delete_account),
     _post(r"/api/settings/forget", lambda h, m: _forget(h, False)),
     _post(r"/api/setup/clone", _setup_clone),
+    _post(r"/api/setup/open", _setup_open),
     _post(r"/api/stop", _stop),
     _post(r".*", _needs_clone),
     _post(r"/api/restart", _restart),

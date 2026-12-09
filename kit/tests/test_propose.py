@@ -1,8 +1,9 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of the proposer's entry on a send, against the in-memory GitHub: what an
-application is told when a send stops, wherever it stops. (The entry on a request for the
-state is in test_proposal_status.py; a whole send with git is run in test_issue_receiving_git.py.)
+"""Tests of the proposer's entry on a send, against the in-memory GitHub. A send is one act that can be
+repeated: it asks GitHub first whether the commit's proposal is there, sends it from the beginning when
+it is not, closes what it replaces and asks once more; only a proposal that is open and whole then is "sent". (The entry on a request for the state is in
+test_proposal_status.py; a whole send with git is run in test_issue_receiving_git.py.)
 """
 from __future__ import annotations
 
@@ -10,24 +11,32 @@ import http.client
 import os
 import sys
 
+import pytest
+
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
 from interfaces import handover_app as app  # noqa: E402
 from interfaces import handover_issue as fmt  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
-from proposer import propose  # noqa: E402
+from proposer import propose, proposal_status  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
+from shared.git_client import GitFault  # noqa: E402
 from intake_world import REPO, Intake  # noqa: E402
 from test_handover import blob, commit_id  # noqa: E402
 
+LARGE = blob(273000)                # a proposal in six texts: the issue's and five comments
+FIRST, LATER = blob(4000, "first"), blob(4000, "later")
+HERE = ("T1", "G1")                 # the tile and the building a proposal is about
 
-def send(who, cargo: bytes = blob(273000), text: str = "One value.\n", repo: str = REPO, reason: "str | None" = "Seen on site.", **earlier) -> list:
+
+def send(who, cargo: bytes = LARGE, text: str = "One value.\n", repo: str = REPO, reason: "str | None" = "Seen on site.", about: tuple = HERE) -> list:
     """Every reply to one send, each as interface A lays it down; the bundle is stood in for (no git here)."""
     replies: list = []
-    real, propose.make_bundle = propose.make_bundle, lambda _clone, _base, _branch: (cargo, commit_id(cargo))
+    real, propose.make_bundle = propose.make_bundle, lambda *_args: (cargo, commit_id(cargo))
     try:
-        propose.run({"op": "send", "id": "r1", "repository": repo, "proposal": {"clone": "/kit/city", "branch": "b", "title": "Update: G1", "text": text,
-                                                                                             **({} if reason is None else {"reason": reason})}, **earlier},
+        propose.run({"op": "send", "id": "r1", "repository": repo,
+                     "proposal": {"clone": "/kit/city", "branch": "b", "title": "Update: G1", "text": text, "tile": about[0], "building": about[1],
+                                  **({} if reason is None else {"reason": reason})}},
                     who, replies.append, sleep=lambda _seconds: None)
     finally:
         propose.make_bundle = real
@@ -35,254 +44,477 @@ def send(who, cargo: bytes = blob(273000), text: str = "One value.\n", repo: str
     return replies
 
 
-def test_a_send_that_stops_after_the_issue_exists_is_told_with_its_receipt():
-    for writes in (1, 3, 7, 9):                        # at the first comment, at a later one, at the body's data, at a comment's
-        w = Intake()
-        w.hub.writes_left = writes
-        replies = send(w.ann)
-        (number,) = list(w.hub.nodes)
-        assert replies[-1]["code"] == app.UNKNOWN and replies[-1]["receipt"] == number, (writes, replies[-1])    # not "nothing was sent"
-        assert {"kind": "progress", "id": "r1", "stage": "waiting", "receipt": number, "seconds": 120, "parts": 6} in replies
+def sent(who, cargo: bytes, **more) -> int:
+    """The receipt of a send that is told as sent."""
+    last = send(who, cargo, **more)[-1]
+    assert last["kind"] == "sent", last
+    return last["receipt"]
+
+
+def cut(w, writes: int, cargo: bytes = LARGE) -> dict:
+    """The last reply to a send whose connection is lost after `writes` writes; the connection is back afterwards."""
+    w.hub.writes_left = writes
+    last = send(w.ann, cargo)[-1]
+    w.hub.writes_left, w.hub.down = None, False
+    return last
+
+
+def states(w) -> dict:
+    """Every issue of the repository with its state and GitHub's reason for it."""
+    return {number: (node["state"], node["state_reason"]) for number, node in w.hub.nodes.items() if not node["pull"]}
+
+
+OPEN, REPLACED = ("open", None), ("closed", "not_planned")
+CUTS = (1, 3, 7, 9)                 # the connection is lost while the comments are made, and while the data goes in
+
+
+# ---- the replies ------------------------------------------------------------------------------------------------
+def test_a_send_gives_one_reply_sent_with_the_issue_and_the_commit():
     w = Intake()
-    assert send(w.ann)[-1] == {"kind": "sent", "id": "r1", "receipt": 1, "commit": commit_id(blob(273000))}
+    assert send(w.ann) == [{"kind": "sent", "id": "r1", "receipt": 1, "commit": commit_id(LARGE)}]
 
 
-def test_a_send_whose_creating_request_got_no_answer_is_not_told_that_nothing_was_sent():
-    for broken in ({"writes_left": 0}, {"out_of_order": "/issues"}):
-        w = Intake()
-        vars(w.hub).update(broken)
-        last = send(w.ann)[-1]
-        assert last["code"] == app.UNKNOWN and "receipt" not in last and "may exist" in last["message"], last
-    for broken in (http.client.IncompleteRead(b""), http.client.BadStatusLine("x")):      # the entry never raises for what GitHub does
-        w = Intake()
-        cut = w.client("t-ann")
-
-        def lost(path, token, method="GET", payload=None, broken=broken):
-            raise broken
-        cut.call = lost
-        assert send(cut)[-1]["code"] == app.UNKNOWN
-        said: list = []
-        propose.run({"op": "status", "id": "r2", "repository": REPO, "receipt": 1}, cut, said.append)
-        assert said[0]["code"] == app.GITHUB                                               # asking creates nothing
-
-
-def test_what_is_refused_before_anything_is_created_says_that_nothing_was_sent():
+# ---- named by content, asked of GitHub --------------------------------------------------------------------------
+def test_the_same_commit_sent_twice_makes_one_issue():
     w = Intake()
-    assert send(w.client("not a token"))[-1]["code"] == app.GITHUB                         # GitHub said no
-    for text in ("see " + fmt.MARK, "word " * 14000):                                      # the kit says no: a mark, too long
-        assert send(w.ann, text=text)[-1]["code"] == app.REFUSED
+    first, again = send(w.ann)[-1], send(w.ann)[-1]
+    assert (again, list(w.hub.nodes)) == (first, [first["receipt"]])
+
+
+def test_the_same_commit_sent_again_writes_nothing():
+    w = Intake()
+    send(w.ann)
     asked: list = []
-    cut = w.client("t-ann")
-
-    def no_address(path, token, method="GET", payload=None):
-        asked.append(path)
-        raise http.client.InvalidURL("URL can't contain control characters")
-    cut.call = no_address
-    for repo in ("owner/na me", "owner", "owner/repo/x"):                                  # not owner/name: the request is not valid,
-        assert send(cut, repo=repo) == [{"kind": "error", "id": "r1", "code": app.INVALID,
-                                         "message": f"send: 'repository' holds {repo!r}, which is not what it must be (The city repository, as owner/name)"}]
-        said: list = []
-        propose.run({"op": "status", "id": "r2", "repository": repo, "receipt": 1}, cut, said.append)
-        assert said[0]["code"] == app.INVALID
-    assert not asked and not w.hub.nodes                                                   # and nothing is asked of GitHub for it
-    assert send(cut)[-1]["code"] == app.REFUSED and asked                                  # an address that cannot be asked, found on the way
+    plain = w.ann.call
+    w.ann.call = lambda path, token, method="GET", payload=None: (asked.append((method, path, "mutation" in str((payload or {}).get("query")))), plain(path, token, method, payload))[1]
+    send(w.ann)
+    assert asked[0] == ("GET", "/user", False), asked                    # who the account is, then only looks: nothing is written
+    assert [one for one in asked if one[0] != "GET" and one[1:] != ("/graphql", False)] == [], asked
 
 
-def test_the_reason_is_a_field_of_its_own_and_nothing_is_sent_without_it():
+def test_a_commit_whose_proposal_was_closed_is_sent_again_as_a_new_issue():
     w = Intake()
-    (missing,) = send(w.ann, reason=None)                                  # an application of before: the reason in the text, no field
-    assert (missing["code"], missing["message"]) == (app.INVALID, "proposal: 'reason' is missing")
-    for text, reason in (("One value.\n", ""), ("One value.\n", " \n"), ("## Why <!--sec:reason-->\n\nSeen.\n", ""),
-                         ("## Why <!--sec:reason-->\n\nSeen.\n", "Seen on site.")):
-        last = send(w.ann, text=text, reason=reason)[-1]
-        assert last["code"] == app.REFUSED and "`reason`" in last["message"], last
-    assert not w.hub.nodes and not w.hub.writes                            # nothing was written for any of them
-    assert send(w.ann)[-1]["kind"] == "sent"
-    assert fmt.laid_out(fmt.words("t", "One value.\n", "Seen on site.")) in w.hub.nodes[1]["versions"][0][1]
+    first = sent(w.ann, FIRST)
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{first}", {"state": "closed", "state_reason": "not_planned"})
+    assert sent(w.ann, FIRST) != first
 
 
-def test_a_proposal_too_large_is_told_with_its_size_and_the_limit_and_nothing_is_written():
+def test_someone_elses_proposal_of_the_same_commit_is_not_this_accounts():
     w = Intake()
-    last = send(w.ann, cargo=blob(600000))[-1]
-    assert (last["code"], last["size"], "at most 10" in last["message"]) == (app.REFUSED, 600000, True), last
-    assert 0 < last["limit"] < 600000 and not w.hub.nodes and not w.hub.writes
+    assert sent(w.bob, FIRST) != sent(w.ann, FIRST)
 
 
-def test_an_answer_that_says_done_and_lacks_what_it_must_hold_is_an_error_reply_and_no_exception():
+def test_a_look_that_fails_sends_nothing():
     w = Intake()
-    for answer in ({}, [], None, {"number": 7}, "done"):                # 201, and no issue number, or no node id, in it
-        odd = w.client("t-ann")
-        odd.call = lambda path, token, method="GET", payload=None, answer=answer: (201, answer, {})
-        last = send(odd)[-1]
-        assert last["code"] == app.UNKNOWN and "did not hold what it must" in last["message"], (answer, last)      # it may exist
-    for answer in ({}, {"data": None}, {"data": {}}, {"data": {"repository": None}}, {"data": {"repository": {"issue": {}}}},
-                   {"data": {"repository": {"issue": {"body": "x", "author": None, "closedByPullRequestsReferences": {"nodes": [{}]}}}}}):
-        odd = w.client("t-ann")
-        odd.call = lambda path, token, method="GET", payload=None, answer=answer: (200, answer, {})
-        said: list = []
-        propose.run({"op": "status", "id": "r2", "repository": REPO, "receipt": 1}, odd, said.append)
-        assert len(said) == 1 and said[0]["code"] == app.GITHUB and "did not hold what it must" in said[0]["message"], (answer, said)
-
-
-# ---- a send that follows an earlier one (BC13, decided points 3 and 4) -------------------------------------------------------
-SINCE = "2026-11-29T10:00:00Z"
-LATER = blob(4000, "later")
-
-
-def test_before_a_second_send_of_unknown_outcome_the_kit_looks_whether_the_earlier_one_arrived():
-    w = Intake()
-    first = send(w.ann, blob(4000, "first"))[-1]
-    assert first["kind"] == "sent" and len(w.hub.nodes) == 1
-    asked: list = []
-    plain = w.ann.gql
-    w.ann.gql = lambda query, *repo, **variables: (asked.append(variables.get("q")), plain(query, *repo, **variables))[1]
-    again = send(w.ann, blob(4000, "first"), earlier=first["commit"], earlier_time=SINCE)[-1]
-    assert again == {"kind": "sent", "id": "r1", "receipt": first["receipt"], "commit": first["commit"], "arrived": first["receipt"]}
-    assert len(w.hub.nodes) == 1                                              # arrived: nothing was sent
-    assert asked == [f"repo:{REPO} author:ann type:issue created:>=2026-11-28"]      # one search of this account's issues, from the day before (a copy is stamped after the send)
-    local = send(w.ann, blob(4000, "first"), earlier=first["commit"], earlier_time="2026-11-29T08:00:00+09:00")[-1]       # a time of Japan: 2026-11-28T23:00:00Z
-    assert local["kind"] == "sent" and local["arrived"] == first["receipt"] and asked[-1].endswith("created:>=2026-11-27")
-    other = send(w.ann, LATER, earlier=commit_id(b"never sent"), earlier_time=SINCE)[-1]     # not found: it is sent
-    assert other["kind"] == "sent" and "arrived" not in other and len(w.hub.nodes) == 2
-    unseen = send(w.bob, LATER, earlier=first["commit"], earlier_time=SINCE)[-1]             # an issue of someone else is not this proposer's
-    assert unseen["kind"] == "sent" and "arrived" not in unseen
-
-
-def test_a_corrected_commit_after_an_earlier_send_that_arrived_and_was_returned_is_sent_and_the_earlier_issue_is_closed():
-    w = Intake()
-    first = send(w.ann, blob(4000, "first"))[-1]                                 # arrived; the reply was lost: the application kept no receipt
-    intake.return_proposal(w.reviewer, REPO, first["receipt"], ["quality"])
-    again = send(w.ann, LATER, earlier=first["commit"], earlier_time=SINCE)[-1]       # the corrected commit is another one
-    assert again["kind"] == "sent" and "arrived" not in again and again["commit"] == commit_id(LATER) and len(w.hub.nodes) == 2
-    assert again["receipt"] != first["receipt"] and again["closed"] == first["receipt"]
-    assert (w.hub.nodes[first["receipt"]]["state"], w.hub.nodes[first["receipt"]]["state_reason"]) == ("closed", "not_planned")
-    same = send(w.ann, LATER, earlier=first["commit"], earlier_time=SINCE)[-1]        # the corrected commit sent once more, the reply lost again
-    assert same == {"kind": "sent", "id": "r1", "receipt": again["receipt"], "commit": again["commit"], "arrived": again["receipt"]} and len(w.hub.nodes) == 2
-
-
-def test_the_same_commit_sent_again_after_a_send_cut_short_is_sent_and_not_told_to_have_arrived():
-    w = Intake()
-    cargo = blob(273000)                                                         # several parts: the issue can hold the head and still lack data
-    w.hub.writes_left = 7                                                        # the send stops after the body's data, before the comments'
-    cut = send(w.ann, cargo)[-1]
-    w.hub.writes_left, w.hub.down = None, False                                  # the connection is back
-    (stopped,) = list(w.hub.nodes)
-    assert cut["kind"] == "error" and cut["receipt"] == stopped and intake.load(w.admin, REPO, stopped)["kind"] == "incomplete"
-    again = send(w.ann, cargo, earlier=commit_id(cargo), earlier_time=SINCE)[-1]       # the very commit, as the kit's command line sends it
-    assert again["kind"] == "sent" and "arrived" not in again and again["commit"] == commit_id(cargo)
-    assert again["receipt"] != stopped and len(w.hub.nodes) == 2 and intake.load(w.admin, REPO, again["receipt"])["kind"] == "proposal"
-    assert "closed" in again or "not_closed" in again                           # the incomplete one is dealt with by the closing step, which says what came of it
-    same = send(w.ann, cargo, earlier=commit_id(cargo), earlier_time=SINCE)[-1]        # now the issue is whole: this is "arrived"
-    assert same == {"kind": "sent", "id": "r1", "receipt": again["receipt"], "commit": again["commit"], "arrived": again["receipt"]} and len(w.hub.nodes) == 2
-
-
-def watched(client):
-    """The GraphQL queries a client makes, in order (a list that fills as the client is used)."""
-    asked: list = []
-    plain = client.gql
-    client.gql = lambda query, *repo, **variables: (asked.append(query), plain(query, *repo, **variables))[1]
-    return asked
-
-
-def test_a_look_that_cannot_tell_sends_nothing_and_says_so_with_the_two_ways_on():
-    w = Intake()
-    first = send(w.ann, blob(4000, "first"))[-1]
     plain = w.ann.gql
 
     def broken(query, *repo, **variables):
-        if "search(" in query:
+        if "issues(" in query:
             raise GitHubError(502, "bad gateway")
         return plain(query, *repo, **variables)
     w.ann.gql = broken
-    again = send(w.ann, blob(4000, "first"), earlier=first["commit"], earlier_time=SINCE)[-1]
-    assert again["kind"] == "error" and again["code"] == app.UNKNOWN and len(w.hub.nodes) == 1          # nothing was sent on a guess
-    assert "bad gateway" in again["message"] and "send" in again["message"] and "issues" in again["message"]    # why, and the two ways on
-    w.ann.gql = lambda query, *repo, **variables: (lambda got: {"search": {"pageInfo": {}, "nodes": [{}]}} if "search(" in query else got)(plain(query, *repo, **variables))
-    odd = send(w.ann, blob(4000, "first"), earlier=first["commit"], earlier_time=SINCE)[-1]            # an answer that lacks what it must hold
-    assert odd["kind"] == "error" and odd["code"] == app.UNKNOWN and "did not hold" in odd["message"] and len(w.hub.nodes) == 1
+    last = send(w.ann)[-1]
+    assert (last["code"], last["status"], list(w.hub.nodes)) == (app.GITHUB, 502, [])
 
 
-def test_a_look_that_would_need_too_many_requests_cannot_tell():
+def test_a_look_whose_answer_lacks_what_it_must_hold_sends_nothing():
     w = Intake()
-    first = send(w.ann, blob(4000, "first"))[-1]
-    for at in range(40):
-        w.ann.rest("PATCH", f"/repos/{REPO}/issues/{first['receipt']}", {"body": f"edited {at}"})
-    w.hub.edit_page_size = 1                                                   # every page holds one version: 40 pages for one issue
-    asked = watched(w.ann)
-    again = send(w.ann, blob(4000, "other"), earlier=commit_id(b"nothing"), earlier_time=SINCE)[-1]
-    assert again["kind"] == "error" and again["code"] == app.UNKNOWN and "30 requests" in again["message"] and len(w.hub.nodes) == 1
-    assert len(asked) == 30                                                    # the bound: a search and 29 pages of the history
-
-
-def test_a_known_receipt_is_read_by_its_number_and_not_searched_for():
-    w = Intake()
-    first = send(w.ann, blob(4000, "first"))[-1]
     plain = w.ann.gql
-    w.ann.gql = lambda query, *repo, **variables: ({"search": {"pageInfo": {"hasNextPage": False}, "nodes": []}} if "search(" in query else plain(query, *repo, **variables))   # the search lags
-    asked = watched(w.ann)
-    again = send(w.ann, blob(4000, "first"), earlier=first["commit"], earlier_receipt=first["receipt"], earlier_time=SINCE)[-1]
-    assert again == {"kind": "sent", "id": "r1", "receipt": first["receipt"], "commit": first["commit"], "arrived": first["receipt"]} and len(w.hub.nodes) == 1
-    assert len(asked) == 1 and "search(" not in asked[0]                         # one read of that issue
-    sent = send(w.ann, LATER, earlier=first["commit"], earlier_receipt=first["receipt"], earlier_time=SINCE)[-1]     # not that commit: sent
-    assert sent["kind"] == "sent" and "arrived" not in sent and len(w.hub.nodes) == 2
-    w.ann.gql = lambda query, *repo, **variables: (_ for _ in ()).throw(GitHubError(500, "boom")) if "num" in variables else plain(query, *repo, **variables)
-    broken = send(w.ann, LATER, earlier=first["commit"], earlier_receipt=first["receipt"], earlier_time=SINCE)[-1]
-    assert broken["kind"] == "error" and broken["code"] == app.UNKNOWN and broken["receipt"] == first["receipt"] and len(w.hub.nodes) == 2
+    w.ann.gql = lambda query, *repo, **variables: {"repository": {"issues": {"pageInfo": {}, "nodes": []}}} if "issues(" in query else plain(query, *repo, **variables)
+    last = send(w.ann)[-1]
+    assert (last["code"], "did not hold what it must" in last["message"], list(w.hub.nodes)) == (app.GITHUB, True, [])
 
 
-def test_a_send_that_follows_a_known_earlier_issue_closes_it_after_the_new_one_exists():
+# ---- whole or nothing -------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("writes", CUTS)
+def test_a_send_that_was_cut_is_an_error_of_githubs_and_names_no_receipt(writes):
+    last = cut(Intake(), writes)
+    assert (last["code"], "receipt" in last) == (app.GITHUB, False)
+
+
+def test_a_send_whose_creating_request_got_no_answer_is_an_error_of_githubs():
+    assert cut(Intake(), 0)["code"] == app.GITHUB
+
+
+@pytest.mark.parametrize("writes", CUTS)
+def test_a_send_cut_after_the_issue_was_made_and_sent_again_makes_a_second_issue_that_is_whole(writes):
     w = Intake()
-    earlier = send(w.ann, blob(4000, "first"))[-1]["receipt"]
-    intake.return_proposal(w.reviewer, REPO, earlier, ["quality"])               # waits to be sent again, and stays open
-    paths: list = []
+    cut(w, writes)
+    again = sent(w.ann, LARGE)
+    assert (again, intake.load(w.admin, REPO, again)["kind"]) == (2, fmt.PROPOSAL)
+
+
+@pytest.mark.parametrize("writes", CUTS)
+def test_the_issue_a_cut_send_left_is_closed_by_the_send_that_follows(writes):
+    w = Intake()
+    cut(w, writes)
+    sent(w.ann, LARGE)
+    assert states(w) == {1: REPLACED, 2: OPEN}
+
+
+def test_the_issue_a_cut_send_left_is_closed_by_a_later_send_of_another_building_too():
+    w = Intake()
+    cut(w, 7)
+    sent(w.ann, LATER, about=("T1", "G2"))
+    assert states(w) == {1: REPLACED, 2: OPEN}
+
+
+def test_a_send_cut_before_the_issue_was_made_and_sent_again_makes_the_one_issue():
+    w = Intake()
+    cut(w, 0)
+    assert (sent(w.ann, LARGE), list(w.hub.nodes)) == (1, [1])
+
+
+# ---- closed last: what the send replaces ------------------------------------------------------------------------
+@pytest.mark.parametrize("run", (False, True), ids=("checking", "screening"))
+def test_a_new_send_about_the_same_tile_and_building_closes_the_earlier_open_proposal(run):
+    w = Intake(run=run)
+    first = sent(w.ann, FIRST)
+    later = sent(w.ann, LATER)
+    assert states(w) == {first: REPLACED, later: OPEN}
+
+
+def test_the_earlier_proposal_is_closed_after_the_new_one_is_whole():
+    w = Intake()
+    first = sent(w.ann, FIRST)
+    writes: list = []
     plain = w.ann.call
-    w.ann.call = lambda path, token, method="GET", payload=None: (paths.append((method, path.split("/repos/")[-1].split("?")[0], payload)), plain(path, token, method, payload))[1]
-    done = send(w.ann, LATER, earlier=commit_id(blob(4000, "first")), earlier_receipt=earlier)[-1]
-    assert done["kind"] == "sent" and done["closed"] == earlier and "arrived" not in done and "not_closed" not in done
-    node = w.hub.nodes[earlier]
-    assert (node["state"], node["state_reason"]) == ("closed", "not_planned") and len(w.hub.nodes) == 2
-    made = next(at for at, (method, path, _) in enumerate(paths) if (method, path) == ("POST", f"{REPO}/issues"))
-    closed = next(at for at, (method, path, _) in enumerate(paths) if (method, path) == ("PATCH", f"{REPO}/issues/{earlier}"))
-    assert made < closed                                                    # the earlier issue is closed after the new one exists
+
+    def watched(path, token, method="GET", payload=None):
+        if method != "GET" and (path != "/graphql" or "mutation" in payload["query"]):
+            writes.append((method, path.split("/repos/")[-1]))
+        return plain(path, token, method, payload)
+    w.ann.call = watched
+    sent(w.ann, LATER)
+    assert writes == [("POST", f"{REPO}/issues"), ("POST", "/graphql"), ("PATCH", f"{REPO}/issues/{first}")]      # made, its data put in, and then the close
 
 
-def test_only_the_senders_own_proposal_of_the_earlier_commit_that_waits_to_be_sent_again_is_closed():
+def test_a_proposal_with_a_pull_request_of_the_citys_is_not_closed():
     w = Intake()
-    mine = send(w.ann, blob(4000, "first"))[-1]
-    intake.return_proposal(w.reviewer, REPO, mine["receipt"], ["quality"])
-    bobs = send(w.bob, blob(4000, "bobs"))[-1]["receipt"]
-    intake.return_proposal(w.reviewer, REPO, bobs, ["quality"])
-    plain = w.ann.rest("POST", f"/repos/{REPO}/issues", {"title": "A bug", "body": "It crashes."})["number"]      # her own, no proposal
-    w.hub.nodes[plain]["created"] = "2020-01-01T00:00:00Z"                        # long enough ago to read as "stalled", which waits to be sent again
-    paths: list = []
-    real = w.ann.call
-    w.ann.call = lambda path, token, method="GET", payload=None: (paths.append((method, path)), real(path, token, method, payload))[1]
-    named = {"earlier": mine["commit"], "earlier_time": SINCE}
-    for receipt, commit, why in ((bobs, mine["commit"], "not yours"), (plain, mine["commit"], "not the proposal"), (mine["receipt"], commit_id(b"another"), "not the proposal"),
-                                 (99, mine["commit"], "no such issue")):
-        done = send(w.ann, blob(4000, f"new{receipt}"), **{**named, "earlier": commit, "earlier_receipt": receipt})[-1]
-        assert done["kind"] == "sent" and "closed" not in done and why in done["not_closed"] and done["earlier_receipt"] == receipt, (receipt, done)
-    assert not [path for method, path in paths if method == "PATCH"]              # nothing was closed, and none was tried
-    ok = send(w.ann, blob(4000, "new"), **named, earlier_receipt=mine["receipt"])[-1]
-    assert ok["closed"] == mine["receipt"] and w.hub.nodes[mine["receipt"]]["state"] == "closed"
-    again = send(w.ann, blob(4000, "newer"), **named, earlier_receipt=mine["receipt"])[-1]       # closed already: not "closed now"
-    assert "closed" not in again and "already" in again["not_closed"] and again["earlier_receipt"] == mine["receipt"]
-    nameless = send(w.ann, blob(4000, "nameless"), earlier_receipt=mine["receipt"])[-1]          # no commit named: no way to tell it is that send's
-    assert nameless["kind"] == "sent" and "closed" not in nameless and "`earlier`" in nameless["not_closed"] and nameless["earlier_receipt"] == mine["receipt"]
+    first = sent(w.ann, FIRST)
+    w.take(w.admin, first)
+    sent(w.ann, LATER)
+    assert states(w)[first] == OPEN
 
 
-def test_an_earlier_issue_that_is_not_waiting_to_be_sent_again_is_left_open_and_a_failure_to_close_is_told():
+def test_a_proposal_the_city_returned_is_not_closed():
     w = Intake()
-    under_review = send(w.ann, blob(4000, "first"))[-1]["receipt"]               # the checks passed: the city's people look at it
-    done = send(w.ann, LATER, earlier=commit_id(blob(4000, "first")), earlier_receipt=under_review)[-1]
-    assert done["kind"] == "sent" and "closed" not in done and "screening" in done["not_closed"] and w.hub.nodes[under_review]["state"] == "open"
-    intake.return_proposal(w.reviewer, REPO, under_review, ["quality"])
+    first = sent(w.ann, FIRST)
+    intake.return_proposal(w.reviewer, REPO, first, ["quality"])
+    sent(w.ann, LATER)
+    assert states(w)[first] == OPEN
+
+
+def test_a_proposal_about_another_building_is_not_closed():
+    w = Intake()
+    first = sent(w.ann, FIRST)
+    sent(w.ann, LATER, about=("T1", "G2"))
+    assert states(w)[first] == OPEN
+
+
+@pytest.mark.parametrize("about", (("", ""), ("T1", ""), ("", "G1")))
+def test_a_send_that_does_not_say_its_tile_and_building_closes_no_proposal(about):
+    w = Intake()
+    first, same = sent(w.ann, FIRST), sent(w.ann, blob(4000, "same"), about=about)
+    sent(w.ann, LATER, about=about)
+    assert (states(w)[first], states(w)[same]) == (OPEN, OPEN)
+
+
+def test_someone_elses_proposal_about_the_same_building_is_not_closed():
+    w = Intake()
+    bobs = sent(w.bob, FIRST)
+    sent(w.ann, LATER)
+    assert states(w)[bobs] == OPEN
+
+
+def test_the_accounts_issue_that_is_no_proposal_is_not_closed():
+    w = Intake()
+    plain = w.ann.rest("POST", f"/repos/{REPO}/issues", {"title": "A question", "body": "Why is this roof flat?"})["number"]
+    sent(w.ann, LATER)
+    assert states(w)[plain] == OPEN
+
+
+def no_close(w, failure: GitHubError):
+    """From here on GitHub carries out no close for ann (every PATCH fails with `failure`); returns what puts that right again."""
     plain = w.ann.call
 
     def refuse(path, token, method="GET", payload=None):
         if method == "PATCH":
-            raise GitHubError(403, "Resource not accessible")
+            raise failure
         return plain(path, token, method, payload)
     w.ann.call = refuse
-    done = send(w.ann, blob(4000, "third"), earlier=commit_id(blob(4000, "first")), earlier_receipt=under_review)[-1]
-    assert done["kind"] == "sent" and "closed" not in done and "did not close it" in done["not_closed"] and done["earlier_receipt"] == under_review and len(w.hub.nodes) == 3
+    return lambda: setattr(w.ann, "call", plain)
+
+
+def test_a_close_that_failed_is_an_error_of_githubs_and_names_no_receipt():
+    w = Intake()
+    first = sent(w.ann, FIRST)
+    no_close(w, GitHubError(403, "Resource not accessible"))
+    last = send(w.ann, LATER)[-1]
+    assert (last["kind"], last["code"], last["status"], "receipt" in last) == ("error", app.GITHUB, 403, False), last
+    assert states(w) == {first: OPEN, first + 1: OPEN}                   # the new proposal is whole; what it replaces is still open
+
+
+def test_what_one_send_could_not_close_the_next_send_closes():
+    w = Intake()
+    first = sent(w.ann, FIRST)
+    again = no_close(w, GitHubError(403, "no"))
+    assert send(w.ann, LATER)[-1]["code"] == app.GITHUB
+    again()
+    third = sent(w.ann, blob(4000, "third"))
+    assert states(w) == {first: REPLACED, first + 1: REPLACED, third: OPEN}
+
+
+def test_a_send_cut_between_whole_and_the_close_closes_what_it_replaces_when_it_is_repeated():
+    w = Intake()
+    first = sent(w.ann, FIRST)
+    again = no_close(w, GitHubError(0, "connection failed"))
+    assert send(w.ann, LATER)[-1]["code"] == app.GITHUB                  # whole, and the close did not happen: not "sent"
+    second = first + 1
+    assert states(w) == {first: OPEN, second: OPEN}
+    again()
+    assert (sent(w.ann, LATER), states(w)) == (second, {first: REPLACED, second: OPEN})      # the same act again: nothing sent, the close made
+
+
+def test_a_repeated_send_closes_the_issue_a_cut_send_left_too():
+    w = Intake()
+    cut(w, 7)
+    again = no_close(w, GitHubError(0, "connection failed"))
+    assert send(w.ann, LARGE)[-1]["code"] == app.GITHUB
+    again()
+    assert (sent(w.ann, LARGE), states(w)) == (2, {1: REPLACED, 2: OPEN})
+
+
+@pytest.mark.parametrize("arrived", (None, 7), ids=("sent now", "there already"))
+@pytest.mark.parametrize("failure", (GitHubError(502, "bad gateway"), ValueError("not an address GitHub can be asked"), KeyError("state")), ids=lambda failure: type(failure).__name__)
+def test_whatever_the_close_raises_is_an_error_of_githubs_and_never_a_refusal(arrived, failure, monkeypatch):
+    w = Intake()
+    monkeypatch.setattr(proposal_status, "arrived", lambda *_args: arrived)
+    monkeypatch.setattr(proposal_status, "close_replaced", lambda *_args: (_ for _ in ()).throw(failure))
+    (last,) = send(w.ann, FIRST)
+    assert (last["kind"], last["code"], "receipt" in last) == ("error", app.GITHUB, False), last
+
+
+# ---- the act ends by asking again -------------------------------------------------------------------------------
+def test_a_proposal_closed_while_it_was_sent_is_an_error_of_githubs_and_the_repeated_send_makes_it_anew(monkeypatch):
+    w = Intake()
+    real = proposal_status.close_replaced
+
+    def closed_by_another_send(gh, repo, login, made, about):            # another send of the same account took the issue for what a cut send left
+        gh.rest("PATCH", f"/repos/{repo}/issues/{made}", {"state": "closed", "state_reason": "not_planned"})
+        return []
+    monkeypatch.setattr(proposal_status, "close_replaced", closed_by_another_send)
+    last = send(w.ann, FIRST)[-1]
+    assert (last["kind"], last["code"], "receipt" in last, states(w)) == ("error", app.GITHUB, False, {1: REPLACED}), last
+    monkeypatch.setattr(proposal_status, "close_replaced", real)
+    assert (sent(w.ann, FIRST), states(w)) == (2, {1: REPLACED, 2: OPEN})
+
+
+def test_the_last_request_of_a_send_is_a_look_made_after_the_close():
+    w = Intake()
+    sent(w.ann, FIRST)
+    asked: list = []
+    plain = w.ann.call
+
+    def watched(path, token, method="GET", payload=None):
+        query = str((payload or {}).get("query"))
+        asked.append("close" if method == "PATCH" else "look" if "issues(" in query else "other")
+        return plain(path, token, method, payload)
+    w.ann.call = watched
+    sent(w.ann, LATER)
+    assert (asked.count("look"), asked.index("close") < len(asked) - 1, asked[-1]) == (3, True, "look"), asked      # before the send, for the close, after it
+
+
+def test_the_receipt_told_is_the_one_github_holds_after_the_close(monkeypatch):
+    w = Intake()
+    looks = iter((None, 7))
+    monkeypatch.setattr(proposal_status, "arrived", lambda *_args: next(looks))
+    monkeypatch.setattr(proposal_status, "close_replaced", lambda *_args: [])
+    assert send(w.ann, FIRST) == [{"kind": "sent", "id": "r1", "receipt": 7, "commit": commit_id(FIRST)}]
+
+
+# ---- a send that broke leaves no open issue where GitHub still answers --------------------------------------------
+def data_refused(w):
+    """GitHub answers, and refuses to put the data in: every request that edits a text fails."""
+    plain = w.ann.gql
+
+    def refuse(query, *repo, **variables):
+        if query.lstrip().startswith("mutation"):
+            raise GitHubError(502, "bad gateway")
+        return plain(query, *repo, **variables)
+    w.ann.gql = refuse
+
+
+def test_a_send_that_broke_after_its_issue_was_made_closes_that_issue():
+    w = Intake()
+    data_refused(w)
+    last = send(w.ann, FIRST)[-1]
+    assert (last["code"], last["status"], states(w)) == (app.GITHUB, 502, {1: REPLACED}), last
+
+
+def test_sends_that_break_again_and_again_leave_no_open_issue():
+    w = Intake()
+    data_refused(w)
+    for _again in range(3):
+        send(w.ann, FIRST)
+    assert states(w) == {1: REPLACED, 2: REPLACED, 3: REPLACED}
+
+
+def test_a_close_of_the_broken_sends_issue_that_fails_too_leaves_the_first_error():
+    w = Intake()
+    data_refused(w)
+    no_close(w, GitHubError(403, "Resource not accessible"))
+    last = send(w.ann, FIRST)[-1]
+    assert (last["code"], last["status"], states(w)) == (app.GITHUB, 502, {1: OPEN}), last
+
+
+def test_the_close_is_asked_with_the_receipt_and_what_the_request_says_the_proposal_is_about(monkeypatch):
+    w = Intake()
+    first, asked = sent(w.ann, FIRST), []
+    monkeypatch.setattr(proposal_status, "close_replaced", lambda _gh, repo, login, made, about: asked.append((repo, login, made, about)) or [])
+    send(w.ann, FIRST)                                                   # there already
+    send(w.ann, LATER)                                                   # sent now
+    assert asked == [(REPO, "ann", first, HERE), (REPO, "ann", first + 1, HERE)]
+
+
+# ---- refused before anything is written -------------------------------------------------------------------------
+def test_an_account_github_does_not_know_is_an_error_of_githubs():
+    w = Intake()
+    last = send(w.client("not a token"))[-1]
+    assert (last["code"], last["status"], list(w.hub.nodes)) == (app.GITHUB, 401, [])
+
+
+@pytest.mark.parametrize("text", ("see " + fmt.MARK, "word " * 14000), ids=("a mark", "too long"))
+def test_a_text_the_kit_refuses_is_refused_and_no_issue_is_made(text):
+    w = Intake()
+    assert (send(w.ann, text=text)[-1]["code"], list(w.hub.nodes)) == (app.REFUSED, [])
+
+
+@pytest.mark.parametrize("repo", ("owner/na me", "owner", "owner/repo/x"))
+def test_a_repository_that_is_not_owner_and_name_is_an_invalid_request_and_github_is_not_asked(repo):
+    w = Intake()
+    w.ann.call = lambda path, token, method="GET", payload=None: (_ for _ in ()).throw(AssertionError(f"asked: {method} {path}"))
+    assert send(w.ann, repo=repo) == [{"kind": "error", "id": "r1", "code": app.INVALID,
+                                       "message": f"send: 'repository' holds {repo!r}, which is not what it must be (The city repository, as owner/name)"}]
+
+
+def test_an_address_that_cannot_be_asked_is_refused():
+    w = Intake()
+    w.ann.call = lambda path, token, method="GET", payload=None: (_ for _ in ()).throw(http.client.InvalidURL("URL can't contain control characters"))
+    assert send(w.ann)[-1]["code"] == app.REFUSED
+
+
+def test_a_proposal_without_the_field_reason_is_an_invalid_request():
+    (missing,) = send(Intake().ann, reason=None)                           # an application of before: the reason in the text, no field
+    assert (missing["code"], missing["message"]) == (app.INVALID, "proposal: 'reason' is missing")
+
+
+@pytest.mark.parametrize("text, reason", (("One value.\n", ""), ("One value.\n", " \n"), ("## Why <!--sec:reason-->\n\nSeen.\n", ""),
+                                          ("## Why <!--sec:reason-->\n\nSeen.\n", "Seen on site.")))
+def test_nothing_is_sent_without_the_reason_in_its_own_field(text, reason):
+    w = Intake()
+    last = send(w.ann, text=text, reason=reason)[-1]
+    assert (last["code"], "`reason`" in last["message"], list(w.hub.nodes)) == (app.REFUSED, True, [])
+
+
+def test_the_reason_is_written_into_the_issue_as_the_kit_lays_it_out():
+    w = Intake()
+    send(w.ann)
+    assert fmt.laid_out(fmt.words("t", "One value.\n", "Seen on site.")) in w.hub.nodes[1]["versions"][0][1]
+
+
+def test_a_proposal_too_large_is_told_with_its_size_and_no_issue_is_made():
+    w = Intake()
+    last = send(w.ann, cargo=blob(600000))[-1]
+    assert (last["code"], last["size"], "at most 10" in last["message"], list(w.hub.nodes)) == (app.REFUSED, 600000, True, [])
+
+
+def test_a_proposal_too_large_is_told_how_much_fits():
+    assert 0 < send(Intake().ann, cargo=blob(600000))[-1]["limit"] < 600000
+
+
+# ---- the same refusal, asked without GitHub ---------------------------------------------------------------------
+PREPARED = {"clone": "/kit/city", "branch": "b", "title": "Update: G1", "text": "One value.\n", "reason": "Seen on site.", "tile": "T1", "building": "G1"}
+
+
+def refusal(cargo: bytes, monkeypatch, **changed) -> "dict | None":
+    packed: list = []
+    monkeypatch.setattr(propose, "make_bundle", lambda *args: (packed.append(args), (cargo, commit_id(cargo)))[1])
+    answer = propose.refusal({**PREPARED, **changed}, "refs/kept/b")
+    assert packed == [("/kit/city", app.BASE, "b", "refs/kept/b")], packed      # packed once, from the ref the caller names
+    assert answer is None or app.check("error", answer) == answer
+    return answer
+
+
+def test_a_proposal_that_fits_is_not_refused(monkeypatch):
+    assert refusal(LARGE, monkeypatch) is None
+
+
+def test_a_proposal_too_large_is_refused_with_the_numbers_a_send_would_give(monkeypatch):
+    asked = refusal(blob(600000), monkeypatch)
+    told = send(Intake().ann, cargo=blob(600000))[-1]
+    assert (asked["code"], asked["size"]) == (app.REFUSED, 600000) and asked == {**told, "id": ""}
+
+
+def test_a_proposal_without_a_reason_is_refused_with_the_sentence_and_no_size(monkeypatch):
+    asked = refusal(LARGE, monkeypatch, reason=" ")
+    assert (asked["code"], "`reason`" in asked["message"], "size" in asked, "limit" in asked) == (app.REFUSED, True, False, False)
+
+
+def test_what_cannot_be_packed_is_refused_with_its_sentence(monkeypatch):
+    monkeypatch.setattr(propose, "make_bundle", lambda *_args: (_ for _ in ()).throw(ValueError(fmt.NO_RIGHTS)))
+    assert propose.refusal(PREPARED) == {"kind": "error", "id": "", "code": app.REFUSED, "message": fmt.NO_RIGHTS}
+
+
+# ---- git itself did not work: no finding on the proposal ----------------------------------------------------------
+def no_answer(*_args):
+    raise GitFault("git bundle: no answer in time")
+
+
+def test_a_fault_of_git_while_a_send_packs_is_not_sent_to_be_repeated_and_never_a_refusal(monkeypatch):
+    w, replies = Intake(), []
+    asked = len(w.hub.calls)
+    monkeypatch.setattr(propose, "make_bundle", no_answer)
+    propose.run({"op": "send", "id": "r1", "repository": REPO, "proposal": PREPARED}, w.ann, replies.append, sleep=lambda _seconds: None)
+    assert replies == [{"kind": "error", "id": "r1", "code": app.GITHUB, "message": "git bundle: no answer in time"}]
+    assert app.check("error", replies[0]) == replies[0] and len(w.hub.calls) == asked      # GitHub was not asked anything
+
+
+def test_a_fault_of_git_is_no_answer_to_the_question_before_a_send(monkeypatch):
+    monkeypatch.setattr(propose, "make_bundle", no_answer)
+    with pytest.raises(GitFault):
+        propose.refusal(PREPARED)
+
+
+# ---- the entry never raises for what GitHub does ------------------------------------------------------------------
+@pytest.mark.parametrize("answer", ({}, [], None, {"number": 7}, "done"), ids=repr)
+def test_an_answer_to_a_send_that_lacks_what_it_must_hold_is_an_error_reply(answer):
+    odd = Intake().client("t-ann")
+    odd.call = lambda path, token, method="GET", payload=None: (201, answer, {})
+    last = send(odd)[-1]
+    assert (last["code"], "did not hold what it must" in last["message"]) == (app.GITHUB, True), last
+
+
+@pytest.mark.parametrize("answer", ({}, {"data": None}, {"data": {}}, {"data": {"repository": None}}, {"data": {"repository": {"issue": {}}}},
+                                    {"data": {"repository": {"issue": {"body": "x", "author": None, "closedByPullRequestsReferences": {"nodes": [{}]}}}}}), ids=repr)
+def test_an_answer_about_the_state_that_lacks_what_it_must_hold_is_an_error_reply(answer):
+    odd = Intake().client("t-ann")
+    odd.call = lambda path, token, method="GET", payload=None: (200, answer, {})
+    said: list = []
+    propose.run({"op": "status", "id": "r2", "repository": REPO, "receipt": 1}, odd, said.append)
+    assert [(reply["code"], "did not hold what it must" in reply["message"]) for reply in said] == [(app.GITHUB, True)], said
+
+
+@pytest.mark.parametrize("broken", (http.client.IncompleteRead(b""), http.client.BadStatusLine("x")), ids=("cut", "garbled"))
+def test_a_connection_that_breaks_is_an_error_reply_to_a_send(broken):
+    lost = Intake().client("t-ann")
+    lost.call = lambda path, token, method="GET", payload=None: (_ for _ in ()).throw(broken)
+    assert send(lost)[-1]["code"] == app.GITHUB
+
+
+def test_a_connection_that_breaks_is_an_error_reply_to_a_request_for_the_state():
+    lost = Intake().client("t-ann")
+    lost.call = lambda path, token, method="GET", payload=None: (_ for _ in ()).throw(http.client.IncompleteRead(b""))
+    said: list = []
+    propose.run({"op": "status", "id": "r2", "repository": REPO, "receipt": 1}, lost, said.append)
+    assert [reply["code"] for reply in said] == [app.GITHUB]

@@ -77,7 +77,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
             git(tmp, "clone", "-q", "--no-checkout", str(city), str(clone))
 
             @contextlib.contextmanager
-            def passes(_clone, got, checks=None):                  # the run on the issue, stood in for: it passes every commit
+            def passes(_clone, got, checks=None, _base=""):        # the run on the issue, stood in for: it passes every commit
                 yield None, {"head": got["head"], "problems": [], "checked": None}     # (nothing is published without its `success`; the intake judges again itself)
 
             w = World(REPO, received=passes)
@@ -127,7 +127,7 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
             git(tmp, "clone", "-q", "--no-checkout", str(city), str(clone))
 
             @contextlib.contextmanager
-            def passes(_clone, got, checks=None):                  # the run on the issue, stood in for: it passes every commit
+            def passes(_clone, got, checks=None, _base=""):        # the run on the issue, stood in for: it passes every commit
                 yield None, {"head": got["head"], "problems": [], "checked": None}
 
             w = World(REPO, received=passes)
@@ -338,6 +338,24 @@ class TestTheIntakeJudgesWithTheCitysChecks(unittest.TestCase):
         with mock.patch.object(intake.judge_change, "judge", return_value=[failed, not_run]):
             self.assertEqual(intake.checks("repo", "tree", "b", "h", "t", "x", toolchain={}),   # a row that fails is a finding all the same
                              [("CityGML format", True, ["t.gml: not well-formed"]), ("Topological consistency", True, ["could not run"])])
+
+    def test_why_a_row_could_not_be_judged_stands_on_the_runs_page(self):
+        import io
+        not_run = {"key": "topology", "label": "Topological consistency", "status": "error",
+                   "messages": ["a.gml: no coordinate reference system is known (100% of 1 building)"], "comment": ""}
+        said = {}
+        for where, environment in (("run", {"GITHUB_ACTIONS": "true"}), ("computer", {"GITHUB_ACTIONS": ""})):
+            said[where] = io.StringIO()
+            with mock.patch.dict(intake.os.environ, environment), contextlib.redirect_stderr(said[where]), \
+                    mock.patch.object(intake.judge_change, "judge", return_value=[not_run]):
+                with self.assertRaisesRegex(ValueError, r"could not judge every row \(Topological consistency\)"):
+                    intake.checks("repo", "tree", "b", "h", "t", "x", toolchain={})
+        self.assertEqual(said["run"].getvalue(),        # an annotation of the run, escaped as a workflow command's data
+                         "::error::Topological consistency: a.gml: no coordinate reference system is known (100%25 of 1 building)\n")
+        self.assertEqual(said["computer"].getvalue(),   # outside GitHub Actions: the same line, plain
+                         "Topological consistency: a.gml: no coordinate reference system is known (100% of 1 building)\n")
+        with mock.patch.dict(intake.os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(intake.annotation("a\r\nb"), "::error::a%0D%0Ab")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""The hub's screen of the city's people: the proposals waiting on the city's issues, one at a time.
+"""The hub's screen of the city's staff: the proposals on the city's issues, one page a step, one proposal at a time.
 
 Everything about a proposal comes from the kit's issue stage (kit/issue_stage/issue_screen.py, laid down in
-kit/interfaces/handover_screen.py): the list, what the commit brings, how the run on the issue stands, and the
-four actions. The hub starts those functions and shows what they return; it receives the proposal in the
+kit/interfaces/handover_screen.py): the pages, what the commit brings, how the run on the issue stands, and the
+actions. The hub starts those functions and shows what they return; it receives the proposal in the
 intake's OWN clone of the city (a bare clone beside the account's files), never in the person's copy of the
 data, and it uses the account's own token: no other token, no other way in. Who may use the screen is the
 intake's own test (issue_intake.of_the_city). What stays the hub's: the 3D view of the building (the person's
@@ -57,6 +57,32 @@ def item_name(path: str, label) -> str:
     return " / ".join(names)
 
 
+def _value(value) -> str:
+    """A value of the kit's part as the screen shows it: a list names accounts (logins), else the value as a line."""
+    if isinstance(value, list):
+        return ", ".join("@" + issue_showing.shown(str(login), line=True) for login in value) or tr("screen.nobody")
+    return issue_showing.shown(str(value), line=True)
+
+
+def worded(parts: list, clone=None) -> str:
+    """What the kit says (handover_screen.SAID: [{code, values, text}]) in the display language: each code's catalog sentence
+    (screen.said_<code>; {staff} names the staff of the clone's operator); the kit's English only for a code the catalog does
+    not know (an older or newer kit)."""
+    return " ".join(tr("screen.said_" + part["code"].replace("-", "_"), issue_showing.shown(part["text"], line=True), clone=clone,
+                       **{name: _value(value) for name, value in part["values"].items()}) for part in parts)
+
+
+def told(exc: Exception, clone=None) -> str:
+    """A failed action or part in the display language: a coded refusal of the kit by its catalog sentence, GitHub's refusal in the
+    catalog's sentence with GitHub's words, anything else as the kit says it (issue_screen.told); a refusal by the city's checks
+    keeps their findings under its sentence."""
+    if getattr(exc, "parts", None):
+        return "\n".join([worded(exc.parts, clone), *issue_showing.findings(getattr(exc, "checked", None), refusing=True)])
+    if isinstance(exc, GitHubError):
+        return tr("screen.said_github", why=issue_showing.shown(str(exc), line=True))
+    return issue_screen.told(exc)
+
+
 def attr_editor_module():
     """The attribute editor, bundled next to the hub (imported on first use: the screen borrows its
     3D model of a building)."""
@@ -79,7 +105,7 @@ class Screen:
         return self.kit_github(token), login, nwo
 
     def _of_the_city(self) -> tuple:
-        """_screen_identity, for an account that is of the city: the intake's own test of who the city's people are."""
+        """_screen_identity, for an account that is of the city: the intake's own test of who the city's staff are."""
         gh, login, nwo = self._screen_identity()
         try:
             of_the_city = issue_intake.of_the_city(gh, nwo, login)
@@ -88,7 +114,7 @@ class Screen:
                 raise
             of_the_city = False
         if not of_the_city:
-            raise RuntimeError(tr("hub.screen_not_of_the_city"))
+            raise RuntimeError(tr("hub.screen_not_of_the_city", clone=getattr(self, "root", None)))
         return gh, login, nwo
 
     def screen_entry(self) -> dict:
@@ -122,21 +148,20 @@ class Screen:
         with _SCREEN_LOCK, git_client.credentials(lambda: runtime.git_args(net=True, store=store)[1:]):     # one call at a time
             yield
 
-    # ---- the list ----
-    def screen_queue(self) -> dict:
-        """The proposals that wait for the city's people and those published that are stuck, the city's
-        own open pull requests as a plain list (they are no proposals: their page is GitHub's), and the published copies left open on a
-        closed issue (`maintenance`, issue_intake.forsaken), read of the same list of open pull requests."""
+    # ---- the pages ----
+    def screen_queue(self, cursor: "str | None" = None) -> dict:
+        """The kit's pages (issue_screen.lists: one a step, the maintenance cases, the record's page at `cursor`), and the city's own
+        open pull requests as a plain list (they are no proposals: their page is GitHub's). The kit is handed the same REST list of open
+        pull requests, for the copies left open on a closed issue: all of them, page after page; a failed read is an error, not an empty list."""
         gh, login, nwo = self._of_the_city()
+        data = list(gh.pages(f"/repos/{nwo}/pulls?state=open"))
         with self._git_as_account():
-            found = issue_screen.lists(gh, nwo, self._intake_clone(nwo), intake.reviewers)
-        code, data = runtime.github_api(f"/repos/{nwo}/pulls?state=open&per_page=50", self._session.github_login()[0])
+            found = issue_screen.lists(gh, nwo, self._intake_clone(nwo), intake.reviewers, pulls=data, cursor=cursor)
         pulls = [{"number": p.get("number"), "title": issue_showing.shown(str(p.get("title") or ""), line=True), "author": issue_showing.shown(str((p.get("user") or {}).get("login") or ""), line=True), "url": p.get("html_url") or ""}
-                 for p in (data if code == 200 and isinstance(data, list) else [])
+                 for p in data
                  if not handover_pull_request.made_here((p.get("head") or {}).get("ref") or "",
                                                         ((p.get("head") or {}).get("repo") or {}).get("full_name") != nwo)]
-        maintenance = issue_intake.forsaken(gh, nwo, data if code == 200 and isinstance(data, list) else [])
-        return {"ok": True, "nwo": nwo, "login": login, **found, "pulls": pulls, "maintenance": maintenance}
+        return {"ok": True, "nwo": nwo, "login": login, **found, "pulls": pulls}
 
     # ---- one proposal, in parts the page asks for one by one: the head (GitHub alone), its content, its 3D views, its history ----
     def screen_detail(self, number: int) -> dict:
@@ -145,7 +170,7 @@ class Screen:
         try:
             shown = issue_screen.head(gh, nwo, number)
         except issue_screen.Gone as gone:      # on no list any more: no page to decide on, only what became of it
-            return {"ok": True, "fate": gone.fate, "text": str(gone)}
+            return {"ok": True, "fate": gone.fate, "text": worded(gone.parts, getattr(self, "root", None))}
         return {"ok": True, **shown, "building": shown["gid"], "url": f"https://github.com/{nwo}/issues/{number}", "self": shown["author"] == login}
 
     def _screen_kit(self, number: int, part):
@@ -153,8 +178,11 @@ class Screen:
         received once and kept in `_screen_kept` (one call at a time, so that a part asked for in parallel finds it there)."""
         gh, _login, nwo = self._of_the_city()
         clone = self._intake_clone(nwo)
-        with self._git_as_account():
-            return part(gh, nwo, clone, number, intake.reviewers, self._screen_kept), clone
+        try:
+            with self._git_as_account():
+                return part(gh, nwo, clone, number, intake.reviewers, self._screen_kept), clone
+        except issue_showing.Refused as exc:     # not a proposal, or on no page any more: said in the display language
+            raise ValueError(told(exc, getattr(self, "root", None))) from None
 
     def screen_content(self, number: int) -> dict:
         """What the commit brings (issue_screen.content), with the building's id from the commit's `Building:` trailer."""
@@ -214,28 +242,22 @@ class Screen:
         except GitHubBusy:   # the hub's one sentence for it (app.github_busy)
             raise
         except Exception as exc:   # noqa: BLE001  the kit's refusals and GitHub's answers end in a sentence the screen shows
-            raise ValueError(issue_screen.told(exc)) from None
-        return {"ok": True, **done, "outcome": self._outcome(action, done)}
+            raise ValueError(told(exc, getattr(self, "root", None))) from None
+        shown = worded(done["said"], getattr(self, "root", None)) if done.get("said") else " ".join(filter(None, (done.get("text"), done.get("note"))))     # a kit without codes: its English
+        return {"ok": True, **done, "shown": shown}      # `outcome` is the kit's: the page words what happens next from it
 
     def screen_maintain(self, number: int, body: dict) -> dict:
-        """One published copy left open on a closed issue, closed and its branch deleted (issue_intake.let_go): nothing is written on the issue."""
+        """A maintenance case whose OK is `let-go` (a published copy left open on a closed issue, or on one handed back): the copy is
+        closed and its branch deleted (issue_intake.let_go); nothing is written on the issue. The cases whose OK is `close` are the
+        action `close` (screen_action)."""
         gh, _login, nwo = self._of_the_city()
         try:
             note = issue_intake.let_go(gh, nwo, number, int(body.get("pull") or 0))
         except GitHubBusy:
             raise
         except Exception as exc:   # noqa: BLE001  as screen_action: a sentence the screen shows
-            raise ValueError(issue_screen.told(exc)) from None
-        return {"ok": True, "note": note}
-
-    @staticmethod
-    def _outcome(action: str, done: dict) -> str:
-        """What became of the proposal, for the page's own words (it does not read the kit's English): the action's name, and for `ok`
-        "more" (OKs are still missing), or of a publication "published" (GitHub merges it by itself), "merged" (merged at once) or
-        "waits" (GitHub would not merge it by itself)."""
-        if action != "ok":
-            return action
-        return {None: "more", "auto": "published", "merged": "merged", "waits": "waits"}[done.get("merge")]
+            raise ValueError(told(exc, getattr(self, "root", None))) from None
+        return {"ok": True, "note": worded(note.parts, getattr(self, "root", None)) if note else None}
 
     # ---- the 3D views of a building, before and after the proposal: made from what the kit received, never from the person's copy ----
     def screen_views(self, number: int) -> dict:

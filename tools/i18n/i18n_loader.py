@@ -53,9 +53,10 @@ def resolve_lang(config_lang: str | None = None) -> str:
     return "en"
 
 
-def load_catalog(app: str, lang: str) -> dict:
+def load_catalog(app: str, lang: str, operator: "str | None" = None) -> dict:
     """Return the catalog for the given language, laid over en, the app's own catalog over the texts every screen shares
-    (catalogs/common: tools/common.js)."""
+    (catalogs/common: tools/common.js). `{staff}` is filled in every text: the staff of the city's `operator` (the
+    declaration's, in this language) when there is one, else the city's staff."""
     merged: dict = {}
     for name, layer in [(n, l) for n in ("common", app) for l in dict.fromkeys(("en", lang))]:
         p = CATALOG_DIR / name / f"{layer}.json"
@@ -68,20 +69,22 @@ def load_catalog(app: str, lang: str) -> dict:
             if not (_KEY.match(k) and isinstance(v, str)):
                 raise ValueError(f"invalid catalog key/value: {p}: {k!r}")
             merged[k] = v
-    return merged
+    staff = merged.get("common.staff_of", "").replace("{operator}", operator) if operator else merged.get("common.staff_city", "")
+    return {k: v.replace("{staff}", staff) for k, v in merged.items()}
 
 
-def translate(app: str, key: str, default: "str | None" = None, lang: str = "en", **params) -> str:
+def translate(app: str, key: str, default: "str | None" = None, lang: str = "en", operator: "str | None" = None,
+              **params) -> str:
     """Translate server-generated (Python) text: the catalog's, else `default` (a placeholder while the code still
     carries one), else the key itself.
 
     - lang: the caller's (runtime.tr: the display language, ui_lang(), or the city's for repository
       text; V8: translate resolved one of its own, without the settings file)
-    - {name} placeholders are substituted from params (same convention as JS t())
+    - {name} placeholders are substituted from params (same convention as JS t()); {staff} from operator (load_catalog)
     - Fail-open: catalog problems never block text display
     """
     try:
-        s = load_catalog(app, lang).get(key)
+        s = load_catalog(app, lang, operator).get(key)
     except (ValueError, OSError):       # json.JSONDecodeError is a ValueError
         s = None
     s = s if s is not None else default if default is not None else key
@@ -120,17 +123,17 @@ document.addEventListener('DOMContentLoaded', function () {
 """
 
 
-def i18n_script(app: str, lang: str) -> str:
+def i18n_script(app: str, lang: str, operator: "str | None" = None) -> str:
     """Return the <script> block (LANG, I18N, apply function)."""
-    catalog = load_catalog(app, lang)
+    catalog = load_catalog(app, lang, operator)
     payload = json.dumps(catalog, ensure_ascii=False).replace("</", "<\\/")
     return (f'<script id="city-i18n">\nwindow.LANG = "{lang}";\n'
             f"window.I18N = {payload};\n{_APPLY_JS}</script>\n")
 
 
-def inject_i18n(html: bytes, app: str, lang: str) -> bytes:
+def inject_i18n(html: bytes, app: str, lang: str, operator: "str | None" = None) -> bytes:
     """Inject the language pack into the HTML just before serving (right before </head>; at the top if absent)."""
-    block = i18n_script(app, lang).encode("utf-8")
+    block = i18n_script(app, lang, operator).encode("utf-8")
     marker = b"</head>"
     i = html.find(marker)
     if i >= 0:

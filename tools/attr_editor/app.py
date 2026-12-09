@@ -58,6 +58,7 @@ from attr_editor import copies  # noqa: E402  (the copies of the sends, both edi
 from interfaces import handover_app, handover_issue, handover_pull_request  # noqa: E402  (the kit, put on sys.path by runtime)
 from proposer import propose  # noqa: E402
 from shared.gh_client import LONGEST_WAIT, GitHub  # noqa: E402
+from shared.git_client import GitFault  # noqa: E402
 
 
 tr = runtime.translator("attr_editor")          # server-generated text in the display language
@@ -159,6 +160,13 @@ READONLY_TAGS = {"creationDate"}   # and the leaf of the city's stable ID (build
 GEOMETRY_TAGS = {"posList", "pos", "lowerCorner", "upperCorner"}
 # The branch a proposal is committed on, named by the editor that makes it: wording only, nothing judges by it
 BRANCH_PREFIX = {"attribute": "edit/", "texture": "tex/"}
+WORDS = ("title", "text", "reason")   # a proposal's words in its copy: the editor writes them since the send is an order (a copy without them is of a send of before)
+COPY_REF = "refs/citygml/copies/"      # + the proposal's branch name: keeps a proposal's commit and its images in the clone, and orders nothing
+
+
+def _about(copy: dict) -> tuple:
+    """The tile and the building a copy's proposal is about, as the kit is told them."""
+    return copy.get("tile"), copy.get("building")
 
 
 def _change_key(change: dict) -> str:
@@ -510,7 +518,7 @@ class Edit:
         self.added = list(added or [])  # new files the commit adds (repository paths)
         self.removed = list(removed or [])   # files the commit removes (repository paths): written as deleted in the working tree
         self.extra = dict(extra or {})  # facts the screen shows after sending
-        self.can_shrink = can_shrink    # False: an image the edit adds cannot be made smaller (a replacement keeps the size of the image it replaces)
+        self.can_shrink = can_shrink    # False: an image the edit adds cannot be made smaller (a replacement keeps the size of the image it replaces): the sentence of a proposal too large
 
 
 class Kind(NamedTuple):
@@ -530,7 +538,7 @@ def commit_message(lines: list, reason: str, building_id: str, rights: str, root
 
 class SendError(RuntimeError):
     """A send that did not end as received, after its commit and its copy exist: `commit` names the copy
-    (the page keeps the work and names this copy when it sends again)."""
+    (the page keeps the work, and a reload opens on this copy)."""
 
     def __init__(self, message: str, commit: str):
         super().__init__(message)
@@ -1233,9 +1241,9 @@ class Repo:
                 add(
                     "reason", tr("editor.check_reason_label"),
                     pr_reason.filled(reason),
-                    tr("editor.check_reason_pass")
+                    tr("editor.check_reason_pass", clone=self.root)
                     if pr_reason.filled(reason)
-                    else tr("editor.check_reason_fail"),
+                    else tr("editor.check_reason_fail", clone=self.root),
                 )
             checks.append({
                 "key": "source",
@@ -1440,10 +1448,12 @@ class Repo:
         return git_sync.fetch_main(self.root, runtime.upstream_url(self.root), accounts.store_for(self.login), log=print)
 
     def _fresh_base(self, rel: str) -> "str | None":
-        """Commit to cut the edit branch from, so the proposal's base is never stale.
+        """Commit to cut the edit branch from: the upstream city's main as fetched just now.
 
-        None (offline etc.) falls back to branching from the local HEAD as
-        before; GitHub's out-of-date notice then remains the after-the-fact net.
+        The city asks of a proposal's base only that it is a commit of its main and that
+        `.github` is unchanged since (kit/issue_stage/issue_receiving.py), so the fetch is
+        not there to keep the base from going stale: it shows whether upstream changed the
+        target file itself. None (offline etc.) falls back to branching from the local HEAD.
         When upstream moved the target file itself, the browser edit was made
         against old bytes: sync main so a page reload serves the latest data,
         and ask the user to redo the edit.
@@ -1481,7 +1491,8 @@ class Repo:
     def _write_commit(self, base: str, branch: str, paths: "list[str]", message: str) -> str:
         """The proposal's commit, built without touching the person's index, working tree or branch: a temporary index
         read from `base`, the edit's paths taken from the working tree into it, a tree written from it, a commit on
-        `base` and the new branch pointing at it (`update-ref` refuses a name that exists). Nothing needs rolling back.
+        `base` and, to keep it in the clone, the copy's ref (COPY_REF) pointing at it (`update-ref` refuses a name that
+        exists). No branch is made: a branch is the order to send, made once the checks passed. Nothing needs rolling back.
         The commit's author and committer are the sending account's name and noreply address, given to this one
         `commit-tree` (accounts.commit_identity); no configuration is written or read for them."""
         who = accounts.commit_identity(self.login)
@@ -1498,7 +1509,7 @@ class Repo:
             lines = [ln.rstrip() for ln in message.strip().splitlines()]
             clean = "\n".join(ln for i, ln in enumerate(lines) if ln or (lines[i - 1] if i else "")) + "\n"   # as `git commit -m` leaves it
             commit = self._plumb("commit-tree", tree, "-p", base, text=clean, env=identity)
-            self._plumb("update-ref", f"refs/heads/{branch}", commit, "")
+            self._plumb("update-ref", COPY_REF + branch, commit, "")
             return commit
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1681,19 +1692,20 @@ class Repo:
         client's limit for one action (GitHubBusy), as the hub does."""
         propose.run(request, GitHub(token, longest=LONGEST_WAIT), say)
 
-    @runtime.keep_awake()   # a send takes minutes: idle sleep would cut the page's request
     def send_proposal(self, kind: str, code: str, gid: str, rel: str, apply, body: "dict | None" = None) -> dict:
         """The one way both editors send a proposal. Under the send lock: a base fetched just now, no other
         change in the data folders, `apply()` validates and writes the edit and returns an Edit; a branch named by
         `kind`; a path-limited commit with the Building and Rights-Text trailers; the copy of the send (the
         editor's input, kept beside the settings and never deleted); back on the branch the clone was on. Any
         failure from `apply()` on returns the clone to where it was (R1). Then, outside the lock, the city's checks
-        judge the commit (a failing row stops the send) and the kit sends it as an issue (two minutes and more).
-        The branch stays whatever comes of the send; one that did not end as received raises a SendError naming
-        the copy, so the page keeps the work. `body` is the page's input, kept in the copy without the images and
-        without `earlier` (the copy this send takes the place of: one of the same tile, building and kind, else
-        the send is a new proposal and that copy's proposal is left alone; a copy of which nothing was sent
-        stands for the copy it named itself)."""
+        judge the commit (a failing row stops the send, with a SendError naming the copy, so the page keeps the work).
+        So does what the kit would refuse without asking GitHub (too large), said here in the page's own sentence.
+        Only then the commit gets its branch under refs/heads/, which is the order to send it; the hub's sender is woken
+        (`ordered`) and the request returns at once: the proposal is sent in the background (`send_order`).
+        Every such branch is an order and nothing else on this computer says how a send stands: it stays until the
+        proposal is on GitHub and while a send breaks (the same send is repeated from the copy and the branch alone).
+        A commit that was stopped never has one: its copy's ref (COPY_REF) alone keeps it, for the page to open on.
+        `body` is the page's input, kept in the copy without the images."""
         runtime.require_min_hub(self.root)
         city = runtime.github_nwo(runtime.city_of(self.root))
         if not city:   # a clone that names no city sends nowhere
@@ -1702,25 +1714,11 @@ class Repo:
         if not_moved:
             raise RuntimeError(not_moved)
         body = dict(body or {})
-        held = copies.read(city)
-
-        def same(name) -> "dict | None":
-            """The copy of that name; only one this computer holds for this city, of this very building and editor, can be taken
-            the place of: the page may still name the copy it was opened on after the person went on to another building."""
-            copy = held.get(str(name or ""))
-            return copy if copy and [copy.get(k) for k in ("kind", "tile", "building")] == [kind, code, gid] else None
-        named = body.pop("earlier", "")
-        past = same(named) or {}
-        earlier = named = named if past else ""   # `named` is kept in this send's copy, `earlier` and `past` are what the kit is told
-        for _ in held:   # a copy of which nothing was sent stands for the one it followed: back to the send GitHub may hold
-            if past.get("receipt") or not (past.get("stopped") or past.get("not_sent")) or not same(past.get("earlier")):
-                break
-            earlier, past = past["earlier"], same(past["earlier"])
         body.pop("images", None)
         with git_sync.clone_lock(self.root), self._one_account():   # one lock with the other editor and the hub's sync
             self._recover()   # a send that was killed after it wrote the edit: put right before this one looks at the folders
-            # The edit branch is cut from the freshly fetched upstream main, so the
-            # proposal's base cannot be stale (the practice repo rewrites main every day).
+            # The edit branch is cut from the upstream main as fetched just now. The city asks of a base only that it is
+            # on its main with .github unchanged since; the fetch tells whether the tile itself changed upstream.
             fresh = self._fresh_base(rel)
             # Working-tree check: no tracked file in the data folders changed other than the target
             # (the commit takes only its own paths, so other and untracked changes are tolerated)
@@ -1763,7 +1761,7 @@ class Repo:
                 safe_bid = re.sub(r"[^A-Za-z0-9._-]", "-", building_id)
                 stamp = f"{BRANCH_PREFIX[kind]}{safe_bid}-{datetime.now():%Y%m%d-%H%M%S}"
                 branch, n = stamp, 1
-                while self._plumb("for-each-ref", f"refs/heads/{branch}"):   # two for one building in one second (as runtime._set_aside names them)
+                while self._plumb("for-each-ref", f"refs/heads/{branch}", COPY_REF + branch):   # two for one building in one second (as runtime._set_aside names them)
                     n += 1
                     branch = f"{stamp}-{n}"
                 message, title, text, reason = edit.describe(building_id, rights)
@@ -1772,19 +1770,18 @@ class Repo:
                 commit = self._write_commit(base, branch, paths, message)
                 problem = self._identity_problem(commit, self.login, (accounts.load_account(self.login) or {}).get("id"))
                 if problem:
-                    self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)   # nothing that would publish an address stays
+                    self._plumb("update-ref", "-d", COPY_REF + branch, commit)   # nothing that would publish an address stays
                     raise RuntimeError(problem)
-                try:   # the copy, right after the commit and before the local checks: what a later "open again" starts from
-                    copies.update(city, commit, version=1, kind=kind, time=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                        clone=str(self.root), login=self.login, tile=code, building=gid, branch=branch, base=base,
-                                        receipt=None, earlier=named or None, input=body, images=list(edit.added), removed=list(edit.removed),
-                                        replaced=[{"orig": r.get("orig"), "new": r.get("new")} for r in edit.extra.get("replaced") or [] if isinstance(r, dict)])
+                try:   # the copy, right after the commit and before the local checks: what a later "open again" starts from, and the words of the send
+                    copy = copies.update(city, commit, version=1, kind=kind, time=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                         login=self.login, tile=code, building=gid, base=base,
+                                         title=title, text=text, reason=reason, input=body, images=list(edit.added), removed=list(edit.removed),
+                                         replaced=[{"orig": r.get("orig"), "new": r.get("new")} for r in edit.extra.get("replaced") or [] if isinstance(r, dict)])
                 except OSError as exc:
-                    self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)   # no copy, no commit left behind
+                    self._plumb("update-ref", "-d", COPY_REF + branch, commit)   # no copy, no commit left behind
                     raise RuntimeError(tr("editor.err_copy_not_kept", error=f"{type(exc).__name__}: {runtime.public_message(exc)}")) from exc
             finally:
                 self._put_back(rel, before)   # on success too: the edit is the branch's commit now, not the tree's
-            token = accounts.token_for(self.login)
 
         # The city's checks judge the commit before anything is sent, as they will on the pull
         # request (#106): a row that would fail there stops the send, and the clone is as after any
@@ -1792,84 +1789,99 @@ class Repo:
         try:
             rows = self.judge(base, commit, title, handover_issue.laid_out(handover_issue.words(title, text, reason)))
         except Exception as exc:  # noqa: BLE001 - not judged, not sent
-            rows, failed = [], tr("editor.checks_not_run", judge_change.NOT_RUN, error=f"{type(exc).__name__}: {exc}")
+            rows, failed = [], tr("editor.checks_not_run", error=f"{type(exc).__name__}: {exc}")
         else:
-            failed = (judge_change.explain(tr("editor.checks_not_sent", judge_change.NOT_SENT), judge_change.blocking(rows),
+            failed = (judge_change.explain(tr("editor.checks_not_sent"), judge_change.blocking(rows),
                                            row_label) if judge_change.blocking(rows) else "")
-        if failed:
+        if not failed:   # what the kit refuses before it asks GitHub anything is said here, not by a send in the background
             try:
-                copies.update(city, commit, stopped=True)   # nothing was sent: the list says so
-            except OSError:
-                pass
+                refused = propose.refusal(self._proposal(copy, branch), COPY_REF + branch) or {"message": ""}     # packed from the copy's ref, there is no branch yet (its longer name: a few bytes larger, never smaller)
+            except GitFault as exc:      # git did not work: whether the kit would refuse is not known, and no order is made on a guess
+                refused = {"message": tr("editor.checks_not_run", error=f"{type(exc).__name__}: {exc}")}
+            if refused.get("size"):
+                say = {"size": -(-refused["size"] // 1000), "limit": refused["limit"] // 1000}
+                failed = tr("editor.err_too_large", **say) if edit.can_shrink else tr("editor.err_too_large_replacement", **say)
+            else:
+                failed = refused["message"]
+        if failed:   # no order was made; the copy stays, and the page opens on it again
             raise SendError(failed, commit)
-        notes = judge_change.noted(rows)
-        replies: list = []
-
-        def say(reply: dict) -> None:   # the receipt goes into the copy as soon as the issue exists (outside the clone's lock, under the file's own)
-            first = reply["kind"] != "error" and reply.get("receipt") and not any(r.get("receipt") for r in replies)   # an error's number may be the earlier send's
-            replies.append(reply)
-            if first:
-                try:
-                    copies.update(city, commit, receipt=reply["receipt"])
-                except OSError:
-                    pass   # the proposal is on its way; the copy is found by its commit
-        self.kit_send({"op": "send", "id": branch, "repository": city, "proposal": {
-            "clone": str(self.root), "branch": branch, "base": base, "tile": code, "building": gid,
-            "title": title, "text": text, "reason": reason},
-            **({"earlier": earlier, **({"earlier_receipt": past["receipt"]} if past.get("receipt") else {}),
-                **({"earlier_time": past["time"]} if past.get("time") else {})} if earlier else {})}, token, say)
-        last = replies[-1]
+        with git_sync.clone_lock(self.root):
+            # One order for one tile and building, that of the edit made last: an older one, sent after it, would close its proposal as replaced.
+            # Which was made last is the copies' own order: each copy is added under this lock right after its commit, so no two share a
+            # place (two times could). An edit whose checks ended after a later edit's makes no order: it answers as an order the later one ended.
+            place = {made: at for at, made in enumerate(copies.read(city))}
+            same = [o for o in self.orders() if _about(o["copy"]) == (code, gid)]
+            if not any(place.get(o["commit"], -1) > place.get(commit, len(place)) for o in same):
+                for older in same:
+                    self._no_order(older["branch"], older["commit"])
+                self._plumb("update-ref", f"refs/heads/{branch}", commit, "")   # the order: from here on the hub's sender sends it
+        self.ordered()
         result: dict = {"ok": True, "branch": branch, "commit": commit, "buildingID": building_id, **edit.extra}
-        if notes:
-            result["checks"] = judge_change.explain(tr("editor.checks_notes", judge_change.NOTES), notes, row_label)
-        receipt = last.get("receipt")
-        if receipt:
-            result.update(receipt=receipt, issueUrl=f"https://github.com/{city}/issues/{receipt}")
-        if last["kind"] == "sent":
-            if last.get("arrived"):   # the earlier send had arrived: nothing was sent now, the number is the earlier copy's
-                result["arrived"] = last["arrived"]
-                if earlier and not past.get("receipt"):
-                    try:
-                        copies.update(city, earlier, receipt=last["arrived"])
-                    except OSError:
-                        pass
-            if last.get("closed"):
-                result["earlierNote"] = tr("editor.earlier_closed", n=last["closed"])
-            elif last.get("not_closed") and (last.get("earlier_receipt") or past.get("receipt")):   # without a number there is nothing true to print
-                result["earlierNote"] = tr("editor.earlier_not_closed",
-                                           n=last.get("earlier_receipt") or past.get("receipt"), why=last["not_closed"])
-            return result
-        own = next((r["receipt"] for r in replies if r["kind"] != "error" and r.get("receipt")), None)   # an issue of THIS send
-        # the kit's failed look answers outcome-unknown with the earlier send's number (`earlier_receipt`): nothing was sent now
-        looked = last["code"] == handover_app.UNKNOWN and not own and last.get("receipt") is not None and last.get("receipt") == past.get("receipt")
-        if last["code"] == handover_app.UNKNOWN and not looked:   # it may have arrived: what is known, and what a second send does about it
-            if not own and last.get("receipt"):   # the issue exists, told by the error only: the copy keeps it as a progress reply's
-                own = last["receipt"]
-                try:
-                    copies.update(city, commit, receipt=own)
-                except OSError:
-                    pass
-            raise SendError(tr("editor.err_send_unknown_number_replace",
-                               n=own) if own else
-                            tr("editor.err_send_unknown_look"), commit)
-        try:
-            copies.update(city, commit, not_sent=True)   # nothing was sent: a later send that names this copy follows the one before it
-        except OSError:
-            pass
-        if looked:   # nothing was sent now, and whether the earlier send arrived is not known
-            raise SendError(tr("editor.err_send_look_failed",
-                               n=past["receipt"]), commit)
-        if "size" in last:
-            if edit.can_shrink:
-                raise SendError(tr("editor.err_too_large", size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
-            raise SendError(tr("editor.err_too_large_replacement",
-                               size=-(-last["size"] // 1000), limit=last["limit"] // 1000), commit)
-        if last["code"] == handover_app.GITHUB:
-            raise SendError(tr(
-                "editor.err_push_failed",
-                stderr=self._scrub(last["message"]),
-            ), commit)
-        raise SendError(last["message"], commit)
+        if judge_change.noted(rows):
+            result["checks"] = judge_change.explain(tr("editor.checks_notes"), judge_change.noted(rows), row_label)
+        return result
+
+    def _proposal(self, copy: dict, branch: str) -> dict:
+        """The proposal of interface A for a copy: its words and its base as the copy holds them, the clone and the branch as
+        the ref says them (the ref lives in this clone, and its name is the branch)."""
+        return handover_app.check("proposal", {**copy, "clone": str(self.root), "branch": branch})
+
+    def ordered(self) -> None:
+        """An order to send was made: the hub puts its sender's `wake` here. An editor without a hub wakes nobody; the
+        order waits as a branch."""
+
+    def orders(self) -> list:
+        """The orders to send that this clone holds for its account, oldest first: {"commit", "branch", "copy"}.
+        An order is a branch an editor made for a proposal (BRANCH_PREFIX) under refs/heads/ that points at the commit of
+        a copy this account made, a copy that holds the proposal's words (WORDS): a branch whose copy lacks them was made by
+        a hub of before for a send of its own and orders nothing. Read from the refs and the copies each time; nothing is stored about them."""
+        kept, login, found = copies.read(runtime.github_nwo(runtime.city_of(self.root))), self.login, []
+        refs = self._plumb("for-each-ref", "--sort=committerdate", "--format=%(objectname) %(refname:lstrip=2)",
+                           *(f"refs/heads/{prefix}" for prefix in BRANCH_PREFIX.values()))
+        for commit, branch in (line.split(" ", 1) for line in refs.splitlines()):
+            copy = kept.get(commit)
+            if copy and copy.get("login") == login and all(isinstance(copy.get(word), str) for word in WORDS):      # the ref says the clone and the branch; the account alone can differ
+                found.append({"commit": commit, "branch": branch, "copy": copy})
+        return found
+
+    def send_order(self, order: dict) -> bool:
+        """Repeat the send of one order (`orders`) through the kit, as the account its copy names. True: the order is none
+        any more and its branch has left refs/heads/ (the proposal is on GitHub, whether this send put it there or an earlier
+        one had). False: it broke somewhere, the proposal is not there yet and the order stays. What the kit refuses was
+        said in the editor's request; should the kit refuse an order all the same, a line is printed and the order is none.
+        An order that is none any more when its turn comes, or that a newer order of this clone about the same tile and
+        building follows (the editor ends such an order when it makes the newer one; here once more), is not sent."""
+        commit, branch, copy = order["commit"], order["branch"], order["copy"]
+        with self._one_account():
+            if self.login != copy.get("login"):      # the account changed since the orders were read: not this account's to send
+                return False
+            token = accounts.token_for(self.login)
+        same = [o["commit"] for o in self.orders() if o["commit"] == commit or (all(_about(copy)) and _about(o["copy"]) == _about(copy))]
+        if commit not in same:
+            return True
+        if same[-1] != commit:
+            with git_sync.clone_lock(self.root):
+                self._no_order(branch, commit)
+            return True
+        replies: list = []
+        # the same send is repeated from the copy and its branch alone
+        self.kit_send({"op": "send", "id": branch, "repository": runtime.github_nwo(runtime.city_of(self.root)),
+                       "proposal": self._proposal(copy, branch)}, token, replies.append)
+        last = replies[-1]
+        if last["kind"] != "sent" and last["code"] == handover_app.GITHUB:
+            return False
+        with git_sync.clone_lock(self.root):
+            if self._plumb("for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}") != commit:
+                return True      # the editor ended this order during the send (a newer one about the same tile and building): nothing is left to end
+            if last["kind"] != "sent":
+                print(f"  a proposal was not sent: the kit refuses it ({self._scrub(last['message'])})")
+            self._no_order(branch, commit)
+        return True
+
+    def _no_order(self, branch: str, commit: str) -> None:
+        """An order is none any more (under the clone's lock): the copy's ref keeps the commit, for the copy to open again."""
+        self._plumb("update-ref", COPY_REF + branch, commit)
+        self._plumb("update-ref", "-d", f"refs/heads/{branch}", commit)
 
     def _check_words(self, fields: "list[tuple[str | None, str]]") -> None:
         """The words the proposer typed (`fields`: label, text) before they are written into the commit message: the

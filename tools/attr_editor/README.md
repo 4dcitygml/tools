@@ -21,12 +21,13 @@ The editor is a page of the hub's local server (`/attr/`): start the hub
   carrying it as a git bundle, with the account the hub recorded for the city
   (`~/.citygml/auth/<login>.json`); the computer's own GitHub sign-ins are never used.
   Without an account the send stops before anything happens and the screen points to
-  the hub's settings. A send takes about two minutes; a proposal is at most 10 texts
-  (about 470 KB).
+  the hub's settings. The editor hands the proposal to the hub and answers at once; the hub sends it in the
+  background (a few minutes), one proposal at a time, and again at its next start when a send was cut. A proposal
+  is at most 10 texts (about 470 KB).
 - Every send leaves a copy of what the editor was given (`~/.citygml/copies/<owner>__<repo>.json`, one file per
-  city, written right after the commit, given the issue's number when the issue exists, never deleted), and its
-  branch stays in the clone. A send that did not end as received keeps your edits on the screen and can be sent
-  again. `?tile=&bid=&copy=<commit>` opens the editor on a copy: what still fits today's data is put back (nothing
+  city, written right after the commit, never deleted). The proposal's branch is the order to send it: it is
+  made under `refs/heads/` once the checks on this computer passed, and stays there until the proposal is on GitHub;
+  `refs/citygml/copies/` keeps the commit for the copy. A send that the checks on this computer stopped, or one that is too large, keeps your edits on the screen and has no branch. `?tile=&bid=&copy=<commit>` opens the editor on a copy: what still fits today's data is put back (nothing
   is written to the clone), each value that no longer matches is named, and the next send names that copy.
 - If there are multiple data packages, the largest is selected automatically
   (`--data 13101` to specify explicitly).

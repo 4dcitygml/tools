@@ -60,6 +60,20 @@ class TestReader(unittest.TestCase):
                 declared = cd.Declaration({"repo": "o/r", **({} if min_hub is None else {"min_hub": min_hub})})
                 self.assertEqual((declared.min_hub, declared.takes_issues), (tag, moved))
 
+    def test_the_operator_is_read_per_language_as_the_name(self):
+        # the organisation that runs the city's repository: the screen's language, else English, else the first
+        declared = cd.Declaration({"repo": "o/r", "operator": {"en": "Example Survey Office", "de": "Beispielamt"}})
+        self.assertEqual(declared.operator("de"), "Beispielamt")
+        self.assertEqual(declared.operator("ja"), "Example Survey Office")
+        self.assertEqual(cd.Declaration({"operator": {"de": "Beispielamt"}}).operator("en"), "Beispielamt")
+        self.assertEqual(cd.Declaration({"operator": "Example Survey Office"}).operator("en"), "Example Survey Office")
+        # absent, empty, of another shape, or with markup: no operator (the screens say the city's staff)
+        for value in (None, {}, {"en": ""}, {"en": "  "}, ["Example"], 3, {"en": 3},
+                      {"en": "<b>Example</b>"}, {"en": "Example {staff}"}):
+            with self.subTest(value=value):
+                self.assertIsNone(cd.Declaration({"repo": "o/r", **({} if value is None else {"operator": value})}).operator("en"))
+        self.assertIsNone(cd.parse(b"not json").operator("en"))
+
     def test_how_many_people_look_is_read_strictly(self):
         # v3: the intake asks so many of the city's people for their OK; absent: the intake's default.
         # A value that is no number of people is not read as absent (that could ask fewer than meant)
@@ -156,6 +170,12 @@ class TestSchema(unittest.TestCase):
     def test_a_full_declaration_conforms(self):
         self.assertEqual(self.errors(SAMPLE), [])
         self.assertEqual(self.errors({"repo": "o/r"}), [])                           # repo is the one required key
+
+    def test_the_operator_is_text_per_language_without_markup(self):
+        self.assertEqual(self.errors({"repo": "o/r", "operator": {"en": "Example Survey Office", "de": "Beispielamt"}}), [])
+        for wrong in ("Example Survey Office", {"en": 3}, {"en": "<i>Example</i>"}, {"en": "{operator}"}, {"en": ""}):
+            with self.subTest(wrong=wrong):
+                self.assertNotEqual(self.errors({"repo": "o/r", "operator": wrong}), [])
 
     def test_min_hub_is_the_hub_release_tag_grammar(self):
         # the schema carries the pattern text; scripts/release_tags.py is the grammar: they agree

@@ -440,6 +440,16 @@ def test_only_the_fetch_of_the_main_talks_to_github_and_the_bundle_is_fsck_check
     assert "transfer.fsckObjects=true" in bundle and not any(net for args, net in calls if args is bundle)
 
 
+def test_with_the_base_handed_in_the_commit_is_judged_on_it_and_nothing_talks_to_github(monkeypatch):
+    # the run on an issue: its jobs work on one commit of the city's main, and the receiving does not ask for the main again
+    calls, judged_on = [], []
+    monkeypatch.setattr(receiving, "git", _fake_git(calls, ""))
+    monkeypatch.setattr(receiving, "inspect", lambda _repo, main, *_a: judged_on.append(main) or {"problems": []})
+    with receiving.received("clone", {"cargo": b"", "head": "abc", "author": "a", "author_id": 1, "words": {"text": "", "title": ""}}, None, "f" * 40):
+        pass
+    assert (judged_on, [args for args, net in calls if net or "origin" in args]) == (["f" * 40], [])
+
+
 def test_a_fault_of_git_is_an_error_that_closes_nothing_and_a_rejected_bundle_is_a_refusal(monkeypatch):
     from shared.git_client import GitFault
     got = {"cargo": b"", "head": "abc", "author": "a", "author_id": 1, "words": {"text": "", "title": ""}}

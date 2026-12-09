@@ -29,6 +29,14 @@ def language(value) -> str:
     return (value if isinstance(value, str) else "").split("-")[0].strip().lower() or "en"
 
 
+def localized(value, lang: str) -> "str | None":
+    """A per-language value as `name` gives it ({"en": ..., "de": ...}, or one string): the text in lang, else
+    the English one, else the first; None when there is none."""
+    if isinstance(value, dict):
+        value = value.get(lang) or value.get("en") or next(iter(value.values()), None)
+    return value if isinstance(value, str) and value.strip() else None
+
+
 @dataclass(frozen=True)
 class Declaration:
     raw: dict = field(default_factory=dict)
@@ -46,6 +54,13 @@ class Declaration:
     @property
     def language(self) -> str:
         return language(self.raw.get("lang"))
+
+    def operator(self, lang: str) -> "str | None":
+        """The organisation that runs the city's repository (`operator`, per language as `name`), in lang; None
+        when the city does not say or says it in a form that is not read (a text with < > { }: the screens
+        put it into their pages and texts as it is)."""
+        value = localized(self.raw.get("operator"), lang)
+        return value if value and not set(value) & set("<>{}") else None
 
     @property
     def dialect(self) -> "str | None":
@@ -93,7 +108,7 @@ class Declaration:
 
     @property
     def proposal_reviewers(self) -> "int | None":
-        """How many of the city's people give their OK before a proposal sent as an issue is
+        """How many of the city's staff give their OK before a proposal sent as an issue is
         published; None when the city does not say (the intake's default holds). The one
         value read strictly: ValueError for one that is no number of people, because reading
         it as absent could ask fewer people than the city meant."""

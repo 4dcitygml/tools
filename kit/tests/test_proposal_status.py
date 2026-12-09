@@ -9,9 +9,12 @@ import os
 import sys
 import time
 
+import pytest
+
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
 from interfaces import handover_app as app, handover_run  # noqa: E402
+from workflow import issue_run  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
 from proposer import propose  # noqa: E402
 from interfaces.handover_reply import CLOSED_REASON, OF_THE_CITY, REASONS, RETURNED_LINE  # noqa: E402
@@ -52,18 +55,7 @@ def test_every_state_follows_from_what_github_holds():
     assert status(w.ann, REPO, third)["status"] == "closed"
     intake.delete_issue(w.admin, REPO, number)
     assert status(w.ann, REPO, number) == {"status": "removed"}
-    plan = built({"tile": "T1", "gid": "G9"}, blob(4000, "half"))
-    half = w.ann.rest("POST", f"/repos/{REPO}/issues", {"title": "Update: G9", "body": plan["first"]})["number"]
-    assert status(w.ann, REPO, half) == {"status": "sending"}            # created, its data not in yet
-    w.hub.writes_left = 7                                                # a send in several parts stops after the body
-    try:
-        w.post(w.ann, blob(273000))
-    except Exception:
-        pass
-    w.hub.down, w.hub.writes_left = False, None
-    stopped = max(w.hub.nodes)
-    assert intake.load(w.admin, REPO, stopped)["kind"] == "incomplete" and status(w.ann, REPO, stopped) == {"status": "sending"}
-    assert all(app.check("state", {"kind": "state", "id": "r", "receipt": 1, **status(w.ann, REPO, n)}) for n in (number, again, third, half))
+    assert all(app.check("state", {"kind": "state", "id": "r", "receipt": 1, **status(w.ann, REPO, n)}) for n in (number, again, third))
 
 
 def test_the_citys_pull_request_is_found_on_any_page_of_those_tied_to_the_issue():
@@ -206,11 +198,11 @@ def test_a_proposal_stands_by_the_run_on_its_issue_and_only_the_bots_word_counts
     number = w.post(w.ann, blob(4000))
     assert status(w.ann, REPO, number) == {"status": "checking"}                  # the data is in, the run has not answered
     head = commit_id(blob(4000))
-    w.bob.comment(REPO, number, handover_run.comment(head, MAIN, []))             # a person's comment that looks like a result
+    w.bob.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))             # a person's comment that looks like a result
     assert status(w.ann, REPO, number) == {"status": "checking"}
-    w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, None))      # the run could not finish: at once, nothing waits for it
+    w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, None, issue_run._of_a_proposal))      # the run could not finish: at once, nothing waits for it
     assert status(w.ann, REPO, number) == {"status": "stalled"}
-    w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, []))
+    w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     assert status(w.ann, REPO, number) == {"status": "screening"}
     w = Intake()
     w.checks = lambda *_handed: REFUSING
@@ -221,6 +213,14 @@ def test_a_proposal_stands_by_the_run_on_its_issue_and_only_the_bots_word_counts
     assert (row["status"], row["reason"]) == (stood["status"], stood["reason"]) and row["url"].endswith(f"/issues/{number}")
     assert row["commit"] == commit_id(blob(4000)) == proposal_status.status(w.ann, REPO, number)["commit"]      # the commit that was sent
     assert app.check("state", {"kind": "state", "id": "r", "receipt": number, **stood})
+
+
+def test_a_row_of_the_list_is_named_by_the_commit_its_issue_holds_whatever_commit_the_newest_result_is_about():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    w.client("bot-token").comment(REPO, number, handover_run.comment("f" * 40, MAIN, [], issue_run._of_a_proposal))      # a result about another commit, the newest
+    (row,) = propose.mine(w.ann, REPO, "ann")["proposals"]
+    assert row["commit"] == commit_id(blob(4000)), "the row of a proposal is named by the commit of a result and not by its own"
 
 
 def test_a_returned_proposal_stays_returned_beside_a_result():
@@ -241,14 +241,9 @@ def test_a_proposal_whose_checks_did_not_finish_is_one_state_that_the_proposer_s
     for waited in (handover_run.LATE + 60,):                                       # no result two hours after the issue was made
         late = proposal_status.status(w.ann, REPO, number, now=made + waited)
         assert (late["status"], late["next"]) == ("stalled", "again")
-    w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, None))      # the same state for an `error` at once
+    w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, None, issue_run._of_a_proposal))      # the same state for an `error` at once
     assert proposal_status.status(w.ann, REPO, number, now=made)["next"] == "again"
     assert propose.mine(w.ann, REPO, "ann")["proposals"][0]["status"] == "stalled"
-    # data not all in, long after: the same state; shortly after: still being sent
-    plan = built({"tile": "T1", "gid": "G9"}, blob(4000, "half"))
-    half = w.ann.rest("POST", f"/repos/{REPO}/issues", {"title": "Update: G9", "body": plan["first"]})["number"]
-    assert proposal_status.status(w.ann, REPO, half, now=made)["status"] == "sending"
-    assert proposal_status.status(w.ann, REPO, half, now=made + handover_run.LATE + 60)["status"] == "stalled"
     assert handover_run.NOTHING_FOLLOWS in handover_run.SAYS[handover_run.ERROR]    # one sentence in the result, the intake and the screen
 
 
@@ -268,15 +263,15 @@ def test_an_issue_closed_with_no_pull_request_no_return_and_no_failure_is_no_pro
     dropped = w.post(w.ann, blob(4000, "dropped"))
     w.ann.rest("PATCH", f"/repos/{REPO}/issues/{dropped}", {"state": "closed", "state_reason": "not_planned"})       # its sender closes it (or sends again)
     broke = w.post(w.ann, blob(4000, "broke"))
-    w.client("bot-token").comment(REPO, broke, handover_run.comment(commit_id(blob(4000, "broke")), MAIN, None))
+    w.client("bot-token").comment(REPO, broke, handover_run.comment(commit_id(blob(4000, "broke")), MAIN, None, issue_run._of_a_proposal))
     w.ann.rest("PATCH", f"/repos/{REPO}/issues/{broke}", {"state": "closed", "state_reason": "not_planned"})        # closed after an `error`
     refused = w.post(w.ann, blob(4000, "refused"))
-    w.client("bot-token").comment(REPO, refused, handover_run.comment(commit_id(blob(4000, "refused")), MAIN, REFUSING))
+    w.client("bot-token").comment(REPO, refused, handover_run.comment(commit_id(blob(4000, "refused")), MAIN, REFUSING, issue_run._of_a_proposal))
     w.client("bot-token").rest("PATCH", f"/repos/{REPO}/issues/{refused}", {"state": "closed", "state_reason": "not_planned"})   # the run closes a `failure`
     found = propose.mine(w.ann, REPO, "ann")
     assert {row["number"]: row["status"] for row in found["proposals"]} == {refused: "failed"}
     assert sorted(row["number"] for row in found["other"]) == [dropped, broke] and all(row["state"] == "CLOSED" for row in found["other"])
-    # asked by its receipt, such an issue is closed without being taken in, never waiting (NOTES-v3.2.0 9); a closed `failure` stays failed
+    # asked by its receipt, such an issue is closed without being taken in, never waiting; a closed `failure` stays failed
     assert [status(w.ann, REPO, n) for n in (dropped, broke)] == [{"status": "dropped"}] * 2 and app.NEXT_OF["dropped"] == "again"
     assert status(w.ann, REPO, refused)["status"] == "failed"
 
@@ -304,82 +299,6 @@ def test_the_proposers_list_reads_texts_in_their_current_form_by_their_last_edit
     assert [row["number"] for row in propose.mine(w.ann, REPO, "ann")["proposals"]] == [number]
 
 
-def test_rows_and_copies_are_matched_by_receipt_then_by_commit_and_a_later_copy_replaces_what_it_names():
-    w = Intake()
-    returned, waiting, silent = (w.post(w.ann, blob(4000, name)) for name in ("returned", "waiting", "silent"))
-    intake.return_proposal(w.reviewer, REPO, returned, ["quality"])
-    commit = lambda name: commit_id(blob(4000, name))                                  # noqa: E731
-    copies = [{"commit": "c1", "time": "2026-11-29T09:00:00+00:00", "receipt": returned},                 # by its receipt
-              {"commit": commit("waiting"), "time": "2026-11-29T09:05:00+00:00"},                          # no receipt: by the commit the checks judged
-              {"commit": "c3", "time": "2026-11-29T09:10:00+00:00", "stopped": True, "tile": "T1", "building": "G1"},      # nothing was sent
-              {"commit": "c4", "time": "2026-11-29T09:20:00+00:00", "tile": "T2", "building": "G2"},                      # no receipt, no row
-              {"commit": "c5", "time": "2026-11-29T09:30:00+00:00", "receipt": 99}]                                        # a receipt with no row: not told
-    got = propose.mine(w.ann, REPO, "ann", copies)
-    rows = {row["number"]: row for row in got["proposals"]}
-    assert rows[returned]["copy"] == "c1" and rows[waiting]["copy"] == commit("waiting") and rows[silent]["copy"] is None
-    assert [(one["copy"], one["status"], one["next"]) for one in got["unsent"]] == [("c4", "may_not_have_arrived", "again"), ("c3", "nothing_sent", "again")]
-    assert got["unsent"][1]["updated"] == "2026-11-29T09:10:00Z" and got["unsent"][0]["building"] == "G2"
-    plain = propose.mine(w.ann, REPO, "ann")
-    assert "unsent" not in plain and all("copy" not in row for row in plain["proposals"])        # without copies, nothing is added
-    later = copies + [{"commit": "c6", "time": "2026-11-29T10:00:00+00:00", "earlier": "c1", "receipt": silent},      # sent, and it has a receipt: it takes c1's place
-                      {"commit": "c7", "time": "2026-11-29T10:10:00+00:00", "earlier": "c4"},                      # no receipt: nothing is known to have taken c4's place
-                      {"commit": "c8", "time": "2026-11-29T10:20:00+00:00", "earlier": "elsewhere", "stopped": True}]
-    got = propose.mine(w.ann, REPO, "ann", later)
-    assert returned not in [row["number"] for row in got["proposals"]]                    # a row that a later copy with a receipt names leaves the list
-    assert [one["copy"] for one in got["unsent"]] == ["c8", "c7", "c4", "c3"]            # a copy that came to nothing replaces nobody
-    assert {row["number"]: row["copy"] for row in got["proposals"]} == {waiting: commit("waiting"), silent: "c6"}
-    stopped_only = [{"commit": "c9", "time": "2026-11-29T11:00:00Z", "earlier": "c1", "stopped": True}]
-    again = propose.mine(w.ann, REPO, "ann", copies + stopped_only)                       # the checks stopped the later send: c1's row stays, as the city has it
-    assert returned in [row["number"] for row in again["proposals"]] and "c9" in [one["copy"] for one in again["unsent"]]
-
-
-def test_a_copy_is_replaced_through_copies_of_which_nothing_was_sent_but_only_within_one_building_and_never_by_itself():
-    at = lambda n: f"2026-11-29T09:{n:02d}:00+00:00"                                                  # noqa: E731
-    here = {"kind": "attr", "tile": "T1", "building": "G1"}
-    w = Intake()
-    old, new = w.post(w.ann, blob(4000, "old")), w.post(w.ann, blob(4000, "new"))
-    old_row = lambda found: old in [row["number"] for row in found["proposals"]]                  # noqa: E731
-    base = lambda *more: [{"commit": "o", "time": at(0), "receipt": old, **here}, *more]           # noqa: E731
-    f1 = {"commit": "f1", "time": at(1), "earlier": "o", "stopped": True, **here}
-    f2 = {"commit": "f2", "time": at(2), "earlier": "f1", "receipt": new, **here}
-    got = propose.mine(w.ann, REPO, "ann", base(f1, f2))                                             # O <- F1 <- F2: the issue of O was closed for F2
-    assert not old_row(got) and got["unsent"] == []
-    got = propose.mine(w.ann, REPO, "ann", base(dict(f1, stopped=None, not_sent=True), f2))          # "not sent" stands for the copy it named, too
-    assert not old_row(got)
-    got = propose.mine(w.ann, REPO, "ann", base(f1))                                                 # nothing arrived: O stays, F1 is the copy to open again
-    assert old_row(got) and [one["copy"] for one in got["unsent"]] == ["f1"]
-    direct = propose.mine(w.ann, REPO, "ann", base(dict(f2, earlier="o")))                           # O <- N directly
-    assert not old_row(direct)
-    maybe = propose.mine(w.ann, REPO, "ann", base(dict(f1, stopped=None), f2))                       # F1 may have arrived: the walk does not go through it
-    assert old_row(maybe) and "f1" not in [one["copy"] for one in maybe["unsent"]]
-    other = propose.mine(w.ann, REPO, "ann", base(dict(f1, building="G2"), f2))                      # F1 is of another building: the link does not replace O
-    assert old_row(other)
-    other = propose.mine(w.ann, REPO, "ann", base(dict(f1, kind="geometry"), f2))
-    assert old_row(other)
-    far = propose.mine(w.ann, REPO, "ann", base(dict(f1, earlier="o2"), {"commit": "o2", "time": at(0), "earlier": "o", **here}, f2))
-    assert old_row(far)                                                                              # o2 may have been sent: the chain ends there, O stays
-    own = propose.mine(w.ann, REPO, "ann", [{"commit": "s", "time": at(0), "earlier": "s", "receipt": new, **here}])
-    assert [row["copy"] for row in own["proposals"] if row["number"] == new] == ["s"]               # a copy that names itself replaces nothing
-    loop = propose.mine(w.ann, REPO, "ann", base(dict(f1, earlier="f3"), {"commit": "f3", "time": at(1), "earlier": "f1", "stopped": True, **here}, f2))
-    assert old_row(loop) and sorted(one["copy"] for one in loop["unsent"]) == []                     # a cycle ends: f1 and f3 are replaced, O is not reached
-
-
-def test_copies_of_the_wrong_shape_are_skipped_and_a_receipt_is_matched_by_the_receipt_alone():
-    w = Intake()
-    first, second = (w.post(w.ann, blob(4000, "same")) for _ in range(2))               # one commit sent twice: two issues
-    commit = commit_id(blob(4000, "same"))
-    odd = [{"commit": "o1", "earlier": ["x"]}, {"commit": "o2", "time": 5}, {"commit": "o3", "receipt": "7"}, {"commit": "o4", "tile": 3}, {"commit": ["o5"]},
-           {"commit": "o6", "receipt": True}, "text", None, 4, {"time": "2026-11-29T09:00:00Z"}]
-    got = propose.mine(w.ann, REPO, "ann", odd + [{"commit": "c2", "time": "2026-11-29T09:00:00+09:00", "tile": "T2"}, {"commit": "c1", "time": "2026-11-29T01:00:00Z", "tile": "T1"}])
-    assert [(one["copy"], one["updated"]) for one in got["unsent"]] == [("c1", "2026-11-29T01:00:00Z"), ("c2", "2026-11-29T00:00:00Z")]   # the rest is shown, the latest first by UTC (09:00+09:00 is 00:00Z)
-    by = {row["number"]: row["copy"] for row in propose.mine(w.ann, REPO, "ann", [{"commit": commit}])["proposals"]}
-    assert by == {first: None, second: commit}                                           # of two issues of one commit the newest has the copy
-    by = {row["number"]: row["copy"] for row in propose.mine(w.ann, REPO, "ann", [{"commit": commit, "receipt": 99}])["proposals"]}
-    assert by == {first: None, second: None}                                             # a receipt with no row hangs on no other issue
-    by = {row["number"]: row["copy"] for row in propose.mine(w.ann, REPO, "ann", [{"commit": commit, "receipt": first}])["proposals"]}
-    assert by == {first: commit, second: None}                                           # by its receipt, the older issue is the copy's
-
-
 def test_a_return_counts_on_the_proposers_list_only_when_its_writer_may_write_by_the_one_test_the_intake_uses():
     w = Intake()
     w.hub.permission_open = True                                     # the proposer's token may ask who may write
@@ -402,57 +321,141 @@ def test_a_return_counts_on_the_proposers_list_only_when_its_writer_may_write_by
     assert status(w.ann, REPO, other)["status"] == "returned"
 
 
-# ---- the look: has the commit that is being sent arrived (#122, review 3b A1 A2 A4 B1 B2) ---------------------------------
-SINCE = "2026-11-29T10:00:00Z"
-
-
+# ---- whole or nothing: what is a proposal, for the list and for a send's look ---------------------------------------------
 def raw_issue(w, who, cargo: bytes, human: str = "about\n", **more) -> int:
     """A proposal as its sender's first request leaves it, never edited: the whole text is in the body, the history is empty."""
     text = built({"tile": "T1", "gid": "G1"}, cargo, human, **more)["texts"][0]
     return who.rest("POST", f"/repos/{REPO}/issues", {"title": "Update", "body": text})["number"]
 
 
-def test_an_issue_that_was_never_edited_has_arrived_and_the_commit_is_read_as_a_whole_value():
-    w = Intake(workflow=False)
-    cargo = blob(4000, "a")
-    number = raw_issue(w, w.ann, cargo)
-    assert w.hub.nodes[number]["versions"] == [("ann", w.hub.nodes[number]["body"])]                 # no history at all
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), SINCE) == (number, None)
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000, "b")), SINCE) == (None, None)
-    # the commit id in the words of a text for people, in the form of the JSON line, is no head
-    quoted = raw_issue(w, w.ann, blob(4000, "c"), human=f'about\n\n"head": "{commit_id(blob(4000, "never"))}"\n')
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000, "never")), SINCE) == (None, None) and quoted
-
-
-def test_the_look_reads_every_version_of_the_history_and_not_the_newest_ten():
-    w = Intake(workflow=False)
-    cargo = blob(4000, "a")
-    number = raw_issue(w, w.ann, cargo)
-    for at in range(25):                                                            # the data is out of sight, then the text is edited again and again
-        w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": f"received (pending review) {at}"})
-    assert len(w.hub.nodes[number]["versions"]) == 26
-    for size in (100, 7):                                                           # the page size of GitHub's answer does not matter
-        w.hub.edit_page_size = size
-        assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), SINCE) == (number, None)
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000, "b")), SINCE) == (None, None)
-
-
-def test_an_issue_that_still_waits_for_a_part_of_the_data_has_not_arrived():
-    w = Intake()
-    cargo = blob(273000)
-    w.hub.writes_left = 7                                                           # the body's data is in, the comments' are not
+def left_by_a_cut_send(w, writes: int) -> int:
+    """The issue a send in several parts leaves when its connection is lost after `writes` writes; the connection is back afterwards."""
+    w.hub.writes_left = writes
     try:
-        w.post(w.ann, cargo)
-    except Exception:
+        w.post(w.ann, blob(273000))
+    except GitHubError:
         pass
-    w.hub.writes_left, w.hub.down = None, False                                     # the connection is back
-    (stopped,) = list(w.hub.nodes)
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), SINCE, commit_id(cargo)) == (None, stopped)      # its head is read, but it is only the earlier send
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), SINCE) == (None, None)
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), receipt=stopped) == (None, None)
-    whole = w.post(w.ann, cargo)
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), SINCE) == (whole, None)      # the complete one is found, the incomplete one passed over
-    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(cargo), receipt=whole) == (whole, None)
+    w.hub.down, w.hub.writes_left = False, None
+    return max(w.hub.nodes)
+
+
+CUTS = (1, 3, 7, 9)                 # the connection is lost while the comments are made, and while the data goes in
+
+
+@pytest.mark.parametrize("writes", CUTS)
+def test_the_list_leaves_out_an_issue_whose_data_is_not_all_there(writes):
+    w = Intake()
+    whole = w.post(w.ann, blob(4000))
+    left_by_a_cut_send(w, writes)
+    found = propose.mine(w.ann, REPO, "ann")
+    assert ([row["number"] for row in found["proposals"]], found["other"]) == ([whole], [])
+
+
+@pytest.mark.parametrize("writes", CUTS)
+def test_what_the_list_leaves_out_is_what_the_intake_reads_as_incomplete(writes):
+    w = Intake()
+    assert intake.load(w.admin, REPO, left_by_a_cut_send(w, writes))["kind"] == "incomplete"
+
+
+@pytest.mark.parametrize("writes", CUTS)
+def test_an_issue_whose_data_is_not_all_there_has_not_arrived(writes):
+    w = Intake()
+    left_by_a_cut_send(w, writes)
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(273000))) is None
+
+
+def test_a_whole_proposal_has_arrived_for_its_commit():
+    w = Intake()
+    left_by_a_cut_send(w, 7)
+    whole = w.post(w.ann, blob(273000))                                  # the same commit, sent from the beginning
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(273000))) == whole
+
+
+def test_a_closed_proposal_has_not_arrived():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed", "state_reason": "not_planned"})
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000))) is None
+
+
+def test_an_issue_that_was_never_edited_has_arrived():
+    w = Intake(workflow=False)
+    number = raw_issue(w, w.ann, blob(4000, "a"))                        # no history at all
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000, "a"))) == number
+
+
+def test_a_commit_id_in_the_words_for_people_is_no_head():
+    w = Intake(workflow=False)
+    raw_issue(w, w.ann, blob(4000, "c"), human=f'about\n\n"head": "{commit_id(blob(4000, "never"))}"\n')
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000, "never"))) is None
+
+
+@pytest.mark.parametrize("size", (100, 7))                               # the page size of GitHub's answer does not matter
+def test_the_data_is_found_on_any_page_of_the_history(size):
+    w = Intake(workflow=False)
+    number = raw_issue(w, w.ann, blob(4000, "a"))
+    for at in range(25):                                                 # the data is out of sight, then the text is edited again and again
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": f"received (pending review) {at}"})
+    w.hub.edit_page_size = size
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000, "a"))) == number
+
+
+def test_a_sends_look_reads_the_repositorys_issues_by_their_creator_and_never_the_search():
+    w = Intake()
+    w.post(w.bob, blob(4000, "bobs"))
+    number = w.post(w.ann, blob(4000))
+    asked: list = []
+    plain = w.ann.gql
+    w.ann.gql = lambda query, *repo, **variables: (asked.append((query, variables)), plain(query, *repo, **variables))[1]
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000))) == number
+    proposal_status.close_replaced(w.ann, REPO, "ann", number, ("T1", "G1"))
+    lists = [(query, variables) for query, variables in asked if "issues(" in query]
+    assert len(lists) == 2 and not any("search(" in query for query, _variables in asked), [query[:60] for query, _variables in asked]
+    assert all("states:OPEN" in query and "filterBy:{createdBy:$by}" in query and variables["by"] == "ann" for query, variables in lists)
+
+
+def test_someone_elses_whole_proposal_of_the_commit_has_not_arrived_for_this_account():
+    w = Intake()
+    w.post(w.bob, blob(4000))
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000))) is None
+
+
+def test_a_sends_look_reads_every_page_of_the_accounts_open_issues():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    for at in range(3):                                                  # newer issues of the account, each a page of its own
+        w.ann.rest("POST", f"/repos/{REPO}/issues", {"title": f"A question {at}", "body": "Why is this roof flat?"})
+    w.hub.issue_page_size = 1
+    assert proposal_status.arrived(w.ann, REPO, "ann", commit_id(blob(4000))) == number
+
+
+def test_what_a_send_replaces_is_closed_on_every_page_though_each_close_shortens_the_list():
+    w = Intake()
+    first, second, made = (w.post(w.ann, blob(4000, name)) for name in ("first", "second", "made"))      # three about one building
+    w.hub.issue_page_size = 1
+    assert sorted(proposal_status.close_replaced(w.ann, REPO, "ann", made, ("T1", "G1"))) == [first, second]
+    assert [w.hub.nodes[number]["state"] for number in (first, second, made)] == ["closed", "closed", "open"]
+
+
+def test_the_stand_in_lists_by_creator_only_for_a_query_that_asks_so():
+    w = Intake()
+    mine, theirs = w.post(w.ann, blob(4000, "mine")), w.post(w.bob, blob(4000, "theirs"))
+    unfiltered = proposal_status.OPEN_Q.replace(",filterBy:{createdBy:$by}", "")
+    assert unfiltered != proposal_status.OPEN_Q and "createdBy" not in unfiltered
+    listed = lambda query: sorted(issue["number"] for issue in w.ann.gql(query, REPO, by="ann", cursor=None)["repository"]["issues"]["nodes"])      # noqa: E731
+    assert (listed(proposal_status.OPEN_Q), listed(unfiltered)) == ([mine], [mine, theirs]), "a query that names no creator is answered as if it had"
+
+
+def test_a_proposal_whose_text_someone_else_edited_last_is_not_closed_as_what_a_cut_send_left():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    w.admin.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": "changed by the city"})
+    proposal_status.close_replaced(w.ann, REPO, "ann", 0, ("T1", "G1"))
+    assert w.hub.nodes[number]["state"] == "open"
+
+
+def test_no_state_is_named_for_a_send_that_is_under_way():
+    assert "sending" not in app.STATUSES
 
 
 def test_the_kit_takes_a_repository_name_exactly_as_the_citys_schema_does():

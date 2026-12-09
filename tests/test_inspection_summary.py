@@ -7,10 +7,13 @@ live PR as the report's context, so a re-run after main moved judges the new bas
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from scripts import inspection_summary
 from scripts.pr_event import live_pr as current_pr, main as write_event
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -69,7 +72,74 @@ class NoTextOffersWhatIsNotThere(unittest.TestCase):
         texts = [(root / "scripts/inspection_summary.py").read_text(encoding="utf-8")]
         texts += [p.read_text(encoding="utf-8") for p in (root / "tools/i18n/catalogs/ci").glob("*.json")]
         for text in texts:
-            self.assertIsNone(re.search(r"re-run|review screen|Retry the failed|Review-Bildschirm|レビュー画面|再実行", text, re.I))
+            self.assertIsNone(re.search(r"re-run|review screen|Retry the failed|Review-Bildschirm", text, re.I))
+
+
+CATALOGS = REPO_ROOT / "tools/i18n/catalogs/ci"
+
+
+def catalog(lang: str) -> dict:
+    return json.loads((CATALOGS / f"{lang}.json").read_text(encoding="utf-8"))
+
+
+def city(folder: str, lang: str) -> Path:
+    """A city folder that declares its language."""
+    (Path(folder) / "4dcitygml.json").write_text(json.dumps({"lang": lang}), encoding="utf-8")
+    return Path(folder)
+
+
+class TheCatalogsAreTheOneHomeOfTheTexts(unittest.TestCase):
+    """English is read from ci/en.json as the other languages are read from theirs: the script holds no text."""
+
+    def test_an_english_city_gets_the_footnote_of_the_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            comment = inspection_summary.inspection_comment([], inspection_summary.ci_texts(city(tmp, "en")))
+        self.assertIn("<sub>" + catalog("en")["ci.inspection_footnote"] + "</sub>", comment,
+                      "an English city's check table does not end with the footnote of ci/en.json")
+
+    def test_a_failed_check_ends_with_the_catalogs_words_on_sending_again(self):
+        failed = [{"key": "schema", "label": "x", "status": "fail"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            comment = inspection_summary.resubmission_comment(failed, Path(tmp), inspection_summary.ci_texts(city(tmp, "en")))
+        self.assertEqual(comment.splitlines()[-1], catalog("en")["ci.resubmit_outro"],
+                         "the comment on a failed check does not end with ci.resubmit_outro of ci/en.json")
+
+    def test_the_comment_speaks_of_a_pull_request_and_never_of_sending_a_proposal(self):
+        # the analysis runs for a pull request opened by hand and for no other: a proposal is judged on its issue, not here
+        rows = lambda status: [{"key": "schema", "label": "x", "status": status}]      # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp:
+            T = inspection_summary.ci_texts(city(tmp, "en"))
+            failed = inspection_summary.resubmission_comment(rows("fail"), Path(tmp), T)
+            unfinished = inspection_summary.resubmission_comment(rows("pending"), Path(tmp), T)
+        self.assertEqual(failed.splitlines()[-1], "Put these right in the pull request and push again.",
+                         "the comment on a failed check does not end with the sentence for a pull request")
+        self.assertIn("Some checks did not finish; nothing is decided on the data. Run the checks again.", unfinished.splitlines(),
+                      "the comment on unfinished checks does not hold the sentence for a pull request")
+
+    def test_the_script_writes_no_text_beside_a_key(self):
+        source = (REPO_ROOT / "scripts/inspection_summary.py").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'\bT\(\s*"ci\.[a-z_]+"\s*,', source), [],
+                         "scripts/inspection_summary.py carries a text of its own beside a catalog key")
+
+    def test_every_key_the_script_reads_is_in_the_english_catalog(self):
+        source = (REPO_ROOT / "scripts/inspection_summary.py").read_text(encoding="utf-8")
+        missing = sorted(set(re.findall(r'\bT\(\s*"(ci\.[a-z_]+)"', source)) - set(catalog("en")))
+        self.assertEqual(missing, [], "keys scripts/inspection_summary.py reads that ci/en.json does not have")
+
+    def test_a_language_whose_catalog_cannot_be_read_gets_english(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "ci").mkdir()
+            (Path(tmp) / "ci" / "en.json").write_text('{"ci.label_pass": "Pass"}', encoding="utf-8")
+            (Path(tmp) / "ci" / "ja.json").write_text("{not json", encoding="utf-8")
+            with patch.object(inspection_summary.i18n_loader, "CATALOG_DIR", Path(tmp)):
+                T = inspection_summary.ci_texts(city(tmp, "ja"))
+        self.assertEqual(T("ci.label_pass"), "Pass", "a broken ja catalog did not leave the English text")
+
+    def test_no_catalog_at_all_shows_the_key_and_stops_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(inspection_summary.i18n_loader, "CATALOG_DIR", Path(tmp) / "none"):
+                T = inspection_summary.ci_texts(city(tmp, "en"))
+        self.assertEqual(T("ci.label_pass"), "ci.label_pass", "without a catalog the key itself is not what is shown")
 
 
 if __name__ == "__main__":

@@ -221,6 +221,7 @@ class Screens:
         self._stack = contextlib.ExitStack()
         self.servers: dict = {}
         self.release: dict = {}       # GitHub's latest release of the tools as the update check reads it ({} none)
+        self.sends_at_once = True     # the hub's sender sends the orders inside the call that wakes it; False: only when send_orders() is called
 
     # -- start and stop --
     def __enter__(self) -> "Screens":
@@ -249,6 +250,8 @@ class Screens:
         stack.enter_context(patch.object(hub.Hub, "kit_github", lambda _hub, token: GitHub(token, call=self.github.call, pause=0, sleep=lambda _s: None)))
         stack.enter_context(patch.object(runtime, "github_api", lambda path, token, method="GET", payload=None, timeout=30:
                                          self.github.call(path, token, method, payload)[:2]))
+        # the hub's sender starts no thread here: a round runs where the test can see it has ended
+        stack.enter_context(patch.object(hub.sender.Sender, "_start", lambda sender: sender.step() if self.sends_at_once else None))
         stack.callback(fresh_hub, hub)
         fresh_hub(hub)
         accounts.save_account("bob", "tok-b", 2)
@@ -267,6 +270,14 @@ class Screens:
     def __exit__(self, *exc):
         self._stack.close()
         return False
+
+    def hub_session(self):
+        """The hub's one session of this process (its hub, its account, its start's hooks)."""
+        return hub.SESSION
+
+    def send_orders(self) -> None:
+        """One round of the hub's sender, as its worker runs it: every order of the clone is sent."""
+        hub.SESSION.hub.sender.step()
 
     # -- addresses --
     def base(self, screen: str) -> str:

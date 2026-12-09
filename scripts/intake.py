@@ -14,7 +14,7 @@ This entry puts three things together and does nothing else: the kit's intake
 (scripts/judge_change.py, the one owner of which rows apply and how each is judged), and the
 declaration's one reader (scripts/city_declaration.py), which says how many of the city's
 people look before a proposal is published. When one
-of the city's people takes a proposal up (`show`, `publish`), its commit is judged with the
+of the city's staff takes a proposal up (`show`, `publish`), its commit is judged with the
 rows the proposer's tool ran before sending; a row that its pull request would fail refuses
 it (no OK, not published), a row's note is put before the person with the rest.
 
@@ -57,17 +57,30 @@ def checks(repo, tree, base: str, head: str, title: str, text: str, toolchain: "
     notes, with its name and its findings. toolchain: as judge_change.judge takes it (None on a
     person's computer; the run's commands in the run on an issue). In the run a row that could not
     be judged (status `error`: a toolchain or package missing) is no finding about the proposal: the
-    judging did not finish (ValueError, so the result is an `error` and closes nothing), where on a
+    judging did not finish (ValueError, so the result is an `error` and closes nothing; the rows' findings
+    are printed as the run's annotations, on stderr), where on a
     person's computer such a row refuses. A row that fails is a finding all the same: with one the
     checks are given, the row that could not run among them, and the proposal is refused."""
     try:
         rows = judge_change.judge(tree, base, head, title, text, toolchain=toolchain, as_proposal=True, repo=repo)   # a proposal sent as an issue
     except Exception as exc:  # noqa: BLE001 - not judged: the kit gives no OK
         raise ValueError(NOT_RUN.format(error=f"{type(exc).__name__}: {exc}")) from exc
-    if toolchain is not None and any(row["status"] == "error" for row in rows) and not any(row["status"] == "fail" for row in rows):
-        raise ValueError(NOT_JUDGED.format(rows=", ".join(row["label"] for row in rows if row["status"] == "error")))
+    not_judged = [row for row in rows if row["status"] == "error"]
+    if toolchain is not None and not_judged and not any(row["status"] == "fail" for row in rows):
+        for row in not_judged:      # why, on the run's page: the result on the issue names the rows only
+            for finding in judge_change.findings(row):
+                print(annotation(f"{row['label']}: {finding}"), file=sys.stderr)
+        raise ValueError(NOT_JUDGED.format(rows=", ".join(row["label"] for row in not_judged)))
     refusing, noted = judge_change.blocking(rows), judge_change.noted(rows)
     return [(row["label"], row in refusing, judge_change.findings(row)) for row in rows if row in refusing or row in noted]
+
+
+def annotation(line: str) -> str:
+    """A line as an error annotation of the workflow run (GitHub's workflow command, with the escaping its
+    data needs: %, CR, LF); outside GitHub Actions the line as it is."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return line
+    return "::error::" + line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def as_the_api_account() -> list:

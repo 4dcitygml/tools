@@ -417,7 +417,8 @@ class TestReady(unittest.TestCase):
     """"Ready" is the tag and a Restart button, on the dashboard and in settings, in every language."""
 
     def test_ready_is_the_tag_and_the_restart_is_a_button_in_every_language(self):
-        want = {"en": ("hub-v9.0.0 is ready.", "Restart"), "ja": ("hub-v9.0.0 の準備ができました。", "再起動する"),
+        ja = catalog_file("hub", "ja")
+        want = {"en": ("hub-v9.0.0 is ready.", "Restart"), "ja": (ja["hub.update_ready"].replace("{tag}", "hub-v9.0.0"), ja["hub.restart"]),
                 "de": ("hub-v9.0.0 ist bereit.", "Neu starten")}
         for lang, (ready, button) in want.items():
             self.assertEqual(runtime.tr("hub", "hub.update_ready", lang=lang, tag="hub-v9.0.0"), ready, lang)

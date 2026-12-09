@@ -68,36 +68,67 @@ class TestCityScreen(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Only people who may write"):
                 call()
 
-    def test_the_queue_holds_the_waiting_and_the_stuck_proposals_and_a_plain_list_of_the_citys_own_pull_requests(self):
+    def test_the_pages_are_the_kits_steps_and_a_plain_list_of_the_citys_own_pull_requests_stands_beside_them(self):
         waiting, published = self.world.post(self.world.ann, blob(4000)), self.world.post(self.world.bob, blob(4000, "b"), gid="G2")
         self.world.take(self.world.reviewer, published)
         mine = {"number": 7, "title": "Reset\x1b[2K\u202e", "user": {"login": "city-admin"}, "html_url": "https://github.example/7", "head": {"ref": "reset/x", "repo": {"full_name": REPO}}}
         ours = {"number": 8, "title": "Update", "user": {"login": "city-admin"}, "html_url": "u", "head": {"ref": "intake/1-aaaaaaaaaa", "repo": {"full_name": REPO}}}
-        with patch.object(runtime, "github_api", lambda path, token: (200, [mine, ours])):
+        with patch.object(self.world.reviewer, "pages", lambda path: iter([mine, ours])):
             found = self.screen.screen_queue()
-        self.assertEqual([r["number"] for r in found["waiting"]], [waiting])
-        self.assertEqual(found["stuck"], [])                                                   # GitHub merges it by itself: nothing to do
+        self.assertEqual([[r["number"] for r in rows] for rows in found["person"]], [[waiting], [], []])         # a page for each of the three OKs
+        self.assertEqual([(r["number"], r["check"], r["mergeable"]) for r in found["final"]], [(published, "pending", False)])      # on the final look, waiting for its check
+        self.assertEqual([(r["number"], r["progress"], r["open"]) for r in found["record"]], [(published, "running", True), (waiting, "passed", True)])
+        self.assertEqual((found["open"], found["cursor"]), (2, None))
         pull = issue_intake.load(self.world.reviewer, REPO, published)["pull"]["number"]
-        self.world.hub.check_run(pull, "failure")
-        with patch.object(runtime, "github_api", lambda path, token: (200, [])):
-            self.assertEqual([(r["number"], r["stuck"], r["looked"], r["needed"]) for r in self.screen.screen_queue()["stuck"]], [(published, "check-failed", 1, 3)])
+        self.world.hub.check_run(pull, "success")
+        self.assertEqual([(r["number"], r["mergeable"]) for r in self.screen.screen_queue()["final"]], [(published, True)])
         self.assertEqual(found["pulls"], [{"number": 7, "title": "Reset?[2K?", "author": "city-admin", "url": "https://github.example/7"}])      # a proposal's copy is not listed here
         self.assertNotIn("reasons", found)                                                    # the reasons are the boxes of one proposal
+
+    def test_the_kit_is_handed_the_open_pull_requests_once_read_and_the_records_cursor(self):
+        seen = []
+        lists = lambda *args, **more: seen.append((args[1], more)) or {"person": [], "final": [], "maintenance": [], "record": [], "cursor": None, "open": 0, "skipped": []}      # noqa: E731
+        open_pulls = [{"number": 3, "title": "t", "user": {"login": "x"}, "html_url": "u", "head": {"ref": "intake/1-aaaaaaaaaa", "repo": {"full_name": REPO}}}]
+        asked = []
+        with patch.object(screen.issue_screen, "lists", lists), patch.object(screen.issue_screen.issue_intake, "forsaken", lambda *_a: self.fail("the kit reads the maintenance cases")), \
+                patch.object(self.world.reviewer, "pages", lambda path: asked.append(path) or iter(open_pulls)):
+            found = self.screen.screen_queue("the-cursor")
+        self.assertEqual(asked, [f"/repos/{REPO}/pulls?state=open"])                          # every open pull request, page after page (gh_client.pages)
+        self.assertEqual(seen, [(REPO, {"pulls": open_pulls, "cursor": "the-cursor"})])
+        self.assertEqual((found["pulls"], found["maintenance"]), ([], []))
+        self.world.hub.out_of_order = "/pulls"                                                # the list of pull requests cannot be read
+        with patch.object(screen.issue_screen, "lists", lists), self.assertRaises(screen.GitHubError):
+            self.screen.screen_queue()
+        self.assertEqual(len(seen), 1)                                                        # an error, not an empty list handed to the kit
+
+    def test_the_queue_carries_the_numbers_of_the_issues_that_could_not_be_read(self):
+        number = self.world.post(self.world.ann, blob(4000))
+        self.world.hub.edit_page_size = 1                                                         # one version a page: a long history is many requests
+        note = self.world.ann.comment(REPO, number, "a note")                                     # the proposer's own comment, edited often
+        for n in range(8):
+            self.world.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{note['id']}", {"body": f"a note {n}"})
+        with patch.object(screen.issue_screen.issue_intake, "EDIT_REQUESTS", 3):
+            found = self.screen.screen_queue()
+        self.assertEqual((found["skipped"], found["person"][0]), ([number], []))
+
+    def test_an_issue_whose_comments_were_not_read_is_on_no_page_and_its_number_is_given_to_look_at_on_github(self):
+        number = self.world.post(self.world.ann, blob(4000))                                      # it holds one comment: its run's result
+        self.world.bob.comment(REPO, number, "a note")                                            # one comment more than is read of a conversation
+        with patch.object(screen.issue_screen.issue_intake, "COMMENTS", 1):
+            found = self.screen.screen_queue()
+        self.assertEqual((found["person"][0], found["skipped"]), ([], [number]))
 
     def test_a_copy_left_open_on_a_closed_issue_is_listed_for_maintenance_and_let_go_from_the_screen(self):
         number = self.world.post(self.world.ann, blob(4000))
         pull = self.world.take(self.world.reviewer, number)["pull"]
         self.world.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
-        open_pulls = lambda path, token: (200, self.world.reviewer.rest("GET", f"/repos/{REPO}/pulls?state=open&per_page=50"))      # noqa: E731
-        with patch.object(runtime, "github_api", open_pulls):
-            found = self.screen.screen_queue()
-        self.assertEqual((found["maintenance"], found["pulls"], found["waiting"], found["stuck"]), ([{"number": number, "pull": pull}], [], [], []))
-        with self.assertRaisesRegex(ValueError, "not an open copy made for issue"):
+        found = self.screen.screen_queue()
+        self.assertEqual((found["maintenance"], found["pulls"], found["person"][0], found["final"]), ([{"number": number, "pull": pull, "case": "left-open", "does": "let-go"}], [], [], []))
+        with self.assertRaisesRegex(ValueError, "is not a published copy of issue"):
             self.screen.screen_maintain(number + 1, {"pull": pull})
         self.assertEqual(self.screen.screen_maintain(number, {"pull": pull}), {"ok": True, "note": None})
         self.assertEqual(self.world.hub.nodes[pull]["state"], "closed")
-        with patch.object(runtime, "github_api", open_pulls):
-            self.assertEqual(self.screen.screen_queue()["maintenance"], [])
+        self.assertEqual(self.screen.screen_queue()["maintenance"], [])
 
     def test_one_proposal_comes_in_parts_the_head_needs_no_clone_and_no_git_the_content_names_the_building_and_the_history_follows_it(self):
         number = self.world.post(self.world.ann, blob(4000))
@@ -148,7 +179,7 @@ class TestCityScreen(unittest.TestCase):
     def test_a_proposal_on_no_list_any_more_is_answered_with_what_became_of_it_and_no_page(self):
         number = self.world.post(self.world.ann, blob(4000))
         self.world.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
-        self.assertEqual(self.screen.screen_detail(number), {"ok": True, "fate": "closed", "text": f"issue #{number} is closed: there is nothing to decide on it"})
+        self.assertEqual(self.screen.screen_detail(number), {"ok": True, "fate": "closed", "text": f"Issue #{number} is closed: there is nothing to decide on it."})
 
     def views_of(self, before: dict, after: dict, images=()):
         """The screen's views (screen_views) for a proposal whose CityGML file holds `before` and `after` as the model of the building
@@ -270,11 +301,11 @@ class TestCityScreen(unittest.TestCase):
 
         def act(gh, repo, clone, number, action, **more):
             seen.update(repo=repo, clone=clone, number=number, action=action, more=more, env=dict(os.environ), net=git_client._prefix("r", True), local=git_client._prefix("r", False))
-            return {"text": "your OK is written", "note": None}
+            return {"text": "your OK is written", "note": None, "outcome": "more" if action == "ok" else action}
         with patch.object(screen.issue_screen, "act", act), \
                 patch.object(screen.accounts, "store_for", lambda _login: str(store)):
             done = self.screen.screen_action(5, "ok", {"reviewed": "c" * 40, "reason": "quality", "reasons": ["quality"]})
-        self.assertEqual(done, {"ok": True, "text": "your OK is written", "note": None, "outcome": "more"})     # the page words what comes next from this, not from the text
+        self.assertEqual(done, {"ok": True, "text": "your OK is written", "note": None, "outcome": "more", "shown": "your OK is written"})     # a kit without codes: its English; the page words what comes next from `outcome`
         self.assertEqual((seen["repo"], seen["clone"], seen["number"], seen["action"]), (REPO, "the-intake-clone", 5, "ok"))
         self.assertEqual(seen["more"]["reviewed"], "c" * 40)
         self.assertEqual(seen["more"]["answers"], {})                                  # nothing was answered: what else the browser says is not read
@@ -294,8 +325,17 @@ class TestCityScreen(unittest.TestCase):
             raise ValueError("the commit is refused: a\x1b[2K")
         with patch.object(screen.issue_screen, "act", refuse), self.assertRaisesRegex(ValueError, r"the commit is refused: a\?\[2K"):
             self.screen.screen_action(5, "ok", {})
-        for merge, outcome in (("auto", "published"), ("merged", "merged"), ("waits", "waits")):      # what the kit says of the publication, as it is
-            with patch.object(screen.issue_screen, "act", lambda *_a, **_k: {"text": "published", "note": None, "merge": merge}):
+        coded = screen.issue_screen.Refused("is-closed", "issue #{number} is closed", number=5)
+        with patch.object(screen.issue_screen, "act", lambda *_a, **_k: (_ for _ in ()).throw(coded)), \
+                patch.object(screen, "tr", lambda key, default=None, clone=None, **values: f"{key} {values}"), self.assertRaisesRegex(ValueError, r"^screen\.said_is_closed \{'number': '5'\}$"):
+            self.screen.screen_action(5, "ok", {})                                                # a coded refusal: the catalog's sentence, not the kit's English
+        said = [{"code": "returned", "values": {"number": 5}, "text": "issue #5 returned"}, {"code": "branch-stays", "values": {"branch": "b", "why": "x"}, "text": "note"}]
+        with patch.object(screen.issue_screen, "act", lambda *_a, **_k: {"text": "issue #5 returned", "note": "note", "outcome": "return", "said": said}), \
+                patch.object(screen, "tr", lambda key, default=None, **values: key):
+            self.assertEqual(self.screen.screen_action(5, "return", {})["shown"], "screen.said_returned screen.said_branch_stays")
+        self.assertEqual(screen.worded([{"code": "from-a-newer-kit", "values": {}, "text": "a sentence\x1b"}]), "a sentence?")      # an unknown code: the kit's English
+        for outcome in ("published", "more"):                                                    # what the kit says of the OK, as it is
+            with patch.object(screen.issue_screen, "act", lambda *_a, **_k: {"text": "published", "note": None, "outcome": outcome}):
                 self.assertEqual(self.screen.screen_action(5, "ok", {})["outcome"], outcome)
         with patch.object(screen.issue_screen, "act", act):
             self.assertEqual(self.screen.screen_action(5, "close", {})["outcome"], "close")
@@ -316,12 +356,12 @@ class TestCityScreen(unittest.TestCase):
                 self.screen.screen_action(number, "ok", {"reviewed": head, "answers": {name: "yes" for name in ("personal-data", "rights", "target", "quality")}})
         self.assertEqual(refused.exception.args[0].splitlines()[1], "  CityGML format | a.gml: not well-formed")      # the findings, as the command line prints them
         self.assertEqual(handed[0][3], head)           # (repo, tree, base, head, title, text)
-        with self.assertRaisesRegex(ValueError, "every point is answered yes"):            # the server does not trust the browser: no answers, no OK
+        with self.assertRaisesRegex(ValueError, "needs yes for every point"):            # the server does not trust the browser: no answers, no OK
             self.screen.screen_action(number, "ok", {"reviewed": head})
-        with self.assertRaisesRegex(ValueError, "answered no: there is none"):
+        with self.assertRaisesRegex(ValueError, "answer at least one point with no"):
             self.screen.screen_action(number, "return", {"answers": {"target": "yes"}})
         self.assertFalse([c for c in self.world.said(number) if "OK" in c["body"]])           # no OK was written
-        with self.assertRaisesRegex(ValueError, "was not shown to you"):                      # not a look at another commit's content
+        with self.assertRaisesRegex(ValueError, "whose content was not shown here"):                      # not a look at another commit's content
             self.screen.screen_action(number, "ok", {"reviewed": "f" * 40, "answers": {name: "yes" for name in ("personal-data", "rights", "target", "quality")}})
 
     def test_the_intake_has_its_own_bare_clone_made_once_with_the_accounts_credentials(self):

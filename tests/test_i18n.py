@@ -77,7 +77,8 @@ class TestCatalog(unittest.TestCase):
 
     def test_ja_catalog_loads(self):
         cat = i18n.load_catalog("attr_editor", "ja")
-        self.assertEqual(cat["viewer.btn_texture"], "テクスチャ")
+        self.assertEqual(cat["viewer.btn_texture"], catalog_file("attr_editor", "ja")["viewer.btn_texture"])
+        self.assertNotEqual(cat["viewer.btn_texture"], "Texture")
 
     def test_de_overlays_en(self):
         cat = i18n.load_catalog("attr_editor", "de")
@@ -91,6 +92,28 @@ class TestCatalog(unittest.TestCase):
         common = json.loads((Path(i18n.CATALOG_DIR) / "common" / "en.json").read_text(encoding="utf-8"))
         de = set(i18n.load_catalog("attr_editor", "de"))
         self.assertEqual(set(en_file) | set(common), de)  # all keys currently translated = same set after merge
+
+    def test_staff_names_the_operator_or_else_the_city(self):
+        # {staff} is filled when the catalog is loaded: the staff of the city's operator, without one the city's staff
+        for app in ("hub", "ci", "attr_editor"):
+            for lang in i18n.SUPPORTED:
+                for operator in ("Example Survey Office", None):
+                    with self.subTest(app=app, lang=lang, operator=operator):
+                        texts = i18n.load_catalog(app, lang, operator)
+                        self.assertEqual([k for k, v in texts.items() if "{staff}" in v], [])
+        self.assertIn("The staff of Example Survey Office accepted it",
+                      i18n.load_catalog("hub", "en", "Example Survey Office")["hub.line_public"])
+        self.assertIn("The city's staff accepted it", i18n.load_catalog("hub", "en")["hub.line_public"])
+        self.assertIn("die Mitarbeitenden der Stadt", i18n.load_catalog("ci", "de")["ci.resolved_body"])
+        staff_of = json.loads((Path(i18n.CATALOG_DIR) / "common" / "ja.json").read_text(encoding="utf-8"))["common.staff_of"]
+        self.assertIn(staff_of.replace("{operator}", "Example Survey Office"),
+                      i18n.translate("hub", "hub.line_screening", lang="ja", operator="Example Survey Office"))
+
+    def test_a_root_placeholder_is_a_parameter_not_the_clone(self):
+        # tr() takes the clone as `clone`, so {root} in a sentence is filled with the folder it names
+        text = runtime.tr("attr_editor", "editor.err_no_bldg_data", lang="en", root="example-folder")
+        self.assertIn("example-folder", text, text)
+        self.assertNotIn("{root}", text, text)
 
     def test_missing_app_returns_the_common_texts_only(self):
         common = json.loads((Path(i18n.CATALOG_DIR) / "common" / "en.json").read_text(encoding="utf-8"))
@@ -150,13 +173,13 @@ class TestConvertedScreens(unittest.TestCase):
         "hub": ["hub/app.py", "hub/city_screen.py", "hub/session.py", "hub/older.py"],
         "chooser": ["chooser/app.py"],
         "tex_editor": ["tex_editor/app.py", "attr_editor/copies.py"],   # the copies of both editors (tex_tr)
-        "common": ["runtime.py"],   # the server every tool is: the refusal of a foreign request
+        "common": ["runtime.py", "i18n/i18n_loader.py"],   # the server every tool is: the refusal of a foreign request; the loader: {staff}
     }
 
     # Key families built at runtime (f"label.{tag}", 'lang.' + repoLang): the
     # static grep below cannot see them. Their real coverage (catalog keys ⇔
     # LABELS/_RISK_TITLES tags) is asserted in tests/test_repo_language.py.
-    DYNAMIC_PREFIXES = {"attr_editor": ("label.", "lang.")}
+    DYNAMIC_PREFIXES = {"attr_editor": ("label.", "lang."), "hub": ("screen.said_",)}
 
     @staticmethod
     def _used_keys(src: str) -> set:
@@ -200,7 +223,7 @@ class TestConvertedScreens(unittest.TestCase):
 
     def test_all_used_keys_exist_in_en_catalog(self):
         for app in self.SCREENS:
-            missing = self._app_used(app) - set(self._catalog(app, "en"))
+            missing = self._app_used(app) - set(self._catalog(app, "en")) - set(self.DYNAMIC_PREFIXES.get(app, ()))   # a prefix a code completes is no key
             self.assertEqual(missing, set(), f"{app}: missing key in en catalog: {missing}")
 
     def test_no_unused_keys_in_catalog(self):
@@ -209,6 +232,17 @@ class TestConvertedScreens(unittest.TestCase):
             unused = {k for k in set(self._catalog(app, "en")) - self._app_used(app)
                       if not k.startswith(dynamic)}
             self.assertEqual(unused, set(), f"{app}: unused key in screen: {unused}")
+
+    def test_every_code_the_kit_gives_the_screen_has_a_sentence_in_each_hub_catalog(self):
+        # the kit says what it refused or did as a code (kit/interfaces/handover_screen.py, SAID); the hub words it as screen.said_<code>
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("handover_screen_laid", REPO_ROOT / "kit" / "interfaces" / "handover_screen.py")
+        laid = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(laid)
+        wanted = {"screen.said_" + code.replace("-", "_") for code in laid.SAID} | {"screen.said_github"}     # github: the hub's own, for GitHub's refusals
+        for lang in ("en", "ja", "de"):
+            have = {key for key in self._catalog("hub", lang) if key.startswith("screen.said_")}
+            self.assertEqual((wanted - have, have - wanted), (set(), set()), f"hub/{lang}: (codes without a sentence, sentences without a code)")
 
     def test_en_ja_de_key_sets_match(self):
         # with every used key in en (above), every used key is in ja and de too
@@ -256,11 +290,13 @@ class TestConvertedScreens(unittest.TestCase):
         english = {app: {**self._catalog("common", "en"), **self._catalog(app, "en")} for app in self.SCREENS if app != "common"}
         found, differ = 0, []
         for path, key, text in self._inline_texts():
+            if path.name == "i18n_loader.py":
+                continue    # the loader looks up the {staff} phrases (an empty default), it writes no text beside them
             folder = path.relative_to(REPO_ROOT / "tools").parts[0]
             held = [english[folder]] if key in english.get(folder, {}) else [c for c in english.values() if key in c]
             self.assertTrue(held, f"{path.name}: {key} is in no en catalog")
             found += 1
-            if text != held[0][key]:
+            if text != held[0][key].replace("{staff}", english[folder if folder in english else "hub"]["common.staff_city"]):    # a page's fallback names the city's staff
                 differ.append((path.name, key, text, held[0][key]))
         self.assertEqual(differ, [])
 
@@ -296,7 +332,8 @@ class TestTranslate(_EnvGuard):
         self.assertEqual(i18n.translate("attr_editor", "viewer.btn_texture", "Texture", "en"), "Texture")
 
     def test_catalog_overlay(self):
-        self.assertEqual(i18n.translate("attr_editor", "viewer.btn_texture", "Texture", "ja"), "テクスチャ")
+        self.assertEqual(i18n.translate("attr_editor", "viewer.btn_texture", "Texture", "ja"),
+                         catalog_file("attr_editor", "ja")["viewer.btn_texture"])
 
     def test_params_and_missing_key(self):
         self.assertEqual(i18n.translate("attr_editor", "no.such.key", "{n} files", "ja", n=3), "3 files")
@@ -307,7 +344,7 @@ class TestTranslate(_EnvGuard):
         runtime.save_config({"lang": "de"})
         self.assertEqual(runtime.tr("attr_editor", "viewer.btn_texture", "Texture"), "Textur")
         os.environ["CITYGML_LANG"] = "ja"   # the launcher's choice wins
-        self.assertEqual(runtime.tr("attr_editor", "viewer.btn_texture", "Texture"), "テクスチャ")
+        self.assertEqual(runtime.tr("attr_editor", "viewer.btn_texture", "Texture"), catalog_file("attr_editor", "ja")["viewer.btn_texture"])
 
 
 class TestAppIntegration(_EnvGuard):

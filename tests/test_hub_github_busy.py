@@ -69,7 +69,7 @@ class TestTheHubSaysGitHubIsBusy(unittest.TestCase):
 
     def test_the_proposals_list_says_the_sentence(self):
         fake = types.SimpleNamespace(root="/nowhere", _session=types.SimpleNamespace(github_login=lambda: ("t", "ann")),
-                                     _kept_copies=lambda nwo: [], kit_github=lambda token: None)
+                                     kit_github=lambda token: None)
         with patch.object(runtime, "upstream_nwo", lambda root: SAMPLE_CITY), \
                 patch.object(hub.propose, "mine", side_effect=GitHubBusy()):
             said = hub.Hub._fetch_contributions(fake)

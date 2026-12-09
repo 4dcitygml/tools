@@ -21,7 +21,7 @@ hands in the city's checks (CHECKS), they judge the commit as well, its files wr
 git's objects into a folder for the time it takes.
 
 The city's declaration (4dcitygml.json on its main) is read here, in one place
-(`declaration`): which folders hold data, and how many of the city's people look. The
+(`declaration`): which folders hold data, and how many of the city's staff look. The
 second is read by the declaration's reader in the tools, which the entry hands in
 (REVIEWERS): the kit takes the text from git and the number from that reader.
 """
@@ -37,6 +37,7 @@ from interfaces.handover_pull_request import BASE
 from shared import image_head
 from interfaces.handover_issue import RIGHTS_TRAILER
 from shared.git_client import GitFault, blob, changed_lines, changes, commit, git, joined, materialise, measure, trailer
+from issue_stage import issue_showing
 from issue_stage.issue_publishable import FACTS, FILE, MAX_COMMIT, MAX_DATA, MAX_FILES, MAX_IMAGE, alerts, excess, handed, judge, names_active_content, refusal
 
 RECEIVED = "refs/intake/proposal"
@@ -57,7 +58,7 @@ TAKES = ("author", "author_id", "cargo", "head", "words")      # what this modul
 REFUSED = "the commit is refused: "
 _REF = re.compile(r"refs/heads/[A-Za-z0-9._/-]+")
 _WHO = re.compile(r"(.*?) ?<([^<>]*)> (\d+ [+-]\d{4})", re.S)       # a line of author or committer: name, address, date
-# How many of the city's people look before a proposal is published, as an entry outside the kit hands it in:
+# How many of the city's staff look before a proposal is published, as an entry outside the kit hands it in:
 # `reviewers(declaration)` takes the text of the city's declaration and returns the number it declares, None when it
 # does not say, and raises ValueError, naming the entry, for one that is no number of people. Which entry of the
 # declaration that is, is the declaration's reader's matter (the tools' scripts/city_declaration.py); without it the
@@ -72,17 +73,23 @@ REVIEWERS = "reviewers(declaration) -> int | None"
 CHECKS = "checks(repo, tree, base, head, title, text) -> [(row, refuses, findings)]"
 
 
-class NotReady(ValueError):
+class NotReady(issue_showing.Refused):
     """The intake cannot work, and it is for the city to put right: no proposal is refused
-    for it, and none gets an OK or is published until it is put right."""
+    for it, and none gets an OK or is published until it is put right. A code and values as
+    issue_showing.Refused has them (handover_screen.SAID)."""
 
 
-class Refused(ValueError):
-    """The gate's refusal: its sentence, and what the city's checks said ("checked", as in
+def refused(problems: str) -> issue_showing.Refused:
+    """The refusal of a commit: REFUSED and what is wrong with it (the kit's English sentences), coded `commit-refused`."""
+    return issue_showing.Refused("commit-refused", REFUSED + "{problems}", problems=problems)
+
+
+class Refused(issue_showing.Refused):
+    """The gate's refusal: its sentence, coded as `refused` codes it, and what the city's checks said ("checked", as in
     FOUND), for whoever shows the refusal to put the findings under it."""
 
-    def __init__(self, sentence: str, checked: "list | None"):
-        super().__init__(sentence)
+    def __init__(self, problems: str, checked: "list | None"):
+        super().__init__("commit-refused", REFUSED + "{problems}", problems=problems)
         self.checked = checked
 
 
@@ -95,20 +102,20 @@ def data_dirs(declaration: str) -> list:
     except (ValueError, KeyError, TypeError):
         dirs = []
     if not dirs:
-        raise NotReady("the intake cannot work yet: the city's declaration (4dcitygml.json on main) names no data "
+        raise NotReady("not-ready-folders", "the intake cannot work yet: the city's declaration (4dcitygml.json on main) names no data "
                        "folders. This is for the city to put right; the proposal waits and is not refused")
     return dirs
 
 
 def asked(reviewers, declaration: str) -> "int | None":
-    """How many of the city's people must look, as `reviewers` (REVIEWERS) reads it from the
+    """How many of the city's staff must look, as `reviewers` (REVIEWERS) reads it from the
     declaration's text; None without a reader, or when the city does not say. NotReady for
     an entry that is no number of people: nobody then knows how many the city wants."""
     try:
         return reviewers(declaration) if reviewers else None
     except ValueError as exc:
-        raise NotReady(f"the intake cannot work yet: the city's declaration (4dcitygml.json on main) {exc}. This is for the city "
-                       "to put right; the proposal waits and is not refused") from None
+        raise NotReady("not-ready-reviewers", "the intake cannot work yet: the city's declaration (4dcitygml.json on main) {why}. This is "
+                       "for the city to put right; the proposal waits and is not refused", why=str(exc)) from None
 
 
 def declaration(repo: str, main: str = f"refs/heads/{BASE}") -> str:
@@ -142,7 +149,7 @@ def inspect(repo: str, main: str, login: str, user_id, words: list) -> dict:
     base = parents[0] if parents else main
     ((_kind, size),) = measure(repo, [RECEIVED])                        # the commit object is read whole below: its size is asked first
     if size > MAX_COMMIT:
-        raise ValueError(REFUSED + refusal("commit-size", size=size))
+        raise refused(refusal("commit-size", size=size))
     dirs = data_dirs(declaration(repo, main))
     files, texts, images = [], [], []
     rows = [(mode, old_name, name, status, path.decode("utf-8", "replace")) for mode, old_name, name, status, path in changes(repo, base, RECEIVED, MAX_FILES + 1)]
@@ -232,20 +239,24 @@ def declared(clone: str, reviewers) -> "int | None":
 
 
 @contextlib.contextmanager
-def received(clone: str, got: dict, checks=None):
+def received(clone: str, got: dict, checks=None, base: str = ""):
     """Yields (repository, found) for a proposal's bundle: the throwaway repository
     that holds it, and what the commit is with everything wrong with it (inspect), and
     what the city's checks say of it when they are given (CHECKS). They judge only a
     commit the machine does not refuse already: its tree may hold what is no plain file.
-    `got` is the issue as the intake loaded it. The city's main is brought up to
-    date first; nothing else is written into the clone.
+    `got` is the issue as the intake loaded it. `base` is the commit of the city's main
+    the proposal is judged on, which `clone` holds: the run on an issue hands in the one
+    its jobs checked out, and then nothing is fetched and nothing is written into the
+    clone. Without one (the intake's own judging, on the computer of one of the city's
+    people) it is the city's main of this moment, brought up to date in the clone first
+    (`_main`); nothing else is written into the clone.
 
     KNOWN LIMIT: what a delta in the bundle unpacks to is not bounded before the fetch has done it. Git has no argument for it
     (`index-pack --max-input-size` bounds the pack that comes in, not what it holds; `core.bigFileThreshold` streams a blob that is
     no delta; no setting bounds a delta's result, measured: two zero blobs of 300 MB in a 316 KB bundle took 630 MB of memory under
     every one of them). The size bounds (`inspect`) are asked of git afterwards, before any file is read; the time the fetch may take
     is bounded by git_client.TIMEOUT."""
-    main = _main(clone)
+    main = base or _main(clone)
     common = git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
         repo, path = os.path.join(tmp, "received.git"), os.path.join(tmp, "proposal.bundle")
@@ -264,9 +275,9 @@ def received(clone: str, got: dict, checks=None):
         except GitFault:
             raise                                               # git itself failed: an error that closes nothing, no finding on the bundle
         except ValueError:
-            raise ValueError(REFUSED + refusal("bundle")) from None
+            raise refused(refusal("bundle")) from None
         if git(repo, "rev-parse", RECEIVED).stdout.strip() != got["head"]:
-            raise ValueError(REFUSED + refusal("named-commit"))
+            raise refused(refusal("named-commit"))
         found = inspect(repo, main, got["author"], got["author_id"],        # NEW: the issue's words
                         [("description", got["words"]["text"]), ("title", got["words"]["title"])])
         if checks and not found["problems"]:
@@ -293,12 +304,12 @@ def gate(clone: str, checks=None, reviewers=None):
     checks judge it when they are given (CHECKS), refuses (Refused) what it finds wrong,
     and says how many people the city's declaration asks for, as the reader handed in
     reads it (REVIEWERS). The gate that decides is the run on the issue; this judging is
-    the intake's own, on the computer of one of the city's people."""
+    the intake's own, on the computer of one of the city's staff."""
     @contextlib.contextmanager
     def passed(got: dict):
         with received(clone, got, checks) as (repo, found):
             if found["problems"]:
-                raise Refused(REFUSED + "; ".join(found["problems"]), found["checked"])
+                raise Refused("; ".join(found["problems"]), found["checked"])
             push = lambda branch: git(repo, "push", "-q", git(clone, "remote", "get-url", "origin").stdout.strip(),   # noqa: E731
                                       f"{RECEIVED}:refs/heads/{branch}", net=True)
             yield push, asked(reviewers, declaration(repo))

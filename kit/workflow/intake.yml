@@ -4,7 +4,7 @@
 # The city's intake workflow (v3.0.0), as a city repository holds it: .github/workflows/intake.yml.
 #
 # Two things, on what anyone can write on the city's pages:
-#   - a pull request's conversation is locked to the city's people when it is opened, whoever
+#   - a pull request's conversation is locked to the city's staff when it is opened, whoever
 #     opened it (GitHub's lock: people who may write still comment and review);
 #   - an issue's or a pull request's text, or a comment on either, that still shows image data
 #     is taken out of sight.
@@ -44,7 +44,7 @@ jobs:
       issues: write          # rewrite an issue's text or a comment on it
       pull-requests: write   # lock a pull request; rewrite its text or a comment in its conversation
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The default branch's declaration only; never the event's pull request head.
           ref: ${{ github.event.repository.default_branch }}
@@ -71,7 +71,7 @@ jobs:
           echo "CITYGML_TOOLS_REF=$ref" >> "$GITHUB_ENV"
 
       - name: Fetch the tools (SHA-pinned)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.CITYGML_TOOLS_REPO }}
           ref: ${{ env.CITYGML_TOOLS_REF }}

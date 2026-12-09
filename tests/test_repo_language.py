@@ -49,7 +49,7 @@ i18n = load_app("i18n_loader", "tools/i18n/i18n_loader.py")
 LANGS = SUPPORTED
 CHANGES = [{
     "key": "storeysAboveGround#0", "tag": "storeysAboveGround",
-    "index": 0, "old": "2", "new": "3", "label": "地上階数",
+    "index": 0, "old": "2", "new": "3", "label": "Floors above ground",
 }]
 SOURCES = {"storeysAboveGround#0": {"code": "801", "label": "Field survey"}}
 
@@ -58,8 +58,8 @@ CI_ANCHOR = re.compile(
     r"^##[^\n]*<!--\s*sec:reason\s*-->[^\n]*$\n(.*?)(?=^##\s+|\Z)",
     flags=re.MULTILINE | re.DOTALL,
 )
-CI_PLACEHOLDERS = ("please fill in", "not filled in", "記入してください",
-                   "未記入", "TODO", "TBD")
+CI_PLACEHOLDERS = ("please fill in", "not filled in", "bitte ausfüllen",
+                   "nicht ausgefüllt", "TODO", "TBD")
 
 
 def title_for(lang: str, many: bool = False) -> str:
@@ -127,7 +127,7 @@ class TestLabelResolution(_EnglishEnv):
     def test_dual_resolution(self):
         os.environ["CITYGML_LANG"] = "de"
         self.assertEqual(attr.ui_label("storeysAboveGround"), "Geschosse über Grund")
-        self.assertEqual(attr.label_in("ja", "storeysAboveGround", ""), "地上階数")
+        self.assertEqual(attr.label_in("ja", "storeysAboveGround", ""), catalog_file("attr_editor", "ja")["label.storeysAboveGround"])
         self.assertEqual(attr.label_in("en", "storeysAboveGround", ""),
                          "Storeys Above Ground")
 
@@ -172,7 +172,7 @@ class TestPreviewMatchesBody(_EnglishEnv):
                 "sourceSelections": [{"key": "storeysAboveGround#0", "code": "801"}],
             })
         self.assertEqual(result["repoLang"], "ja")
-        self.assertIn("地上階数", result["summary"])  # repo language, not the en UI
+        self.assertIn(catalog_file("attr_editor", "ja")["label.storeysAboveGround"], result["summary"])  # repo language, not the en UI
 
     def test_preview_skips_changes_without_source(self):
         stub = attr.Repo.__new__(attr.Repo)
@@ -254,7 +254,7 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
             resubmission = (tmpdir / "out" / "resubmission.md").read_text(encoding="utf-8")
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(next(r["status"] for r in structured["checks"] if r["key"] == "file-scope"), "fail")
-        self.assertIn("この都市リポジトリが受け付けないファイル", resubmission)
+        self.assertIn(catalog_file("ci", "ja")["ci.repo_scope_heading"], resubmission)
         self.assertIn("`install/start-mac.command`", resubmission)
         self.assertIn("4dcitygml/tools", resubmission)
 
@@ -367,18 +367,20 @@ class TestCiCommentsFollowRepoLanguage(_EnglishEnv):
         rows = {r["key"]: r for r in structured["checks"]}
         self.assertEqual((rows["schema"]["status"], rows["schema"]["ran"]), ("error", False))
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("⚙️ システムエラー", inspection)
-        self.assertIn("データの問題ではなく", resubmission)
+        ja = catalog_file("ci", "ja")
+        self.assertIn("⚙️ " + ja["ci.label_error"], inspection)
+        self.assertIn(ja["ci.error_body"].split("{staff}")[0], resubmission)   # the sentence up to the staff it names
         self.assertNotIn("<!-- status:", resubmission)
 
     def test_ja_repo_gets_japanese_comments_with_fixed_markers(self):
         proc, inspection, resubmission = self._run('{"lang": "ja"}')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         # localized display text
-        self.assertIn("自動チェックの結果", inspection)
-        self.assertIn("理由と根拠資料", inspection)
-        self.assertIn("❌ 要修正", inspection)
-        self.assertIn("自動チェックからの確認事項", resubmission)
+        ja = catalog_file("ci", "ja")
+        self.assertIn(ja["ci.inspection_heading"], inspection)
+        self.assertIn(ja["ci.check_reason"], inspection)
+        self.assertIn("❌ " + ja["ci.label_fail"], inspection)
+        self.assertIn(ja["ci.resubmit_heading"], resubmission)
         # machine contract unchanged
         self.assertIn("<!-- citygml-automatic-inspection -->", inspection)
         self.assertNotIn("<!--cp:", inspection)   # the rows are named by their words; no anchor is written

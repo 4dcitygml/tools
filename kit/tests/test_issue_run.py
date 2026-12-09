@@ -14,6 +14,8 @@ import os
 import sys
 from unittest import mock
 
+import pytest
+
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]      # the tests, the kit
 
 from interfaces import handover_issue as fmt  # noqa: E402
@@ -78,17 +80,17 @@ def test_the_rows_of_a_result():
     got = {"head": "a" * 40, "words": {"title": "t", "text": "x"}}
 
     @contextlib.contextmanager
-    def received(_clone, _got, checks=None, problems=(), checked=None, error=None):
+    def received(_clone, _got, checks=None, _base="", problems=(), checked=None, error=None):
         if error:
             raise error
         yield None, {"problems": list(problems), "checked": checked}
-    judge = lambda **found: issue_run.judge(got, None, lambda *handed: received(*handed, **found), receiving.REFUSED, None)   # noqa: E731
+    judge = lambda **found: issue_run.judge(got, None, lambda *handed: received(*handed, **found), receiving.REFUSED, None, MAIN)   # noqa: E731
     assert judge() == []                                                   # nothing refused, no checks handed in: a pass
     assert judge(checked=REFUSING, problems=["the city's checks found something"]) == REFUSING       # the checks' rows, and not their summary beside them
     assert judge(problems=["a", "b"]) == [(issue_run.OWN_ROW, True, ["a", "b"])]
     bundle = receiving.REFUSED + receiving.refusal("bundle")               # refused when the bundle is taken in: the same row
     assert judge(error=ValueError(bundle)) == [(issue_run.OWN_ROW, True, [receiving.refusal("bundle")])]
-    for cannot in (receiving.NotReady("the intake cannot work yet"), ValueError("git fetch: fatal"), ValueError("the city's checks could not be run")):
+    for cannot in (receiving.NotReady("not-ready-folders", "the intake cannot work yet"), ValueError("git fetch: fatal"), ValueError("the city's checks could not be run")):
         refused(lambda: judge(error=cannot), str(cannot))                   # not judged: no refusal is made of it
 
 
@@ -106,10 +108,10 @@ def test_a_run_that_cannot_finish_says_so_and_closes_nothing():
     assert w.hub.nodes[number]["state"] == "open" and handover_run.passed(handover_run.result(w.results(number), head)) is None
     # a person who writes the mark has written a comment: nothing is counted of it, and a new comment starts no run
     runs = len(w.runs)
-    said = w.ann.comment(REPO, number, handover_run.comment(head, MAIN, []))
-    w.reviewer.comment(REPO, number, handover_run.comment(head, MAIN, []))
+    said = w.ann.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
+    w.reviewer.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     assert handover_run.result(w.results(number), head)["outcome"] == handover_run.ERROR and len(w.runs) == runs
-    kinds = {c["author"]["login"]: c["author"]["__typename"] for c in intake._read(w.admin, REPO, number)[1]}        # as GraphQL says the writers
+    kinds = {c["author"]["login"]: c["author"]["__typename"] for c in w.admin.gql(intake.ISSUE_Q, REPO, num=number, after=None)["repository"]["issue"]["comments"]["nodes"]}        # as GraphQL says the writers
     assert [login for login, kind in kinds.items() if handover_run.by_the_run(login, kind)] == ["github-actions"] and len(kinds) == 3
     # the run goes again with the proposer's next edit (here of the proposer's own comment), and writes a new result
     w.checks = lambda *_handed: []
@@ -199,7 +201,7 @@ def test_the_job_that_judges_writes_nowhere_and_the_one_that_writes_takes_only_r
     assert "\n" not in rows and issue_run.rows(rows) == REFUSING and issue_run.rows("") is None and issue_run.rows("[]") == []
     # what is not rows: the result says that the run did not finish, nothing is closed, and the job ends red
     for crossed in ("not json", '{"row": 1}', '[["row", "yes", []]]', '[["row", true, "finding"]]', '[["row", true, [1]]]', '[["row", true]]',
-                    json.dumps([handover_run.comment(head, MAIN, [])]), "[" * 100000):
+                    json.dumps([handover_run.comment(head, MAIN, [], issue_run._of_a_proposal)]), "[" * 100000):
         before = written()
         refused(lambda: issue_run.write(bot, REPO, number, head, MAIN, crossed), "could not be read")
         assert written() == before + 1 and by_the_bot(w, number)[-1]["outcome"] == handover_run.ERROR and w.hub.nodes[number]["state"] == "open"
@@ -256,6 +258,7 @@ def test_a_run_that_ends_after_its_issue_was_closed_writes_nothing(tmp_path, cap
     w = Intake(run=True)
     number, head = w.post(w.ann, blob(4000)), commit_id(blob(4000))
     w.hub.check_run(w.take(w.reviewer, number)["pull"], "success")
+    intake.merge(w.admin, REPO, number, 1)                                    # the final look: a person takes it in
     was = (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"], len(w.results(number)))
     assert was[:2] == ("closed", "completed")
     for crossed in (rows, issue_run.crossing([]), "", "not json"):         # a defect, a pass, a judging that did not finish, what is not rows
@@ -280,11 +283,42 @@ def test_a_run_that_ends_after_its_issue_was_closed_writes_nothing(tmp_path, cap
     env = {"GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": REPO, "GH_TOKEN": bot_token, "HEAD": commit_id(blob(4000)), "BASE": MAIN, "FOUND": rows}
     with mock.patch.object(issue_run, "GitHub", lambda token, pause: w.client(token)), mock.patch.dict(os.environ, env):
         issue_run.main(["write"])
-    assert capsys.readouterr().out == "written: nothing: the issue is closed\n" and by_the_bot(w, number) == []
+    assert capsys.readouterr().out == "written: nothing: the issue is closed or has a pull request\n" and by_the_bot(w, number) == []
     # an issue that is open gets its result as before
     w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "open"})
     assert issue_run.write(w.client(bot_token), REPO, number, commit_id(blob(4000)), MAIN, rows) == handover_run.FAILURE
     assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"]) == ("closed", handover_run.NOT_PLANNED)
+
+
+def test_a_run_that_ends_after_its_issue_got_its_pull_request_writes_nothing(tmp_path, capsys):
+    # the pull requests tied to the issue are asked when the result is written, not when the run began
+    rows, bot_token = issue_run.crossing(REFUSING), "bot-token"
+    w = Intake(run=True)
+    w.hub.tied_page_size = 1                                               # every page of them is read
+    number, head = w.post(w.ann, blob(4000)), commit_id(blob(4000))
+    bot, written = w.client(bot_token), lambda: len(w.results(number))     # noqa: E731
+    for n in range(2):                                                     # anyone's pull requests say that they close the issue: they take nothing up
+        w.hub.branches.add(f"docs/{n}")
+        w.bob.rest("POST", f"/repos/{REPO}/pulls", {"title": "Docs", "head": f"docs/{n}", "base": "main", "body": f"Closes #{number}"})
+    before = written()
+    assert issue_run.write(bot, REPO, number, head, MAIN, issue_run.crossing([])) == handover_run.SUCCESS      # an open issue without one of the city's: written as before
+    assert written() == before + 1 and w.hub.nodes[number]["state"] == "open"
+    # published while a second run of the same commit judged: the city's pull request is open, on the third page, and the issue is open
+    pull = w.take(w.reviewer, number)["pull"]
+    was = (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"], written())
+    assert was[:2] == ("open", None) and w.hub.nodes[pull]["state"] == "open" and intake.load(w.admin, REPO, number)["pulls"] == [pull]
+    for crossed in (rows, issue_run.crossing([]), "", "not json"):         # a defect, a pass, a judging that did not finish, what is not rows
+        assert issue_run.write(bot, REPO, number, head, MAIN, crossed) is None, crossed
+    assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"], written()) == was      # nothing written, nothing closed
+    refused(lambda: issue_run.write(bot, REPO, number, head[:10], MAIN, rows), "full id")            # ids that are none are still refused first
+    # the step, as the workflow starts it, says so and ends green
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"action": "edited", "issue": {"number": number}}), encoding="utf-8")
+    env = {"GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": REPO, "GH_TOKEN": bot_token, "HEAD": head, "BASE": MAIN, "FOUND": rows}
+    with mock.patch.object(issue_run, "GitHub", lambda token, pause: w.client(token)), mock.patch.dict(os.environ, env):
+        issue_run.main(["write"])
+    assert capsys.readouterr().out == "written: nothing: the issue is closed or has a pull request\n"
+    assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"], written()) == was
 
 
 def test_the_steps_as_the_workflow_starts_them(tmp_path):
@@ -300,9 +334,9 @@ def test_the_steps_as_the_workflow_starts_them(tmp_path):
     seen: dict = {}
 
     @contextlib.contextmanager
-    def received(clone, got, checks=None):
+    def received(clone, got, checks=None, base=""):
         origin = plumbing.put(clone, "remote", "get-url", "origin")
-        seen.update(got=got, checks=checks, origin=os.path.realpath(origin), main=issue_run.git(clone, "rev-parse", "refs/remotes/origin/main").stdout.strip(),
+        seen.update(got=got, checks=checks, base=base, origin=os.path.realpath(origin), main=issue_run.git(clone, "rev-parse", "refs/remotes/origin/main").stdout.strip(),
                     git={name: os.environ.get(name) for name in issue_run.GIT_READS}, token=os.environ.get("GH_TOKEN"))
         yield None, {"problems": [], "checked": REFUSING}
     outputs = lambda: dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())      # noqa: E731
@@ -318,6 +352,7 @@ def test_the_steps_as_the_workflow_starts_them(tmp_path):
             issue_run.main(["judge"], **handed)
         assert seen["got"]["cargo"] == blob(4000) and seen["got"]["head"] == head and seen["checks"] == "the city's checks"
         assert seen["origin"] == os.path.realpath(city) and seen["main"] == made and seen["token"] is None      # a clone of the checkout; nothing reaches GitHub
+        assert seen["base"] == made                                        # judged on the commit that is checked out: the one `read` named
         assert seen["git"] == issue_run.GIT_READS and seen["git"]["GIT_CONFIG_VALUE_0"] == os.devnull              # no hook, no configuration of the runner's
         assert issue_run.rows(outputs()["found"]) == REFUSING
         with mock.patch.dict(os.environ, {**env, "GH_TOKEN": "bot-token", "HEAD": outputs()["head"], "BASE": outputs()["base"], "FOUND": outputs()["found"]}):
@@ -335,3 +370,83 @@ def test_the_steps_as_the_workflow_starts_them(tmp_path):
             except SystemExit as ended:
                 refused_exit = str(ended.code)
             assert refused_exit == "not a step of the run: publish"
+
+
+def test_a_proposal_whose_edited_text_costs_too_much_to_read_gets_no_result_the_reading_fails_and_nothing_is_closed(monkeypatch):
+    w = Intake(run=True)
+    number = w.post(w.ann, blob(4000))
+    head = commit_id(blob(4000))
+    assert [got["outcome"] for got in by_the_bot(w, number)] == [handover_run.SUCCESS]
+    workflow, w.hub.workflow = w.hub.workflow, None                        # no run for what is prepared here
+    note = w.ann.comment(REPO, number, "a note")                           # the proposer's own comment, edited often: only the proposer can do this
+    for n in range(3):
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{note['id']}", {"body": f"a note {n}"})
+    w.hub.workflow = workflow
+    w.hub.edit_page_size = 1                                               # one version a page: a long history is many requests
+    monkeypatch.setattr(intake, "EDIT_REQUESTS", 2)
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": "A word more.\n" + w.hub.nodes[number]["body"]})      # the proposer's edit starts a run
+    # the issue's own text was edited and its history, where the data stands, is not read to its end: nothing says that the issue is
+    # whole, and only a whole issue is a proposal. No commit is named, so the run has nothing to write a result for
+    why = f"issue #{number} needs more than 2 further requests to read its edit histories: it is not read here; for a person to look at on GitHub"
+    (only,) = by_the_bot(w, number)                                        # the result of the send stays, and no other is written
+    assert (only["outcome"], only["head"]) == (handover_run.SUCCESS, head)
+    assert went(w) == [handover_run.SUCCESS] and w.runs[-1] == (number, "quiet")
+    assert w.failed == [("judge", why)]                                    # the step that reads ends red in the judging job, with the reason in its log
+    with pytest.raises(intake.TooMuch) as stopped:                         # that step: the reading names no commit, and `named` hands the stop on
+        issue_run.named({"issue": {"number": number, "body": w.hub.nodes[number]["body"]}}, REPO, w.admin, intake.load)
+    assert (stopped.value.head, str(stopped.value)) == ("", why)
+    assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"]) == ("open", None)
+
+
+def test_a_whole_proposal_whose_later_note_costs_too_much_to_read_gets_one_result_that_the_run_could_not_finish_and_nothing_is_closed(monkeypatch):
+    w = Intake(run=True)
+    number = w.post(w.ann, blob(4000))
+    head = commit_id(blob(4000))
+    assert [got["outcome"] for got in by_the_bot(w, number)] == [handover_run.SUCCESS]
+    workflow, w.hub.workflow = w.hub.workflow, None                        # no run for what is prepared here
+    note = w.ann.comment(REPO, number, "a note")                           # the proposer's own comment after the data, edited often
+    for n in range(10):
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{note['id']}", {"body": f"a note {n}"})
+    w.hub.workflow = workflow
+    w.hub.edit_page_size = 10                                              # the issue's own history is read whole with the issue; the note's needs a further request
+    monkeypatch.setattr(intake, "EDIT_REQUESTS", 0)
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{note['id']}", {"body": "a note more"})      # the proposer's edit starts a run
+    # the issue's text, read to its end, is a whole proposal by itself, and no later text changes that: the commit is named
+    first, second = by_the_bot(w, number)                                  # one result more, and no other
+    assert (second["outcome"], second["head"], second["base"], second["text"]) == (handover_run.ERROR, head, MAIN, handover_run.SAYS[handover_run.ERROR])
+    assert went(w) == [handover_run.SUCCESS, handover_run.ERROR]
+    assert w.failed == [("judge", f"issue #{number} needs more than 0 further requests to read its edit histories: it is not read here; for a person to look at on GitHub")]      # the reason stands in the judging job's log
+    assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"]) == ("open", None)
+
+
+def test_comments_of_others_however_many_change_nothing_of_what_the_run_finds(monkeypatch):
+    w = Intake(run=True)
+    number = w.post(w.ann, blob(4000))
+    monkeypatch.setattr(intake, "COMMENTS", 2)
+    for n in range(3):                                                     # more comments than are read of a conversation
+        w.bob.comment(REPO, number, f"a note {n}")
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": "A word more.\n" + w.hub.nodes[number]["body"]})      # the proposer's edit starts a run
+    assert went(w) == [handover_run.SUCCESS, handover_run.SUCCESS] and w.failed == []
+    assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"]) == ("open", None)
+
+
+def test_thirty_accounts_ok_lines_change_nothing_of_what_the_run_finds():
+    w = Intake(run=True)
+    number = w.post(w.ann, blob(4000))
+    for n in range(30):                                                    # more accounts deciding than are asked about for one issue
+        w.client(w.hub.add_user(f"t-x{n}", f"stranger-{n}", 50 + n)).comment(REPO, number, w.ok(number))
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": "A word more.\n" + w.hub.nodes[number]["body"]})      # the proposer's edit starts a run
+    assert went(w) == [handover_run.SUCCESS, handover_run.SUCCESS] and w.failed == []
+    assert (w.hub.nodes[number]["state"], w.hub.nodes[number]["state_reason"]) == ("open", None)
+    got = intake.load(w.admin, REPO, number)
+    assert (got["kind"], got["crowded"]) == ("proposal", True)             # for the city's people: a proposal, its conversation not counted
+
+
+def test_an_issue_too_costly_to_read_that_names_no_commit_fails_the_step_as_before():
+    class Costly(ValueError):
+        head = ""
+
+    def load(*_args, **_more):
+        raise Costly("too much")
+    with pytest.raises(Costly):
+        issue_run.named({"issue": {"number": 1, "body": fmt.MARK}}, REPO, None, load)

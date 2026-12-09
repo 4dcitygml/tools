@@ -49,9 +49,9 @@ class TestContractDocMatchesCode(unittest.TestCase):
     contract must be updated in the same change."""
 
     def test_version_and_rfc2119(self):
-        self.assertIn("Exchange Contract v5.2.0", DOC)   # current version (title)
-        self.assertIn("(this is v5.2.0;", DOC)
-        for published in ("v5.0.0", "v4.0.0", "v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
+        self.assertIn("Exchange Contract v5.4.0", DOC)   # current version (title)
+        self.assertIn("(this is v5.4.0;", DOC)
+        for published in ("v5.4.0", "v5.3.0", "v5.2.0", "v5.1.0", "v5.0.0", "v4.0.0", "v3.1.0", "v3.0.0", "v2.1.0", "v2.0.0"):   # the changelog keeps every published version
             self.assertIn(f"**{published}**", DOC)
 
     def test_city_repository_scope_a11(self):
@@ -196,8 +196,7 @@ on_path("kit")      # the kit's packages are top-level names (interfaces, issue_
 KIT_TABLES = {("handover_issue", "entries"), ("handover_issue", "limits"), ("handover_issue", "kinds"),
               ("handover_run", "outcomes"), ("issue_publishable", "refusals"),
               ("handover_reply", "decisions"), ("handover_reply", "reasons"), ("handover_pull_request", "fair-copy"),
-              *(("handover_app", name) for name in ("send", "proposal", "status", "progress", "stages", "sent", "state",
-                                                    "error", "errors", "statuses"))}
+              *(("handover_app", name) for name in ("send", "proposal", "status", "sent", "state", "error", "errors", "statuses"))}
 _KIT_BLOCK = re.compile(r"(<!-- from ([a-z_]+): ([a-z-]+) -->\n).*?(<!-- end -->)", re.S)
 
 
@@ -299,6 +298,7 @@ class TestA12TablesAreTheKits(unittest.TestCase):
         self.assertIn("`json.dumps([id, title, text], ensure_ascii=False)`", a12)
         self.assertIn(f"more than {issue_intake.EDIT_REQUESTS} further requests", a12)
         self.assertIn(f"more than {issue_intake.PERMISSION_READS} accounts", a12)
+        self.assertIn(f"more than {issue_intake.COMMENTS:,} comments", a12)      # past either the conversation is not read: no OK is counted
         import inspect
         from shared import gh_client
         self.assertIn('("admin", "write")', inspect.getsource(gh_client.of_the_city))     # `maintain` is GitHub's `write` in this answer
@@ -316,19 +316,26 @@ class TestA12TablesAreTheKits(unittest.TestCase):
         workflow = (KIT / "workflow" / "proposal-checks.yml").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"^  (read|judge|write):$", workflow, re.M), ["read", "judge", "write"])
         self.assertEqual(re.findall(r"types: \[(\w+)\]", workflow), ["edited", "edited"])      # nothing else starts a run
+        # "all three work on the commit of main that read named": the two later jobs check out read's base, not the branch
+        refs = [ref for ref in re.findall(r"^ +ref: \$\{\{ (\S+) \}\}$", workflow, re.M) if not ref.startswith("env.")]      # the city's checkouts, a job each
+        self.assertEqual(refs, ["github.event.repository.default_branch", "needs.read.outputs.base", "needs.read.outputs.base"])
+        self.assertIn("All three work on the commit of `main` that `read` named", a12)
         self.assertEqual(handover_run.read("<!-- result v2 success x y -->")["outcome"], "error")    # a mark this reader cannot read is no pass
 
-    def test_a_second_send_is_the_kits(self):
-        # A12, sending again: the fields, the reply, the error and the look's limit
+    def test_a_send_is_one_act_and_the_kits(self):
+        # A12, a send and sending again: one request, one reply, one error for a send that broke; what an earlier
+        # contract said of a send that follows another (its fields, its error, its state) is in no sentence
         from interfaces import handover_app
-        from proposer import proposal_status
-        fields = [name for name, *_ in handover_app.MESSAGES["send"][2]]
-        self.assertEqual(fields[-3:], ["earlier", "earlier_receipt", "earlier_time"])
-        self.assertEqual([name for name, *_ in handover_app.MESSAGES["sent"][2]][-3:], ["arrived", "closed", "not_closed"])
-        a12 = " ".join(between("**Sending again after a send.**", "**The state of a proposal.**").split())
-        self.assertIn(f"at most {proposal_status.LOOK_REQUESTS} requests", a12)
-        self.assertIn(f"`{handover_app.UNKNOWN}`", a12)
-        self.assertIn("`earlier_receipt`", a12)
+        self.assertEqual([name for name, *_ in handover_app.MESSAGES["send"][2]], ["op", "id", "repository", "proposal"])
+        self.assertEqual([name for name, *_ in handover_app.MESSAGES["sent"][2]], ["kind", "id", "receipt", "commit"])
+        self.assertEqual(set(handover_app.ERRORS), {handover_app.INVALID, handover_app.REFUSED, handover_app.GITHUB})
+        self.assertNotIn("sending", handover_app.STATUSES)
+        a12 = " ".join(between("**A send, and sending again.**", "**The state of a proposal.**").split())
+        self.assertIn("The reply is one, `sent`", a12)
+        self.assertIn(f"ends in the error `{handover_app.GITHUB}`", a12)
+        sentences = _KIT_BLOCK.sub("", DOC[DOC.index("### A12."):DOC.index("## Part B")])      # A12 without the tables the kit owns
+        for gone in ("earlier_receipt", "earlier_time", "outcome-unknown", "not_closed", "`sending`", "`progress`"):
+            self.assertNotIn(gone, sentences, gone)
 
     def test_the_rows_only_the_pull_request_runs(self):
         # #106: scripts/judge_change.py owns which rows judge a proposal on a person's computer; A6 names the others

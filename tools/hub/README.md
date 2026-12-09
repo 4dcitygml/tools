@@ -5,7 +5,7 @@
 > is called "hub".
 
 The hub is **one local server per city clone**. It serves the dashboard, the setup and account
-screens, the settings page, the screen of the city's people, and both editors (the attribute
+screens, the settings page, the screen of the city's staff, and both editors (the attribute
 editor under `/attr/`, the texture editor under `/tex/`). It keeps the clone's `main` in line
 with the city repository, holds the GitHub account the city is bound to, lists the person's
 proposals and issues, and announces newer versions of the tools.
@@ -64,8 +64,9 @@ another city. On later starts the recorded account is used without a screen.
 - Each account is stored in `~/.citygml/auth/<login>.json` (0600) with `<login>.git-credentials`.
   Network git commands pass `-c credential.helper=` and that file as their only store: the
   computer's keychain or global store is never asked, and the token never appears on a command
-  line. The commit identity (`<id>+<login>@users.noreply.github.com`) is written into the clone's
-  local git config.
+  line. A commit's identity is always the account's name and noreply address
+  (`<id>+<login>@users.noreply.github.com`), given to the one git command that writes the commit;
+  it is not written into the clone's git config.
 - A token GitHub rejects (401) unbinds the account and says so. Settings -> "Disconnect" / "Delete"
   remove the files on this computer.
 - An organization with OAuth App access restrictions may answer 403 until an owner grants the
@@ -80,16 +81,18 @@ another city. On later starts the recorded account is used without a screen.
 | Your proposals and issues | The proposals as the kit reads them (`propose.mine`) and the account's other issues. A proposal is its issue: the row leads there; one taken in also leads to its published copy. One to be sent again opens in its editor on the copy of what was sent ("Open again"); a copy no row has is listed at once. Cached 30 s; "Refresh" reads again. |
 | Badge | A rank by the number of proposals taken in, and how many to the next. |
 | Updates | The newest release is looked for at start and again when the dashboard is opened or reloaded more than six hours after the last check. "Get it now" downloads it; "Restart" then starts it (**Restart** above). |
-| Screen of the city's people | Shown only to an account of the city (write or admin, the intake's own test); `/?admin=off` hides it. |
+| Screen of the city's staff | Shown only to an account of the city (write or admin, the intake's own test); `/?admin=off` hides it. |
 | Problems and suggestions | A link to the city's own "new issue" page on GitHub. |
 
-## The screen of the city's people
+## The screen of the city's staff
 
-`city-screen.html` with `city_screen.py`: the proposals that wait for the city's people, and for
+`city-screen.html` with `city_screen.py`: the proposals that wait for the city's staff, and for
 one of them what its commit brings (before and after, images, the questions to judge), the result
 of the run on the issue, the 3D view of the building, and its earlier changes (the `Building:`
 trailers). The actions are the kit's reviewer commands (OK, merge, return, close, dismiss, and the
-maintenance of published copies left open on a closed issue). The proposal is received in the
+maintenance of copies that cannot go on: left open on a closed issue, check failed, closed while the
+issue is open, open on an issue handed back). The last OK publishes the pull request and never merges
+it; a person takes it in on the final look. The proposal is received in the
 intake's own bare clone under `~/.citygml/intake/`, with the account's token. When an action's
 answer is lost, the page reads the proposal again and says that the outcome is not known. The
 city's own pull requests are a plain list that links to GitHub.
@@ -105,7 +108,7 @@ One owner per route; a POST needs the page's own Host and Origin and a JSON body
 | `GET /api/update`, `/api/update/opened` (the dashboard opened: checks again when old); `POST /api/update/fetch` | updates |
 | `POST /api/auth/start`, `/api/auth/use`, `/api/auth/machine`, `/api/auth/disconnect`, `/api/accounts/delete`, `/api/settings/forget`, `/api/setup/clone` | setup and account |
 | `POST /api/stop`, `/api/restart`, `/api/refresh` | dashboard |
-| `GET /api/screen`, `/api/screen/permission`, `/api/screen/<n>` and its `content`, `views`, `history`, `before`/`after` models and textures; `POST /api/screen/<n>/<action>`, `/api/screen/<n>/maintain` | screen of the city's people |
+| `GET /api/screen`, `/api/screen/permission`, `/api/screen/<n>` and its `content`, `views`, `history`, `before`/`after` models and textures; `POST /api/screen/<n>/<action>`, `/api/screen/<n>/maintain` | screen of the city's staff |
 | `GET /choose/`, `/api/tiles`, `/api/tile/<c>` | the building chooser (`chooser/app.py`, handed the data owner and the tools by `app.py`) |
 | `GET /attr/`, `/tex/`, `/viewer.html`, `/api/building/<c>/<g>`, `/textures/<p>`, `/raw/<p>`, `/api/codelists`, `/api/submission`, `/api/copy/attr/<c>`, `/api/copy/tex/<c>`, `/api/copy/tex/<c>/image`; `POST /api/pretest`, `/api/tonestandard`, `/api/faces/<c>/<g>`, `/api/send-preview`, `/api/send/attr`, `/api/send/tex` | editors (`attr_editor/app.py`, `tex_editor/app.py`, mounted by `app.py`) |
 
@@ -116,7 +119,8 @@ One owner per route; a POST needs the page's own Host and Origin and a JSON body
 | `app.py` | The server: the route table of the hub and the city screen, with the editors' routes mounted; the dashboard (`Hub`). In the zip: `program/hub.py`. |
 | `session.py` | The account side (device flow, the account chosen for the city) and the state of one city (clone, sync, setup, update check). |
 | `older.py` | What a start tidies: before the port (`tidy`) this user's processes are read from the operating system, our older versions (any city) are closed, the sign-in files of earlier versions and old icons go to the trash, and a hub of this version for the same city (its `--city`) is opened instead of a second one; after serving (`remove_older_folders`) the folders of older versions go to the trash. Nothing is deleted. |
-| `city_screen.py` | The screen of the city's people: it calls the kit's issue stage and keeps the 3D view and the building's history. |
+| `sender.py` | The one sender: every proposal an editor made a branch for is sent in the background, one at a time, and again when a send was cut: at the next start, and whenever the list of proposals is read while it holds one. |
+| `city_screen.py` | The screen of the city's staff: it calls the kit's issue stage and keeps the 3D view and the building's history. |
 | `index.html`, `setup.html`, `settings.html`, `city-screen.html` | The pages. |
 | `preset.json` | The OAuth App's `client_id`. |
 | `operator_explanation.py` | Not used by the hub (CI side). |
@@ -127,7 +131,7 @@ One owner per route; a POST needs the page's own Host and Origin and a JSON body
 citygml-tools/
 ├─ citygml.sh | citygml.ps1        per-user launcher (the hub writes it when it differs; the city's app runs it)
 └─ citygml-hub/<hub-vX.Y.Z>/program/
-      hub.py, the pages, session.py, city_screen.py, older.py
+      hub.py, the pages, session.py, city_screen.py, older.py, sender.py
       runtime.py, accounts.py, git_sync.py, shortcuts.py
       scripts/, kit/, attr_editor/, tex_editor/, i18n/, themes/, licenses
       PortableGit/ and PythonPortable/ (Windows only)

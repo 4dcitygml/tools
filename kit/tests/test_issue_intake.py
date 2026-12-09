@@ -20,7 +20,7 @@ from interfaces import handover_pull_request as pr  # noqa: E402
 from interfaces import handover_reply, handover_run  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
 from workflow import issue_run  # noqa: E402
-from shared.gh_client import MAIL_WAIT, GitHubError  # noqa: E402
+from shared.gh_client import MAIL_WAIT  # noqa: E402
 from intake_world import BODY, REASON_HEADING, REPO, Intake  # noqa: E402
 from test_handover import ABOUT, a_later_version, blob, built, commit_id, refused  # noqa: E402
 
@@ -65,7 +65,7 @@ def test_proposal_from_send_to_merge():
     assert pull["head"] == pr.branch(number, commit_id(cargo)) and pull["title"] == "Update textures: G1"   # what handover 2 lays down
     lines = pull["body"].splitlines()
     assert lines[0] == pr.closes_line(number) and REASON_HEADING in lines and all(line in pull["body"] for line in BODY.splitlines())
-    assert pull["body"] == pr.description(number, got["words"]) and pull["body"].startswith(pr.closes_line(number) + "\n\n")      # the fair copy: nothing of the city's record
+    assert pull["body"] == intake.description(number, got["words"]) and pull["body"].startswith(pr.closes_line(number) + "\n\n")      # the fair copy: nothing of the city's record
     assert "city-reviewer" not in pull["body"] and "Rights-Text" not in pull["body"] and set(got["words"]) == set(fmt.WORDS)
     assert w.ok(number) in [c["body"] for c in hub.comments.values()]
     assert w.pushed == [cargo]                                                  # the proposer's commit, byte for byte
@@ -246,11 +246,14 @@ def test_image_data_in_a_comment_of_the_proposer_besides_the_data_blocks_is_show
 
 def test_the_list_is_read_a_page_at_a_time_and_long_issues_alone():
     w = Intake()
-    w.hub.page_size, w.hub.issue_page_size = 2, 2
-    cargo = blob(400000)                                # nine texts and the run's result: more comments than a page holds
+    cargo = blob(400000)                                # nine texts: the issue's and eight comments of the proposer, then the run's result
     long_one = w.post(w.ann, cargo)
     others = [w.post(w.bob, blob(4000, str(n)), gid=f"G{n}") for n in (2, 3, 4)]
     assert len(w.said(long_one)) == 8 and len(w.results(long_one)) == 9
+    # a proposal is its author's texts on the first page of comments (a send writes at most fmt.MAX_TEXTS texts, a page holds 100):
+    # the pages are made small only as far as that stays so, the proposer's eight comments the first page and the result on the next
+    assert len(w.said(long_one)) < fmt.MAX_TEXTS
+    w.hub.page_size, w.hub.issue_page_size = len(w.said(long_one)), 2
     assert intake.load(w.admin, REPO, long_one)["cargo"] == cargo
     queries = []
     counted = w.client("t-admin")
@@ -259,7 +262,7 @@ def test_the_list_is_read_a_page_at_a_time_and_long_issues_alone():
     listed = intake.intake_list(counted, REPO)[0]
     assert [g["number"] for g in listed] == [*reversed(others), long_one] and listed[-1]["cargo"] == cargo
     assert listed == intake.intake_list(w.admin, REPO)[0] and intake.intake_list(w.admin, REPO)[1] == []
-    assert queries.count(True) == 3 and queries.count(False) == 5      # two pages of the open ones, one of the closed; the long issue alone, five pages
+    assert queries.count(True) == 3 and queries.count(False) == 1      # two pages of the open ones, one of the closed; the long issue alone, its second page of comments
 
 
 def test_several_proposals_for_one_building_are_the_pull_requests_matter():
@@ -289,7 +292,7 @@ def test_a_return_stands_when_github_does_not_answer():
     w = Intake()
     number = w.post(w.ann, blob(4000))
     intake.return_proposal(w.reviewer, REPO, number, ["personal-data"])
-    w.hub.out_of_order = "/collaborators/"                      # who the returner is cannot be asked just now
+    w.hub.out_of_order = "/collaborators"                       # who the city's people are cannot be asked just now
     refused(lambda: w.take(w.admin, number), "502")             # an error, not "nobody returned it"
     assert not w.pushed and not [n for n in w.hub.nodes.values() if n["pull"]]
     w.hub.out_of_order = ""
@@ -339,21 +342,21 @@ def test_the_runs_result_is_the_gate_for_an_ok_and_for_publication():
     assert got["result"] is None and not got["closed"] and w.numbers() == [number]
     refused(lambda: w.take(w.reviewer, number), f"the run on issue #{number} has written no result for this commit yet")
     for person in (w.ann, w.reviewer, w.admin):                              # a person who writes the mark has written a comment
-        person.comment(REPO, number, handover_run.comment(head, MAIN, []))
+        person.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     refused(lambda: w.take(w.second, number), "has written no result for this commit yet")
     bot = w.client("bot-token")
-    bot.comment(REPO, number, handover_run.comment(commit_id(b"another"), MAIN, []))          # a result for another commit says nothing of this one
+    bot.comment(REPO, number, handover_run.comment(commit_id(b"another"), MAIN, [], issue_run._of_a_proposal))          # a result for another commit says nothing of this one
     refused(lambda: w.take(w.second, number), "has written no result for this commit yet")
     assert not [c for c in w.said(number) if intake.OK_RE.fullmatch(c["body"])] and not w.pushed      # refused before any OK
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, None))        # the run could not finish
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, None, issue_run._of_a_proposal))        # the run could not finish
     refused(lambda: w.take(w.second, number), f"the run on issue #{number} could not finish judging this commit")
-    passed = bot.comment(REPO, number, handover_run.comment(head, MAIN, []))
+    passed = bot.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     assert intake.load(w.admin, REPO, number)["result"]["outcome"] == handover_run.SUCCESS
-    w.reviewer.rest("PATCH", f"/repos/{REPO}/issues/comments/{passed['id']}", {"body": handover_run.comment(head, MAIN, REFUSING)})
+    w.reviewer.rest("PATCH", f"/repos/{REPO}/issues/comments/{passed['id']}", {"body": handover_run.comment(head, MAIN, REFUSING, issue_run._of_a_proposal)})
     assert intake.load(w.admin, REPO, number)["result"]["outcome"] == handover_run.ERROR      # a result someone else edited last does not count: the one before it stands
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))    # the newest result counts
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING, issue_run._of_a_proposal))    # the newest result counts
     refused(lambda: w.take(w.second, number), f"the run on issue #{number} found something to put right in this commit")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, []))
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     assert w.take(w.second, number)["pull"] and w.pushed == [blob(4000)]
 
 
@@ -364,7 +367,7 @@ def test_a_result_that_changes_while_the_commit_is_received_is_not_passed_over()
 
     @contextlib.contextmanager
     def slow(got):
-        w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))      # a newer run ends meanwhile
+        w.client("bot-token").comment(REPO, number, handover_run.comment(head, MAIN, REFUSING, issue_run._of_a_proposal))      # a newer run ends meanwhile
         with w.gate(got) as push:
             yield push
     refused(lambda: w.take(w.reviewer, number, gate=slow), "found something to put right")
@@ -429,9 +432,9 @@ def test_the_merge_writes_who_looked_into_the_merge_commit():
     refused(lambda: intake.merge(w.admin, REPO, number), f"pull request #{pull} is not merged: the head is not the commit the branch names")
     w.hub.heads[branch] = head
     bot = w.client("bot-token")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))    # the result that counts is no pass any more
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING, issue_run._of_a_proposal))    # the result that counts is no pass any more
     refused(lambda: intake.merge(w.admin, REPO, number), f"the run on issue #{number} has not judged this commit and passed it")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, []))
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     ok = next(c for c in w.said(number) if c["user"]["login"] == "city-second")
     w.second.rest("PATCH", f"/repos/{REPO}/issues/comments/{ok['id']}", {"body": "On second thoughts, no."})          # an OK taken back
     refused(lambda: intake.merge(w.admin, REPO, number), "1 of 2 have given their OK for its commit (city-reviewer)")
@@ -441,7 +444,7 @@ def test_the_merge_writes_who_looked_into_the_merge_commit():
     refused(lambda: intake.merge(w.admin, REPO, number), "its check has not passed")           # pending: the tool refuses by itself
     w.hub.check_run(pull, "failure")
     refused(lambda: intake.merge(w.admin, REPO, number), "its check has not passed")           # failed
-    w.hub.nodes[pull].update(check="success", auto=None)
+    w.hub.nodes[pull].update(check="success")
     w.hub.nodes[pull]["conflicting"] = True
     refused(lambda: intake.merge(w.admin, REPO, number), "main moved")
     w.hub.nodes[pull]["conflicting"] = False
@@ -472,16 +475,10 @@ def own_address(w, login: str) -> str:
     return f"{next(u['id'] for u in w.hub.users.values() if u['login'] == login)}+{login}@users.noreply.github.com"
 
 
-def test_every_merge_asked_of_github_carries_the_acting_accounts_noreply_address():
-    w = Intake()                                                             # auto-merge: the address of the one whose run asks
-    pull = w.take(w.reviewer, w.post(w.ann, blob(4000)))["pull"]
-    assert w.hub.nodes[pull]["auto"]["email"] == own_address(w, "city-reviewer")
-    w.hub.check_run(pull, "success")
-    assert w.hub.nodes[pull]["merge"]["author_email"] == own_address(w, "city-reviewer")
-
+def test_the_merge_by_hand_carries_the_acting_accounts_noreply_address():
+    w = Intake()
     number = w.post(w.bob, blob(4000, "b"), gid="G2")                        # by hand: the address of the one who merges
     pull = w.take(w.reviewer, number)["pull"]
-    w.hub.nodes[pull].pop("auto")
     w.hub.nodes[pull]["check"] = "success"
     w.hub.email_refused = "The author email is not accepted"                 # refused: said as any refusal, and nothing is merged without it
     refused(lambda: intake.merge(w.admin, REPO, number, 1), "422 The author email is not accepted")
@@ -490,168 +487,99 @@ def test_every_merge_asked_of_github_carries_the_acting_accounts_noreply_address
     assert intake.merge(w.admin, REPO, number, 1)["sha"] == "c" * 40
     assert w.hub.nodes[pull]["merge"]["author_email"] == own_address(w, "city-admin")
 
-    third = w.post(w.bob, blob(4000, "c"), gid="G3")                         # refused for auto-merge: published, and it waits
-    w.hub.email_refused = "The author email is not accepted"
-    done = w.take(w.reviewer, third)
-    assert done["merge"] == "waits" and "The author email is not accepted" in done["why"]
-    assert not w.hub.nodes[done["pull"]].get("auto") and not w.hub.nodes[done["pull"]]["merged"]
 
-
-def test_the_last_ok_asks_github_to_merge_the_copy_once_its_check_has_passed():
+def test_the_last_ok_makes_the_pull_request_and_never_merges_also_when_its_check_has_passed_already():
     w = Intake()
     number = w.post(w.ann, blob(4000))
     head = commit_id(blob(4000))
-    done = w.take(w.reviewer, number)
-    pull = done["pull"]
-    assert done["merge"] == "auto" and w.hub.nodes[pull]["auto"]["by"] == "city-reviewer" and not w.hub.nodes[pull]["merged"]
-    assert (w.hub.nodes[pull]["auto"]["title"], w.hub.nodes[pull]["auto"]["body"]) == (pr.merge_title(pull, "owner", number, head), "Reviewed-by: city-reviewer")
-    w.hub.check_run(pull, "success")                                         # GitHub merges it by itself, as `merge` would have
-    asked = w.hub.nodes[pull]["merge"]
-    assert w.hub.nodes[pull]["merged"] and (asked["commit_title"], asked["commit_message"]) == (w.hub.nodes[pull]["auto"]["title"], "Reviewed-by: city-reviewer")
-    assert pr.merged(asked["commit_title"] + "\n\n" + asked["commit_message"])["looked"] == ["city-reviewer"] and w.hub.nodes[number]["state"] == "closed"
+    asked: list = []
+    graphql = w.hub._graphql
+    w.hub._graphql = lambda user, payload: (asked.append(payload["query"]), graphql(user, payload))[1]
+    made = w.hub._pull_create
 
-    other = w.post(w.bob, blob(4000, "b"), gid="G2")                         # a copy whose check has passed already is merged at once
-    original = w.hub._pull_create
-    def passed(user, payload, query):
-        status, data = original(user, payload, query)
+    def passed(user, payload, query):                                        # the check has passed when the copy is made: nothing is pending
+        status, data = made(user, payload, query)
         w.hub.nodes[data["number"]]["check"] = "success"
         return status, data
     w.hub._pull_create = passed
-    done = w.take(w.reviewer, other)
-    assert done["merge"] == "merged" and w.hub.nodes[done["pull"]]["merged"] and w.hub.nodes[done["pull"]]["merge"]["commit_message"] == "Reviewed-by: city-reviewer"
-    w.hub._pull_create = original
-
-    third = w.post(w.bob, blob(4000, "c"), gid="G3")                         # a repository that does not allow auto-merge: published, and it waits
-    w.hub.auto_merge_allowed = False
-    done = w.take(w.reviewer, third)
-    assert done["merge"] == "waits" and "Auto merge is not allowed for this repository" in done["why"] and done["pull"]
-    assert not w.hub.nodes[done["pull"]].get("auto") and w.hub.nodes[done["pull"]]["state"] == "open"
-    assert intake.stuck(w.reviewer, REPO, done["pull"]) == {"stuck": "auto-merge-off", "mergeable": False}
-
-
-    w.hub.auto_merge_allowed = True                                          # GitHub allows it now: the same publication, asked again, finishes what was left
-    pushed = len(w.pushed)
-    again = w.take(w.reviewer, third)
-    assert again["pull"] == done["pull"] and again["merge"] == "auto" and w.hub.nodes[done["pull"]]["auto"]["by"] == "city-reviewer"
-    assert [n["number"] for n in w.hub.nodes.values() if n["pull"]].count(done["pull"]) == 1 and len(w.pushed) == pushed     # no second copy, nothing pushed again
-    refused(lambda: w.take(w.reviewer, third), "already taken up")           # auto-merge is on: nothing more to do
-
-
-def test_a_publication_taken_up_again_counts_the_oks_as_a_first_publication_does():
-    def oks(w, number, who=None):
-        return [c for c in w.said(number) if handover_reply.OK_RE.fullmatch(c["body"]) and who in (None, c["user"]["login"])]
-
-    w = Intake()                                                             # the words are edited after GitHub refused auto-merge, and two are asked for now
-    number = w.post(w.ann, blob(4000))
-    w.hub.auto_merge_allowed = False
     done = w.take(w.reviewer, number)
     pull = done["pull"]
-    assert done["merge"] == "waits" and len(oks(w, number)) == 1
-    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"title": "A different title"})        # the first OK no longer counts
-    w.hub.auto_merge_allowed = True
-    w.reviewers = None
-    pushed = len(w.pushed)
-    first = w.take(w.second, number)                                         # a first person takes it up: their OK is written for the words as they are, it counts
-    assert first["pull"] == pull and first["merge"] == "waits" and first["why"] == "1 of 2 have given their OK"
-    assert first["looked"] == ["city-second"] and first["needed"] == 2 and first["reworded"] == ["city-reviewer"]
-    assert len(oks(w, number, "city-second")) == 1 and not w.hub.nodes[pull].get("auto")
-    again = w.take(w.second, number)                                         # the same person again: no second line, the count does not grow
-    assert again["merge"] == "waits" and again["looked"] == ["city-second"] and len(oks(w, number, "city-second")) == 1
-    old = {key: w.hub.nodes[pull][key] for key in ("title", "body")}         # not complete yet: the copy keeps the words it was made with
-    words = intake.load(w.reviewer, REPO, number)["words"]
-    fresh = {"title": pr.title(words), "body": pr.description(number, words)}
-    assert old != fresh, "the edit of the issue should change the words a fresh copy gets"
-    last = w.take(w.reviewer, number)                                        # the next person's run adds theirs: only now is auto-merge asked
-    assert last["pull"] == pull and last["merge"] == "auto" and last["looked"] == ["city-reviewer", "city-second"] and last["reworded"] == []
-    assert {key: w.hub.nodes[pull][key] for key in ("title", "body")} == fresh, "completing the copy did not give it the issue's current words"
-    assert w.hub.nodes[pull]["auto"]["by"] == "city-reviewer" and len(oks(w, number, "city-reviewer")) == 2
-    assert [n["number"] for n in w.hub.nodes.values() if n["pull"]].count(pull) == 1 and len(w.pushed) == pushed     # one pull request, no second push
+    assert set(done) == {"pull", "url", "looked", "needed", "reworded"} and done["looked"] == ["city-reviewer"]
+    assert not w.hub.nodes[pull]["merged"] and w.hub.nodes[pull]["state"] == "open" and w.hub.nodes[number]["state"] == "open"
+    assert not [query for query in asked if query.lstrip().startswith("mutation")], f"the last OK asked GitHub to merge: {asked}"
+    assert intake.stuck(w.reviewer, REPO, pull) == {"check": intake.PASSED, "conflict": False, "stuck": "", "mergeable": True}
+    w.hub.check_run(pull, "success")                                         # the check ending merges nothing either
+    assert not w.hub.nodes[pull]["merged"]
+    refused(lambda: w.take(w.second, number), f"already taken up: pull request #{pull}")      # published: a further OK makes nothing
+    done = intake.merge(w.admin, REPO, number, 1)                            # the one merge: a person's, by hand
+    asked_merge = w.hub.nodes[pull]["merge"]
+    assert done["pull"] == pull and w.hub.nodes[pull]["merged"] and w.hub.nodes[number]["state"] == "closed"
+    assert (asked_merge["commit_title"], asked_merge["commit_message"]) == (pr.merge_title(pull, "owner", number, head), "Reviewed-by: city-reviewer")
 
-    w = Intake()                                                             # `more` raises the number for one proposal; an OK already given for these words is not written twice
+
+def test_an_open_copy_for_the_commit_is_the_publication_and_a_later_ok_changes_nothing_of_it():
+    w = Intake()
     number = w.post(w.ann, blob(4000))
-    w.hub.auto_merge_allowed = False
     pull = w.take(w.reviewer, number)["pull"]
-    w.hub.auto_merge_allowed = True
-    pushed = len(w.pushed)
-    first = w.take(w.reviewer, number, more=2)
-    assert first["pull"] == pull and first["merge"] == "waits" and first["looked"] == ["city-reviewer"] and first["needed"] == 2
-    assert len(oks(w, number, "city-reviewer")) == 1 and not w.hub.nodes[pull].get("auto")
-    last = w.take(w.second, number, more=2)
-    assert last["pull"] == pull and last["merge"] == "auto" and last["looked"] == ["city-reviewer", "city-second"]
-    assert w.hub.nodes[pull]["auto"]["by"] == "city-second" and len(w.pushed) == pushed
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"title": "A different title"})        # the words change after the publication
+    old = {key: w.hub.nodes[pull][key] for key in ("title", "body")}
+    pushed, comments = len(w.pushed), len(w.hub.comments)
+    for who in (w.reviewer, w.second):
+        refused(lambda: w.take(who, number), f"already taken up: pull request #{pull}")
+    assert {key: w.hub.nodes[pull][key] for key in ("title", "body")} == old and len(w.pushed) == pushed and len(w.hub.comments) == comments
+    assert [n["number"] for n in w.hub.nodes.values() if n["pull"]] == [pull]
+    w.hub.nodes[pull]["check"] = "success"                                   # the OK was for the old words: the merge counts none for these
+    refused(lambda: intake.merge(w.admin, REPO, number, 1), "0 of 1 have given their OK for its commit")
 
 
-def test_a_copy_completed_again_takes_the_new_words_only_while_it_is_open_without_auto_merge_and_not_against_a_refusal():
-    def edited_copy():                                                       # published, auto-merge refused, then the issue's title edited
-        w = Intake()
-        number = w.post(w.ann, blob(4000))
-        w.hub.auto_merge_allowed = False
-        pull = w.take(w.reviewer, number)["pull"]
-        w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"title": "A different title"})
-        w.hub.auto_merge_allowed = True
-        words = intake.load(w.reviewer, REPO, number)["words"]
-        return w, number, pull, {"title": pr.title(words), "body": pr.description(number, words)}
-
-    def watched(who, refuse=False):                                          # the pull request PATCHes `who` sends; refused with 422 when asked
-        sent, inner = [], who.call
-
-        def call(at, token, how="GET", payload=None):
-            if how == "PATCH" and "/pulls/" in at:
-                sent.append(at)
-                if refuse:
-                    return 422, {"message": "Validation Failed"}, {}
-            return inner(at, token, how, payload)
-        who.call = call
-        return sent
-
-    words = lambda w, pull: {key: w.hub.nodes[pull][key] for key in ("title", "body")}      # noqa: E731
-
-    w, number, pull, fresh = edited_copy()                                   # another run completes the copy while this one's gate runs: no update
-    old, sent = words(w, pull), watched(w.second)
-
-    @contextlib.contextmanager
-    def completed_meanwhile(got):
-        with w.gate(got) as given:
-            w.hub.nodes[pull]["auto"] = {"by": "city-reviewer"}
-            yield given
-    done = w.take(w.second, number, gate=completed_meanwhile)
-    assert done["merge"] == "auto" and sent == [] and words(w, pull) == old, f"a copy completed by another run was changed: {sent}"
-
-    w, number, pull, fresh = edited_copy()                                   # GitHub refuses the update: no auto-merge for the old words, its reason kept
-    sent = watched(w.second, refuse=True)
-    done = w.take(w.second, number)
-    assert done["merge"] == "waits" and "Validation Failed" in done["why"] and len(sent) == 1, f"a refused update ended as {done}"
-    assert not w.hub.nodes[pull].get("auto") and words(w, pull) != fresh
-    done = w.take(w.reviewer, number)                                        # a later publication tries again, and completes it
-    assert done["merge"] == "auto" and words(w, pull) == fresh
-
-    w, number, pull, fresh = edited_copy()                                   # the copy has the current words already: nothing is sent
-    w.hub.nodes[pull].update(fresh)
-    sent = watched(w.second)
-    done = w.take(w.second, number)
-    assert done["merge"] == "auto" and sent == [] and words(w, pull) == fresh, f"an update was sent for words already current: {sent}"
-
-
-def test_a_published_copy_is_stuck_when_its_check_failed_it_conflicts_or_nothing_will_merge_it():
+def test_a_published_copy_is_stuck_when_its_check_failed_or_it_conflicts_and_mergeable_when_its_check_passed():
     w = Intake()
     pulls = [w.take(w.reviewer, w.post(w.ann, blob(4000, str(n)), gid=f"G{n}"))["pull"] for n in range(4)]
     waiting, failed, conflicting, passed = pulls
-    assert intake.stuck(w.reviewer, REPO, waiting) == {"stuck": "", "mergeable": False}       # auto-merge is on, the check has not ended
+    assert intake.stuck(w.reviewer, REPO, waiting) == {"check": "pending", "conflict": False, "stuck": "", "mergeable": False}      # its check has not ended
     w.hub.check_run(failed, "failure")
-    assert intake.stuck(w.reviewer, REPO, failed) == {"stuck": "check-failed", "mergeable": False}
-    w.hub.nodes[conflicting]["conflicting"] = True
-    assert intake.stuck(w.reviewer, REPO, conflicting) == {"stuck": "conflict", "mergeable": False}
-    w.hub.nodes[passed].pop("auto")                                          # auto-merge is not on it, its check has passed: a person merges it
-    w.hub.nodes[passed]["check"] = "success"
-    assert intake.stuck(w.reviewer, REPO, passed) == {"stuck": "auto-merge-off", "mergeable": True}
+    assert intake.stuck(w.reviewer, REPO, failed) == {"check": "failed", "conflict": False, "stuck": "check-failed", "mergeable": False}
+    w.hub.nodes[conflicting].update(check="success", conflicting=True)
+    assert intake.stuck(w.reviewer, REPO, conflicting) == {"check": "passed", "conflict": True, "stuck": "conflict", "mergeable": False}
+    w.hub.check_run(passed, "success")                                       # its check has passed: a person merges it
+    assert intake.stuck(w.reviewer, REPO, passed) == {"check": "passed", "conflict": False, "stuck": "", "mergeable": True}
     number = issue_of(w, passed)
     for stuck_one in (failed, conflicting):                                  # the copy is closed, the proposer is told, the issue is closed
         issue = issue_of(w, stuck_one)
         assert intake.close_unmerged(w.reviewer, REPO, issue) is None
         assert w.hub.nodes[stuck_one]["state"] == "closed" and not w.hub.nodes[stuck_one]["merged"] and w.hub.nodes[issue]["state"] == "closed"
         assert w.said(issue)[-1]["body"] == handover_reply.CLOSED_LINE
-    refused(lambda: intake.close_unmerged(w.reviewer, REPO, issue_of(w, waiting)), "or is stuck")      # one that goes on by itself is left alone
+    refused(lambda: intake.close_unmerged(w.reviewer, REPO, issue_of(w, waiting)), "or is stuck")      # one whose check runs is left alone
+    refused(lambda: intake.merge(w.admin, REPO, issue_of(w, waiting), 1), "its check has not passed")
     assert intake.merge(w.admin, REPO, number, 1)["pull"] == passed and w.hub.nodes[passed]["merged"]
+
+
+def test_a_copy_whose_conflict_github_has_not_worked_out_yet_is_neither_mergeable_nor_stuck():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    pull = w.take(w.reviewer, number)["pull"]
+    w.hub.nodes[pull].update(check="success", mergeable="UNKNOWN")          # GitHub answers UNKNOWN until it has worked it out
+    assert intake.stuck(w.reviewer, REPO, pull) == {"check": "passed", "conflict": False, "stuck": "", "mergeable": False}
+    refused(lambda: intake.merge(w.admin, REPO, number, 1), "its check has not passed")
+    refused(lambda: intake.close_unmerged(w.reviewer, REPO, number), "or is stuck")
+    w.hub.nodes[pull]["mergeable"] = None                                     # worked out: no conflict
+    assert intake.stuck(w.reviewer, REPO, pull)["mergeable"] is True
+
+
+def test_a_copy_published_with_auto_merge_by_an_earlier_version_has_it_taken_off_before_it_is_closed():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    pull = w.take(w.reviewer, number)["pull"]
+    w.hub.nodes[pull]["auto_merge"] = {"merge_method": "merge"}
+    w.hub.check_run(pull, "failure")                                          # a published copy is closed when it is stuck
+    intake.close_unmerged(w.reviewer, REPO, number)
+    assert w.hub.auto_merge_off == [(pull, "open")]                           # taken off while the copy was still open
+    assert w.hub.nodes[pull]["auto_merge"] is None and w.hub.nodes[pull]["state"] == "closed" and not w.hub.nodes[pull]["merged"]
+    other = w.post(w.bob, blob(4000, "b"), gid="G2")                          # a copy without one: nothing is asked
+    second = w.take(w.reviewer, other)["pull"]
+    w.hub.check_run(second, "failure")
+    intake.close_unmerged(w.reviewer, REPO, other)
+    assert w.hub.auto_merge_off == [(pull, "open")]
 
 
 def issue_of(w, pull: int) -> int:
@@ -749,6 +677,43 @@ def test_what_is_left_on_an_issue_that_is_taken_up_or_closed_is_listed_to_clean_
     intake.delete_issue(w.admin, REPO, dropped)
     intake.delete_issue(w.admin, REPO, photo)
     assert w.to_clean_up() == []                                            # an admin removed it: the list is empty again
+
+
+def test_an_open_issue_that_is_not_whole_is_read_as_incomplete():
+    w = Intake()
+    assert intake.load(w.admin, REPO, w.cut(w.ann))["kind"] == fmt.INCOMPLETE
+
+
+def test_an_open_issue_that_is_not_whole_is_not_on_the_waiting_list():
+    w = Intake()
+    whole = w.post(w.bob, blob(4000, "b"), gid="G2")
+    w.cut(w.ann)
+    assert w.numbers() == [whole]
+
+
+def test_an_open_issue_that_is_not_whole_is_on_none_of_the_lists():
+    w = Intake()
+    w.cut(w.ann)
+    assert intake.intake_list(w.admin, REPO) == ([], [], [])
+
+
+def test_an_open_issue_that_is_not_whole_is_on_none_of_the_lists_when_someone_put_image_data_on_it():
+    w = Intake()
+    w.bob.comment(REPO, w.cut(w.ann), "![x](https://example.invalid/x.jpg)")
+    assert intake.intake_list(w.admin, REPO) == ([], [], [])
+
+
+def test_an_issue_that_is_not_whole_is_on_the_clean_up_list_once_it_is_closed():
+    w = Intake()
+    cut = w.cut(w.ann)
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{cut}", {"state": "closed"})
+    assert (w.numbers(), w.to_clean_up()) == ([], [cut])
+
+
+def test_an_admin_removes_an_open_issue_that_is_not_whole_with_delete():
+    w = Intake()
+    intake.delete_issue(w.admin, REPO, w.cut(w.ann))
+    assert not w.hub.nodes and w.to_clean_up() == []
 
 
 def test_closed_issues_are_read_as_far_back_as_the_intake_says_and_a_page_at_a_time():
@@ -883,7 +848,8 @@ def test_a_proposal_is_read_in_its_current_form_by_its_last_editor():
 
 def test_a_return_that_the_proposer_will_not_see_as_the_citys_is_told_to_its_writer():
     # Check 12: the proposer's side takes a comment as the city's by what it says of its writer. One of the city's people
-    # whose membership is private (or who is no collaborator) is told so; the intake counts the return all the same.
+    # whose membership is private (or who is no collaborator) is told so; the intake counts the return all the same: it asks the
+    # repository who may write, and reads nothing of what the comment says of its writer.
     w = Intake()
     hidden = w.client(w.hub.add_user("t-private", "private-owner", 15, role="write", association="CONTRIBUTOR"))
     number, other = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"))
@@ -903,10 +869,10 @@ def test_an_issue_is_read_without_the_citys_lines_for_a_token_that_cannot_ask_wh
 
     def call(path, token, method="GET", payload=None):
         asked.append(path)
-        return (403, {"message": "Must have push access"}, {}) if "/collaborators/" in path else w.hub.call(path, token, method, payload)
+        return (403, {"message": "Must have push access"}, {}) if "/collaborators" in path else w.hub.call(path, token, method, payload)
     refusing = GitHub("t-ann", pause=0, sleep=lambda _seconds: None, call=call)
     got = intake.load(refusing, REPO, number, decisions=False)
-    assert (got["head"], got["ok"], got["returned"], got["state"]) == (head, None, None, "screening") and not [p for p in asked if "/collaborators/" in p]
+    assert (got["head"], got["ok"], got["returned"], got["state"]) == (head, None, None, "screening") and not [p for p in asked if "/collaborators" in p]      # no decision counted, nobody asked about
     try:
         intake.load(refusing, REPO, number)                      # the decisions are what asks: an answer that cannot be had is an error, never a "no"
         raise AssertionError("nothing was refused")
@@ -920,30 +886,10 @@ def test_the_state_of_a_proposal_is_the_one_the_proposers_list_says():
     w = Intake(run=False)
     number = w.post(w.ann, blob(4000))
     assert intake.load(w.admin, REPO, number)["state"] == proposal_status.status(w.ann, REPO, number)["status"] == "checking"
-    w.client("bot-token").comment(REPO, number, handover_run.comment(commit_id(blob(4000)), MAIN, None))
+    w.client("bot-token").comment(REPO, number, handover_run.comment(commit_id(blob(4000)), MAIN, None, issue_run._of_a_proposal))
     assert intake.load(w.admin, REPO, number)["state"] == proposal_status.status(w.ann, REPO, number)["status"] == "stalled"
     intake.return_proposal(w.reviewer, REPO, number, ["quality"])
     assert intake.load(w.admin, REPO, number)["state"] == proposal_status.status(w.ann, REPO, number)["status"] == "returned"
-
-
-def test_a_copy_is_merged_at_once_only_when_github_says_clean_and_no_text_of_githubs_is_read():
-    w = Intake()
-    unknown = w.post(w.ann, blob(4000, "u"), gid="G1")
-    original = w.hub._pull_create
-
-    def made(user, payload, query):
-        status, data = original(user, payload, query)
-        w.hub.nodes[data["number"]]["unknown"] = True                          # GitHub has not computed the merge state yet
-        return status, data
-    w.hub._pull_create = made
-    done = w.take(w.reviewer, unknown)
-    assert done["merge"] == "auto" and w.hub.nodes[done["pull"]]["auto"]         # UNKNOWN: auto-merge is asked, GitHub merges when it can
-    w.hub._pull_create = original
-    refused = w.post(w.ann, blob(4000, "r"), gid="G2")
-    w.hub.auto_merge_allowed = False                                             # refused with a text that holds the old phrase: it is not read
-    w.hub.auto_merge_text = "Pull request is in clean status"
-    done = w.take(w.reviewer, refused)
-    assert done["merge"] == "waits" and "clean status" in done["why"] and not w.hub.nodes[done["pull"]]["merged"]
 
 
 def test_the_one_check_is_read_by_its_name_and_decides_alone():
@@ -952,7 +898,7 @@ def test_the_one_check_is_read_by_its_name_and_decides_alone():
     none, running, skipped, success = pulls
     w.hub.nodes[running]["check"], w.hub.nodes[skipped]["check"] = "running", "skipped"
     w.hub.check_run(success, "success")
-    assert [intake._pull(w.reviewer, REPO, n)["check"] for n in pulls] == [intake.PENDING, intake.PENDING, intake.FAILED_CHECK, intake.PASSED]
+    assert [intake.stuck(w.reviewer, REPO, n)["check"] for n in pulls] == [intake.PENDING, intake.PENDING, intake.FAILED_CHECK, intake.PASSED]
     assert intake.stuck(w.reviewer, REPO, skipped)["stuck"] == "check-failed"          # completed, and not success: failed
     assert "check_name" not in intake.PULL_Q and pr.CHECK == "ci-report" and '"ci-report"' in intake.PULL_Q
 
@@ -974,12 +920,6 @@ def test_what_a_stranger_controls_in_the_cost_of_a_load_is_capped_with_a_stated_
     skipped: list = []
     seen = [got["number"] for got in intake.intake_list(w.admin, REPO, skipped=skipped)[0]]
     assert seen == [other] and [n for n, _why in skipped] == [number] and "edit histories" in skipped[0][1]    # one issue does not stop the list
-    monkeypatch.setattr(intake, "EDIT_REQUESTS", 40)
-    monkeypatch.setattr(intake, "PERMISSION_READS", 2)
-    for n in range(3):                                                       # three accounts write what looks like an OK
-        who = w.client(w.hub.add_user(f"t-x{n}", f"stranger-{n}", 50 + n))
-        who.comment(REPO, other, w.ok(other))
-    refused(lambda: intake.load(w.admin, REPO, other), f"issue #{other}: more than 2 accounts wrote an OK or a return")
 
 
 def _edited(w, who, number: int, text: str, times: int = 11) -> int:
@@ -1027,6 +967,31 @@ def test_the_proposals_own_texts_are_read_before_anyone_elses_and_whole_or_not_a
     refused(lambda: intake.load(w.admin, REPO, number), f"issue #{number} needs more than 3 further requests to read its edit histories")
 
 
+def _named(w, number: int) -> str:
+    """The commit that a reading stopped for its cost names ("" for none)."""
+    try:
+        intake.load(w.admin, REPO, number)
+    except intake.TooMuch as stopped:
+        return stopped.head
+    raise AssertionError(f"issue #{number} was read: its own histories did not cost too much")
+
+
+def test_a_reading_stopped_for_its_cost_names_a_commit_only_for_an_issue_known_to_be_whole(monkeypatch):
+    w = Intake()
+    cargo = blob(120000)                                                     # three texts: the body and two comments of the proposer
+    whole, cut, hidden = w.post(w.ann, cargo), w.cut(w.ann, gid="G2"), w.post(w.ann, cargo, gid="G3")
+    w.hub.edit_page_size = 10
+    _edited(w, w.ann, whole, "a note")                                       # the proposer's note after the data: its history is the one too long
+    _edited(w, w.ann, cut, "a note")
+    data = min(c["id"] for c in w.hub.comments.values() if c["number"] == hidden and any(fmt.DATA_MARK in text for _who, text in c["versions"]))
+    for n in range(11):                                                      # the first data comment, edited until its data is on the second page
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{data}", {"body": f"hello {n}"})
+    monkeypatch.setattr(intake, "EDIT_REQUESTS", 0)
+    assert _named(w, whole) == commit_id(cargo), "a whole proposal with a long history after its data is not named by its commit"
+    assert _named(w, cut) == "", "an issue whose parts are missing is named by a commit: it is no proposal"
+    assert _named(w, hidden) == "", "an issue whose data was not read is named by a commit: it is not known to be whole"
+
+
 def test_image_data_in_the_history_of_anyones_comment_is_found_or_the_comment_is_named_unread(monkeypatch):
     w = Intake()
     number = w.post(w.ann, blob(4000))
@@ -1041,52 +1006,18 @@ def test_image_data_in_the_history_of_anyones_comment_is_found_or_the_comment_is
     assert intake.load(w.admin, REPO, number)["foreign"] == [plain, hidden]
 
 
-def test_a_fault_in_the_merge_text_after_the_pull_request_exists_ends_as_waits_never_as_a_traceback(monkeypatch):
+def test_the_merge_commit_names_a_managed_account_by_its_login():
     w = Intake()
     number = w.post(w.ann, blob(4000))
     emu = w.client(w.hub.add_user("t-emu", "mona-cat_octo", 70, role="write"))      # a managed account: an underscore and the shortcode
-    done = w.take(emu, number)
-    assert done["merge"] == "auto" and w.hub.nodes[done["pull"]]["auto"]["body"] == "Reviewed-by: mona-cat_octo"
-    other = w.post(w.bob, blob(4000, "b"), gid="G2")
-    monkeypatch.setattr(pr, "merge_message", lambda looked: (_ for _ in ()).throw(ValueError("a merge names those whose OK counted, each by a login")))
-    done = w.take(w.reviewer, other)                       # whatever the text's owner refuses: the copy exists, it waits
-    assert done["pull"] and done["merge"] == "waits" and "each by a login" in done["why"] and not w.hub.nodes[done["pull"]].get("auto")
-
-
-def test_a_failed_re_read_after_the_pull_request_exists_ends_as_waits_never_as_a_traceback(monkeypatch):
-    w = Intake()
-    number = w.post(w.ann, blob(4000))
-    original = intake._merge_by_itself
-
-    def failing_read(*args, **kwargs):
-        monkeypatch.setattr(intake, "load", lambda *a, **k: (_ for _ in ()).throw(GitHubError(502, "bad gateway")))
-        return original(*args, **kwargs)
-    monkeypatch.setattr(intake, "_merge_by_itself", failing_read)
-    done = w.take(w.reviewer, number)                      # the copy exists, GitHub fails on the re-read: it waits
-    assert done["pull"] and done["merge"] == "waits" and "bad gateway" in done["why"] and not w.hub.nodes[done["pull"]].get("auto")
-
-
-def test_clean_before_the_one_check_has_passed_asks_for_auto_merge_and_does_not_raise():
-    w = Intake()                                                     # a repository that requires no check: CLEAN at once, the check not run
-    number = w.post(w.ann, blob(4000))
-    original = w.hub._pull_create
-
-    def made(user, payload, query):
-        status, data = original(user, payload, query)
-        w.hub.nodes[data["number"]]["merge_state"] = "CLEAN"
-        return status, data
-    w.hub._pull_create = made
-    done = w.take(w.reviewer, number)
-    assert done["merge"] == "auto" and w.hub.nodes[done["pull"]]["auto"]["by"] == "city-reviewer"      # not "waits" with the tool's own refusal
-    w.hub.check_run(done["pull"], "success")
-    assert w.hub.nodes[done["pull"]]["merged"]
+    pull = w.take(emu, number)["pull"]
+    w.hub.check_run(pull, "success")
+    intake.merge(w.admin, REPO, number, 1)
+    assert w.hub.nodes[pull]["merge"]["commit_message"] == "Reviewed-by: mona-cat_octo"
 
 
 def test_two_who_give_the_last_ok_at_once_leave_one_pull_request_and_the_later_sees_it_published():
     w = Intake()
-    asked: list = []
-    original = w.hub._graphql
-    w.hub._graphql = lambda user, payload: (asked.append(user["login"]) if "enablePullRequestAutoMerge" in payload["query"] else None, original(user, payload))[1]
     number = w.post(w.ann, blob(4000))
 
     @contextlib.contextmanager
@@ -1096,27 +1027,21 @@ def test_two_who_give_the_last_ok_at_once_leave_one_pull_request_and_the_later_s
             yield push
     done = w.take(w.reviewer, number, gate=overtaken)
     pulls = [n["number"] for n in w.hub.nodes.values() if n["pull"]]
-    assert pulls == [done["pull"]] and done["merge"] == "auto" and done["looked"] == ["city-second"] and len(w.pushed) == 1
-    assert asked == ["city-second"]                              # the later one asks nothing again: it would put its own list of who looked in place of the first's
+    assert pulls == [done["pull"]] and done["looked"] == ["city-second"] and len(w.pushed) == 1 and not w.hub.nodes[done["pull"]]["merged"]
     assert [c["user"]["login"] for c in w.hub.comments.values() if intake.OK_RE.search(c["body"])] == ["city-second"]
 
-    other = w.post(w.bob, blob(4000, "b"), gid="G2")             # the first copy was merged at once, its branch is gone: the later one makes no second
-    made = w.hub._pull_create
-
-    def clean(user, payload, query):
-        status, data = made(user, payload, query)
-        w.hub.nodes[data["number"]]["check"] = "success"
-        return status, data
-    w.hub._pull_create = clean
+    other = w.post(w.bob, blob(4000, "b"), gid="G2")             # the other's copy is taken in meanwhile: the later one makes no second
 
     @contextlib.contextmanager
     def overtaken_by_a_merge(got):
-        w.take(w.second, other)
+        pull = w.take(w.second, other)["pull"]
+        w.hub.check_run(pull, "success")
+        intake.merge(w.admin, REPO, other, 1)
         with w.gate(got) as push:
             yield push
     done = w.take(w.reviewer, other, gate=overtaken_by_a_merge)
     assert len([n for n in w.hub.nodes.values() if n["pull"] and pr.branch(other, intake.load(w.admin, REPO, other)["head"]) == n["head"]]) == 1
-    assert done["merge"] == "merged" and w.hub.nodes[done["pull"]]["merged"] and len(w.pushed) == 2
+    assert w.hub.nodes[done["pull"]]["merged"] and len(w.pushed) == 2
 
 
 def _before(client, fire, *, path: str, method: str = "GET") -> None:
@@ -1131,20 +1056,17 @@ def _before(client, fire, *, path: str, method: str = "GET") -> None:
     client.call = call
 
 
-def test_a_return_that_comes_after_auto_merge_was_asked_takes_the_copy_back_first_and_a_later_return_does_not_stop_the_merge():
+def test_a_return_that_comes_after_the_publication_takes_the_copy_back_first():
     w = Intake()
     w.reviewers = 1
     number = w.post(w.ann, blob(4000))
-    head = intake.load(w.admin, REPO, number)["head"]
     gone = w.client("t-second")
     pulls: list = []
     _before(gone, lambda: pulls.append(w.take(w.reviewer, number)["pull"]), path=f"/repos/{REPO}/pulls?state=open")     # published while this return was being made
     intake.return_proposal(gone, REPO, number, ["quality"])
     (pull,) = pulls
-    assert "auto" not in w.hub.nodes[pull] and w.hub.nodes[pull]["state"] == "closed"                    # auto-merge off and the copy closed, before the line
-    w.hub.check_run(pull, "success")
-    assert not w.hub.nodes[pull]["merged"] and intake.load(w.admin, REPO, number)["returned"]
-    assert w.hub.nodes[number]["state"] == "open"
+    assert w.hub.nodes[pull]["state"] == "closed" and not w.hub.nodes[pull]["merged"]                    # the copy closed, before the line
+    assert intake.load(w.admin, REPO, number)["returned"] and w.hub.nodes[number]["state"] == "open"
 
     other = w.post(w.bob, blob(4000, "b"), gid="G2")                      # the copy cannot be taken back: the person is told, and nothing is written
     done = w.take(w.reviewer, other)["pull"]
@@ -1157,24 +1079,8 @@ def test_a_return_that_comes_after_auto_merge_was_asked_takes_the_copy_back_firs
     w.hub.out_of_order = ""
 
 
-def test_a_proposal_edited_to_another_commit_or_other_words_while_the_copy_is_made_has_its_copy_taken_back_and_nothing_is_merged(monkeypatch):
+def test_words_edited_while_the_copy_is_made_leave_the_copy_published_and_the_merge_counts_no_ok_for_other_words():
     w = Intake()
-    w.reviewers = 1
-    number = w.post(w.ann, blob(4000))
-    head = intake.load(w.admin, REPO, number)["head"]
-    real, reads = intake.load, []
-
-    def load(gh, repo, n):
-        got = real(gh, repo, n)
-        reads.append(got)
-        return {**got, "head": "f" * 40} if len(reads) == 4 else got              # the fourth read (the entry's, the first, the second, then this one) is the one right before auto-merge is asked
-    monkeypatch.setattr(intake, "load", load)
-    refused(lambda: w.take(w.reviewer, number), "changed while its copy was being published")
-    (pull,) = [n for n, node in w.hub.nodes.items() if node.get("head") and n != number]
-    assert w.hub.nodes[pull]["state"] == "closed" and "auto" not in w.hub.nodes[pull]
-    monkeypatch.setattr(intake, "load", real)
-
-    w = Intake()                                                            # other words: another person's OK, bound to the old words, no longer holds
     w.reviewers = None                                                      # two must look
     number = w.post(w.ann, blob(4000))
     assert w.take(w.reviewer, number)["pull"] is None
@@ -1185,36 +1091,14 @@ def test_a_proposal_edited_to_another_commit_or_other_words_while_the_copy_is_ma
         w.ann.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"title": "Reworded while the copy was made"})
         return status, data
     w.hub._pull_create = made
-    refused(lambda: w.take(w.second, number), "changed while its copy was being published")
-    (pull,) = [n for n, node in w.hub.nodes.items() if node.get("head") and n != number]
-    assert w.hub.nodes[pull]["state"] == "closed" and "auto" not in w.hub.nodes[pull]
-
-    w = Intake()                                                            # nothing changed: auto-merge is asked as before
-    w.reviewers = 1
-    number = w.post(w.ann, blob(4000))
-    done = w.take(w.reviewer, number)
-    assert done["merge"] in ("auto", "merged")
+    pull = w.take(w.second, number)["pull"]                                 # the copy is made; nothing is merged by it
+    assert w.hub.nodes[pull]["state"] == "open" and not w.hub.nodes[pull]["merged"]
+    w.hub.check_run(pull, "success")
+    refused(lambda: intake.merge(w.admin, REPO, number), "0 of 2 have given their OK for its commit")      # the OKs were for the old words
+    assert not w.hub.nodes[pull]["merged"]
 
 
-def test_a_person_who_finds_the_proposal_published_meanwhile_does_not_ask_for_a_merge_while_fewer_than_needed_have_given_their_ok():
-    w = Intake()
-    w.reviewers = None                                                      # two must look
-    number = w.post(w.ann, blob(4000))
-    head = intake.load(w.admin, REPO, number)["head"]
-    w.take(w.reviewer, number)
-    first = w.take(w.second, number)                                        # two stand: published
-    assert first["pull"]
-    w.hub.nodes[first["pull"]].pop("auto", None)                            # auto-merge is not on (the person who published it could not ask for it)
-    found = intake.load(w.admin, REPO, number)
-    asked = []
-    original = w.admin.gql
-    w.admin.gql = lambda *a, **k: (asked.append(a), original(*a, **k))[1]
-    said = intake._published(w.admin, REPO, number, found, head, 3)         # three are asked for now: two stand
-    assert said["merge"] == "waits" and "2" in said["why"] and "3" in said["why"]
-    assert not any(intake.AUTO_MERGE_Q in a for a in asked)                 # GitHub was asked for no merge
-
-
-def test_a_return_written_while_the_copy_is_made_is_seen_before_auto_merge_is_asked():
+def test_a_return_written_while_the_copy_is_made_leaves_a_copy_that_is_never_merged():
     w = Intake()
     w.reviewers = 1
     number = w.post(w.ann, blob(4000))
@@ -1228,9 +1112,10 @@ def test_a_return_written_while_the_copy_is_made_is_seen_before_auto_merge_is_as
         handed()                                                           # written by a person who read the issue before the copy was made
         return status, data
     w.hub._pull_create = made
-    refused(lambda: intake.publish(w.reviewer, REPO, number, intake.load(w.admin, REPO, number)["head"], w.gate), "handed back while its copy was being published")
-    pull = w.hub.nodes[state["pull"]]
-    assert pull["state"] == "closed" and not pull.get("auto")
+    assert intake.publish(w.reviewer, REPO, number, intake.load(w.admin, REPO, number)["head"], w.gate)["pull"] == state["pull"]
+    w.hub.check_run(state["pull"], "success")
+    refused(lambda: intake.merge(w.admin, REPO, number, 1), "returned")       # handed back: the merge refuses it
+    assert not w.hub.nodes[state["pull"]]["merged"]
 
 
 def test_an_ok_holds_for_the_words_it_was_given_for_and_a_later_edit_of_them_leaves_the_oks_behind():
@@ -1316,9 +1201,10 @@ def test_a_copy_left_open_on_a_closed_issue_is_found_and_let_go_with_nothing_wri
     for closed, who in ((number, w.ann), (other, w.bob)):
         who.rest("PATCH", f"/repos/{REPO}/issues/{closed}", {"state": "closed"})
     pulls = lambda: w.reviewer.rest("GET", f"/repos/{REPO}/pulls?state=open&per_page=50")      # noqa: E731
-    assert intake.forsaken(w.reviewer, REPO, pulls()) == [{"number": number, "pull": first}, {"number": other, "pull": second}]
+    left = lambda issue, pull: {"number": issue, "pull": pull, "case": "left-open", "does": "let-go"}      # noqa: E731
+    assert intake.forsaken(w.reviewer, REPO, pulls()) == [left(number, first), left(other, second)]
     branch = pr.branch(number, intake.load(w.admin, REPO, number)["head"])
-    assert branch in w.hub.branches and "auto" in w.hub.nodes[first]
+    assert branch in w.hub.branches
     sent, inner = [], w.reviewer.call
 
     def call(at, token, how="GET", payload=None):
@@ -1329,13 +1215,216 @@ def test_a_copy_left_open_on_a_closed_issue_is_found_and_let_go_with_nothing_wri
     w.reviewer.call = call
     issue = dict(w.hub.nodes[number])
     assert intake.let_go(w.reviewer, REPO, number, first) is None
-    assert (w.hub.nodes[first]["state"], w.hub.nodes[first]["merged"], "auto" in w.hub.nodes[first]) == ("closed", False, False)
+    assert (w.hub.nodes[first]["state"], w.hub.nodes[first]["merged"]) == ("closed", False)
     assert branch not in w.hub.branches
     assert {k: w.hub.nodes[number][k] for k in ("state", "state_reason", "body", "title")} == {k: issue[k] for k in ("state", "state_reason", "body", "title")}
     assert not [one for one in sent if f"/issues/{number}" in one[1] and one[0] != "GET"]       # nothing written on the issue: no comment, no change
-    assert [one[2].split("(")[0] for one in sent if one[0] == "POST" and one[1] == "/graphql" and "mutation" in one[2]] == ["mutation"]      # the auto-merge taken off, nothing else
+    assert not [one for one in sent if one[0] == "POST" and one[1] == "/graphql" and "mutation" in one[2]]      # the copy closed by REST, nothing else
     refused(lambda: intake.let_go(w.reviewer, REPO, other, second), "already being taken in")
     assert w.hub.nodes[second]["state"] == "open" and pr.branch(other, intake.load(w.admin, REPO, other)["head"]) in w.hub.branches
-    assert intake.forsaken(w.reviewer, REPO, pulls()) == [{"number": other, "pull": second}]
-    refused(lambda: intake.let_go(w.reviewer, REPO, open_one, _third), "the issue is open: nothing is done")
+    assert intake.forsaken(w.reviewer, REPO, pulls()) == [left(other, second)]
+    refused(lambda: intake.let_go(w.reviewer, REPO, open_one, _third), "the issue is open and not handed back: nothing is done")
     refused(lambda: intake.let_go(w.reviewer, REPO, open_one, second), "not an open copy made for issue")
+
+
+def test_a_copy_open_on_an_issue_handed_back_while_it_was_made_is_a_maintenance_case_whose_ok_closes_the_copy_only():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    original, made = w.hub._pull_create, {}
+
+    def returned_meanwhile(user, payload, query):                           # the return is written by a person who read the issue before the copy was made
+        status, data = original(user, payload, query)
+        made["pull"] = data["number"]
+        w.second.comment(REPO, number, handover_reply.RETURNED_LINE.format(reason=handover_reply.reason_text(["quality"])))
+        return status, data
+    w.hub._pull_create = returned_meanwhile
+    pull = w.take(w.reviewer, number)["pull"]
+    w.hub._pull_create = original
+    w.hub.check_run(pull, "success")
+    got = intake.load(w.admin, REPO, number)
+    assert got["returned"] and pull == made["pull"] and w.hub.nodes[pull]["state"] == "open"
+    assert intake.forsaken(w.reviewer, REPO, [], [(got, intake.stuck(w.reviewer, REPO, pull))]) == [
+        {"number": number, "pull": pull, "case": "returned", "does": "let-go"}]
+    branch = pr.branch(number, got["head"])
+    issue, said = {k: w.hub.nodes[number][k] for k in ("state", "state_reason", "body", "title")}, len(w.said(number))
+    assert intake.let_go(w.reviewer, REPO, number, pull) is None
+    assert (w.hub.nodes[pull]["state"], w.hub.nodes[pull]["merged"]) == ("closed", False) and branch not in w.hub.branches
+    assert {k: w.hub.nodes[number][k] for k in issue} == issue and len(w.said(number)) == said      # the issue stays as the return left it
+    again = intake.load(w.admin, REPO, number)
+    assert intake.forsaken(w.reviewer, REPO, [], [(again, None)]) == []                            # the case is done
+
+
+def _strangers_write(w, number: int, line: str, many: int = 30) -> None:
+    for n in range(many):
+        w.client(w.hub.add_user(f"t-x{n}", f"stranger-{n}", 50 + n)).comment(REPO, number, line)
+
+
+def _asked(w, before: int) -> list:
+    """The accounts GitHub was asked about since `before`, whether each is of the city: one login for each request."""
+    return [path.split("/collaborators/")[1].split("/")[0] for _method, path in w.hub.calls[before:] if "/collaborators/" in path]
+
+
+def test_thirty_strangers_ok_lines_make_the_issue_crowded_and_it_stays_a_proposal_on_the_list():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    _strangers_write(w, number, w.ok(number))
+    assert intake.PERMISSION_READS == 25
+    before = len(w.hub.calls)
+    got = intake.load(w.admin, REPO, number)
+    assert (got["kind"], got["head"], got["cargo"], got["crowded"]) == ("proposal", commit_id(blob(4000)), blob(4000), True)      # the proposal it is
+    assert (got["ok"], got["returned"], got["reworded"], got["result"], got["foreign"]) == ({}, False, [], None, [])      # nothing of the conversation
+    assert got["state"] is None, "a crowded issue stands in a way although its result and its returns were not read"
+    assert _asked(w, before) == []                                           # and nobody was asked about
+    skipped: list = []
+    (listed,) = intake.intake_list(w.admin, REPO, skipped=skipped)[0]
+    assert (listed["number"], listed["kind"], listed["crowded"], skipped) == (number, "proposal", True, [])
+
+
+def test_twenty_five_accounts_that_decided_are_each_asked_once_and_the_citys_ok_among_them_counts():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    line = w.ok(number)
+    _strangers_write(w, number, line, 12)
+    w.reviewer.comment(REPO, number, line)
+    for n in range(12, 24):
+        w.client(w.hub.add_user(f"t-x{n}", f"stranger-{n}", 50 + n)).comment(REPO, number, line)
+    w.client("t-x0").comment(REPO, number, handover_reply.RETURNED_LINE.format(reason=handover_reply.reason_text(["quality"])))      # a second line of one of them
+    w.ann.comment(REPO, number, line)                                        # the proposer's own line: nobody is asked about the proposer
+    before = len(w.hub.calls)
+    got = intake.load(w.admin, REPO, number)
+    assert (got["kind"], got["crowded"], got["ok"], got["returned"]) == ("proposal", False, {got["head"]: ["city-reviewer"]}, False)
+    assert sorted(_asked(w, before)) == sorted(["city-reviewer", *(f"stranger-{n}" for n in range(24))])      # 25 accounts, each once
+
+
+def test_a_list_of_issues_asks_once_about_each_account_that_decided():
+    w = Intake()
+    for n in range(3):
+        _strangers_write(w, w.post(w.ann, blob(4000, str(n)), gid=f"G{n}"), "Screening: returned - reason: none", 2)
+    before = len(w.hub.calls)
+    assert len(intake.intake_list(w.admin, REPO)[0]) == 3
+    assert sorted(_asked(w, before)) == ["stranger-0", "stranger-1"]
+
+
+def test_a_reading_without_decisions_gives_the_runs_result_and_asks_about_nobody():
+    # the check of a proposal's pull request reads the issue so: the commit the run judged and passed, with a token that may not ask who is of the city
+    w = Intake()
+    cargo = blob(120000)                                                     # three texts: the body and two comments of the proposer
+    number = w.post(w.ann, cargo)
+    head = commit_id(cargo)
+    w.hub.page_size = len(w.said(number))                                    # the run's result stands on a later page of the comments
+    w.reviewer.comment(REPO, number, w.ok(number))
+    before = len(w.hub.calls)
+    got = intake.load(w.ann, REPO, number, decisions=False)
+    assert _asked(w, before) == [], "a reading without decisions asked who is of the city"
+    assert handover_run.passed(got["result"]) == head, "a reading without decisions does not give the result the run wrote for the commit"
+    assert got["result"] == intake.load(w.admin, REPO, number)["result"], "the result differs from the one a reading with decisions gives"
+    assert (got["state"], got["closed"], got["defect"], got["crowded"]) == ("screening", False, False, False)
+    assert (got["ok"], got["returned"], got["reworded"], got["foreign"]) == (None, None, None, [])      # no decision is counted
+    pull = w.take(w.reviewer, number)["pull"]
+    before = len(w.hub.calls)
+    got = intake.load(w.ann, REPO, number, decisions=False)
+    assert (handover_run.passed(got["result"]), got["state"], got["pulls"]) == (head, "public", [pull])
+    assert _asked(w, before) == [], "a reading without decisions asked who is of the city"
+
+
+def test_a_reading_without_decisions_asks_about_nobody_however_many_wrote_a_decision():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    _strangers_write(w, number, w.ok(number))                                # more accounts than are asked about where decisions are counted
+    before = len(w.hub.calls)
+    got = intake.load(w.ann, REPO, number, decisions=False)
+    assert _asked(w, before) == [], "a reading without decisions asked who is of the city"
+    assert (handover_run.passed(got["result"]), got["crowded"], got["ok"]) == (commit_id(blob(4000)), False, None)      # nobody is asked: nothing is too many
+
+
+def test_a_reading_without_decisions_gives_no_result_of_an_issue_with_1001_comments(monkeypatch):
+    w = Intake()
+    number = w.post(w.ann, blob(4000))                                       # it holds one comment: its run's result
+    assert handover_run.passed(intake.load(w.ann, REPO, number, decisions=False)["result"]) == commit_id(blob(4000))
+    monkeypatch.setattr(intake, "COMMENTS", 1)
+    w.bob.comment(REPO, number, "a note")
+    asked: list = []
+    counted = w.client("t-ann")
+    plain = counted.gql
+    counted.gql = lambda query, *repo, **variables: (asked.append(query), plain(query, *repo, **variables))[1]
+    before = len(w.hub.calls)
+    got = intake.load(counted, REPO, number, decisions=False)
+    assert (got["kind"], got["head"], got["crowded"]) == ("proposal", commit_id(blob(4000)), True)      # the proposal it is
+    assert (got["result"], got["state"], got["defect"]) == (None, None, False), "a result was read of a conversation that is not read"
+    assert asked == [intake.ISSUE_Q] and _asked(w, before) == []             # no page of it was asked for, and about nobody
+
+
+def test_an_issue_on_which_nobody_but_its_proposer_decided_asks_nobody_who_is_of_the_city():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    w.ann.comment(REPO, number, w.ok(number))
+    before = len(w.hub.calls)
+    assert intake.load(w.admin, REPO, number)["ok"] == {} and _asked(w, before) == []
+
+
+def test_who_may_write_counts_whatever_the_comment_says_of_its_writer():
+    w = Intake()
+    number = w.post(w.ann, blob(4000))
+    line = w.ok(number)
+    hidden = w.client(w.hub.add_user("t-hidden", "hidden-writer", 60, role="write", association="NONE"))      # may write; the comment says nothing of it
+    named = w.client(w.hub.add_user("t-named", "named-owner", 61, association="OWNER"))                       # may not; the comment says owner
+    for who in (hidden, named):
+        who.comment(REPO, number, line)
+    got = intake.load(w.admin, REPO, number)
+    assert got["ok"] == {got["head"]: ["hidden-writer"]}
+
+
+def test_an_issue_with_1001_comments_stays_a_proposal_whose_conversation_is_not_read():
+    w = Intake(workflow=False)                                               # no run writes on the issue: every comment is counted here
+    number = w.post(w.ann, blob(4000))
+    head = commit_id(blob(4000))
+    assert intake.COMMENTS == 1000
+    w.reviewer.comment(REPO, number, w.ok(number))
+    for n in range(intake.COMMENTS - 1):
+        w.bob.comment(REPO, number, f"a note {n}")
+    got = intake.load(w.admin, REPO, number)                                 # a thousand are read
+    assert (got["kind"], got["crowded"], got["ok"]) == ("proposal", False, {head: ["city-reviewer"]})
+    w.bob.comment(REPO, number, "one more")
+    asked: list = []
+    counted = w.client("t-admin")
+    plain = counted.gql
+    counted.gql = lambda query, *repo, **variables: (asked.append(query), plain(query, *repo, **variables))[1]
+    got = intake.load(counted, REPO, number)
+    assert (got["kind"], got["head"], got["cargo"], got["crowded"]) == ("proposal", head, blob(4000), True)      # the proposal it is
+    assert (got["ok"], got["returned"], got["reworded"], got["result"], got["foreign"]) == ({}, False, [], None, [])      # nothing of the conversation
+    assert asked == [intake.ISSUE_Q]                                         # and no page of it was asked for
+
+
+def test_the_run_reads_the_proposal_of_an_issue_with_1001_comments_as_of_any_other(monkeypatch):
+    w = Intake(workflow=False)
+    number = w.post(w.ann, blob(4000))
+    monkeypatch.setattr(intake, "COMMENTS", 3)
+    for n in range(4):
+        w.bob.comment(REPO, number, f"a note {n}")
+    got = issue_run.proposal({"issue": {"number": number, "body": w.hub.nodes[number]["body"]}}, REPO, w.admin, intake.load)
+    assert (got["head"], got["cargo"]) == (commit_id(blob(4000)), blob(4000))
+
+
+def test_the_list_holds_an_issue_with_1001_comments_as_a_proposal_with_the_fact(monkeypatch):
+    w = Intake()
+    number = w.post(w.ann, blob(4000))                                       # it holds one comment: its run's result
+    monkeypatch.setattr(intake, "COMMENTS", 1)
+    w.bob.comment(REPO, number, "a note")
+    skipped: list = []
+    (got,) = intake.intake_list(w.admin, REPO, skipped=skipped)[0]
+    assert (got["number"], got["kind"], got["crowded"], skipped) == (number, "proposal", True, [])
+
+
+def test_nothing_is_published_or_merged_of_an_issue_with_1001_comments(monkeypatch):
+    w = Intake()
+    number, published = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")
+    pull = w.take(w.reviewer, published)["pull"]                             # published while its conversation was read: this city asks for one OK
+    monkeypatch.setattr(intake, "COMMENTS", 1)                               # each holds more now: the run's result, and an OK or a note
+    w.bob.comment(REPO, number, "a note")
+    sentence = "too much conversation to count the OKs and returns here: this issue is not published or merged; for a person to look at on GitHub"
+    stand = [intake.load(w.admin, REPO, n)["state"] for n in (number, published)]
+    assert stand == [None, "public"], "of a crowded issue only what its pull request says is known of how it stands"
+    before = len(w.hub.comments)
+    refused(lambda: w.take(w.reviewer, number), f"issue #{number}: {sentence}")
+    refused(lambda: intake.merge(w.admin, REPO, published), f"issue #{published}: {sentence}")
+    assert pull and len(w.hub.comments) == before and len(w.pushed) == 1 and not w.hub.nodes[pull]["merged"]

@@ -89,6 +89,32 @@ def test_an_issue_that_cannot_be_read_is_listed_with_its_reason_and_ends_no_comm
         run(w.reviewer, "publish", str(odd), "--reviewed", "0" * 40, "--clone", str(tmp_path))
 
 
+def test_the_list_says_in_one_line_which_issues_were_not_read(monkeypatch):
+    w = Intake()
+    number, other = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")
+    w.hub.edit_page_size = 1                                                      # one version a page: a long history is many requests
+    note = w.ann.comment(REPO, number, "a note")                                  # the proposer's own comment, edited often
+    for n in range(8):
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{note['id']}", {"body": f"a note {n}"})
+    monkeypatch.setattr(issue_intake, "EDIT_REQUESTS", 3)
+    said: list = []
+    city_intake.main(["list"], gh=w.reviewer, repo=REPO, say=said.append, sleep=w.waited.append)
+    assert said[-1] == f"not read here, 1 (too costly to read; for a person to look at on GitHub): #{number}"
+    assert any(line.startswith(f"#{other} ") for line in said) and not any(line.startswith(f"#{number} ") for line in said)
+
+
+def test_the_list_says_in_one_sentence_that_the_comments_of_an_issue_were_not_read(monkeypatch):
+    w = Intake()
+    number, other = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")      # each holds one comment: its run's result
+    monkeypatch.setattr(issue_intake, "COMMENTS", 1)
+    w.bob.comment(REPO, number, "a note")                                         # one comment more than is read of a conversation
+    said: list = []
+    city_intake.main(["list"], gh=w.reviewer, repo=REPO, say=said.append, sleep=w.waited.append)
+    sentence = "too much conversation to count the OKs and returns here: this issue is not published or merged; for a person to look at on GitHub"
+    assert [sentence in line for line in said if line.startswith("#")] == [False, True]      # the newest first: the other issue, then this one
+    assert [line for line in said if line.startswith(f"#{number} ")][0].split()[1] == "proposal" and not any("not read here" in line for line in said)
+
+
 def test_an_error_ends_in_one_harmless_line_whatever_it_quotes(monkeypatch):
     w = Intake()
 

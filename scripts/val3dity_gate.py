@@ -24,7 +24,8 @@ Toolchain (all OSS, no FME needed):
 External tools are specified via environment variables (CI provides them; if unset, default names on PATH):
     CITYGML_TOOLS      citygml-tools executable (default: "citygml-tools")
     VAL3DITY_CMD       val3dity executable (default: "val3dity")
-When the external tools / pyproj are unavailable, **exit normally doing nothing, as advisory** (do not break CI).
+When the external tools / pyproj are unavailable, a local run exits normally doing nothing; in CI (--file-list), where the
+toolchain step provides them, that is exit 2: the gate could not judge.
 
 Usage:
     # CI: validate only changed buildings of changed .gml files (warn only on base->head regressions)
@@ -32,6 +33,9 @@ Usage:
     # Local: validate all buildings in the files (baseline health check)
     val3dity_gate.py FILE.gml [FILE2.gml ...]
 exit code: 0 by default (advisory). Only with --enforce, 1 if there are regressions.
+2 when a building could not be judged (the converter failed, val3dity wrote no report or one that cannot be
+read, no CRS is known): that is no pass. In CI the reason is an ::error:: line on stderr, which names the file,
+the buildings and why, so the row's findings carry it. A file with no building to judge is skipped, as before.
 """
 from __future__ import annotations
 
@@ -210,13 +214,23 @@ def _source_crs(root, explicit: Optional[str] = None, declared: Optional[str] = 
     return explicit or _file_crs(root) or declared
 
 
+class Unjudged(Exception):
+    """The buildings could not be judged (a tool failed, the report cannot be read, no CRS is known)."""
+
+
+# Neither --crs, nor the file's srsName (one that pyproj knows), nor the city's declaration: who can put it right, and where.
+NO_CRS = ("no coordinate reference system is known: the city's declaration names none and the file names none that is known. "
+          'The city declares it as "crs" in its 4dcitygml.json')
+
+
 def _validate_ids(xml_bytes: bytes, ids: set, work: Path, src_crs: Optional[str] = None,
                   declared: Optional[str] = None) -> Optional[dict]:
     """Extract the buildings in `ids` -> project to meters when needed -> CityJSON -> val3dity,
     returning {building_id: {"valid":bool,"codes":[...]}}.
 
-    None when there is nothing to extract or a tool fails (= undecidable, skip). Each call has its
-    own folder under work, so a run that writes no report never reads another call's (D-c3).
+    None when there is nothing to extract (no such building in the data: skipped). Unjudged when the
+    buildings are there but could not be judged. Each call has its own folder under work, so a run
+    that writes no report never reads another call's (D-c3).
     """
     work = Path(tempfile.mkdtemp(dir=work))
     root = _subset_root(xml_bytes, ids)
@@ -224,7 +238,7 @@ def _validate_ids(xml_bytes: bytes, ids: set, work: Path, src_crs: Optional[str]
         return None
     src_crs = _source_crs(root, src_crs, declared)
     if src_crs is None:
-        return None   # neither the city nor the file names its CRS: undecidable, not guessed
+        raise Unjudged(NO_CRS)   # never guessed
     target = _target_crs(src_crs, root)
     if target is not None:
         _reproject(root, src_crs, target)
@@ -235,15 +249,20 @@ def _validate_ids(xml_bytes: bytes, ids: set, work: Path, src_crs: Optional[str]
                        capture_output=True)
     cj = work / "subset.json"
     if r.returncode != 0 or not cj.is_file():
-        return None
+        raise Unjudged(f"citygml-tools could not convert it (exit {r.returncode})")
     # val3dity (report JSON)
     rep = work / "report.json"
     cmd = VAL3DITY_CMD.split() + [str(cj), "--planarity_d2p_tol", str(VAL3DITY_PLANARITY_D2P_M),
                                   "--report", str(rep)]
     subprocess.run(cmd, capture_output=True)
     if not rep.is_file():
-        return None
-    data = json.loads(rep.read_text())
+        raise Unjudged("val3dity wrote no report")
+    try:
+        data = json.loads(rep.read_text())
+    except ValueError as exc:
+        raise Unjudged(f"the val3dity report cannot be read ({exc})") from exc
+    if not isinstance(data, dict):
+        raise Unjudged("the val3dity report cannot be read (it is not a JSON object)")
     out: dict = {}
     for feat in data.get("features", []):
         codes = sorted({str(e.get("code")) for e in feat.get("errors", [])})
@@ -259,6 +278,7 @@ def gate_ci(repo: Path, base_sha: str, head_sha: str, gml_files: list, crs: Opti
     regressions: list = []
     checked = 0
     skipped = 0
+    unjudged: list = []
     declared = _city_crs(repo, head_sha)
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
@@ -271,19 +291,30 @@ def gate_ci(repo: Path, base_sha: str, head_sha: str, gml_files: list, crs: Opti
             changed = changed_ids(old_map, buildings_at(repo, head_sha, rel))
             if not changed:
                 continue
-            head_v = _validate_ids(head_bytes, changed, work, crs, declared)
-            if head_v is None:
-                skipped += 1
+            try:
+                head_v = _validate_ids(head_bytes, changed, work, crs, declared)
+                if head_v is None:
+                    skipped += 1
+                    continue
+                # the base's state of the buildings it has; not judged there -> the file is not judged (D-c4)
+                in_base = changed & set(old_map)
+                base_v = _validate_ids(base_bytes, in_base, work, crs, declared) if in_base else {}
+            except Unjudged as why:
+                unjudged.append({"file": rel, "ids": sorted(changed), "why": str(why)})
                 continue
-            # the base's state of the buildings it has; undecidable there -> the file is undecidable (D-c4)
-            in_base = changed & set(old_map)
-            base_v = _validate_ids(base_bytes, in_base, work, crs, declared) if in_base else {}
             if base_v is None:
                 skipped += 1
                 continue
             checked += len(head_v)
             regressions.extend(find_regressions(head_v, base_v, rel))
-    return {"regressions": regressions, "checked": checked, "skipped": skipped}
+    return {"regressions": regressions, "checked": checked, "skipped": skipped,
+            "unjudged": unjudged}
+
+
+def unjudged_line(where: str, ids: list, why: str) -> str:
+    """The sentence for buildings that could not be judged: where, the buildings (the first five) and why."""
+    more = f" and {len(ids) - 5} more" if len(ids) > 5 else ""
+    return f"The geometry check could not judge {where} ({', '.join(ids[:5])}{more}): {why}"
 
 
 def find_regressions(head_v: dict, base_v: dict, rel: str) -> list:
@@ -328,7 +359,10 @@ def _local_files(paths: list, work: Path, src_crs: Optional[str] = None, declare
     for p in paths:
         b = Path(p).read_bytes()
         ids = set(load_buildings(b))
-        v = _validate_ids(b, ids, work, src_crs, declared)
+        try:
+            v = _validate_ids(b, ids, work, src_crs, declared)
+        except Unjudged as why:
+            per_file.append((p, None, unjudged_line(str(p), sorted(ids), str(why)))); continue
         if v is None:
             per_file.append((p, None, None)); continue
         inv = [(k, x["codes"]) for k, x in v.items() if not x["valid"]]
@@ -361,6 +395,10 @@ def main(argv: Optional[list] = None) -> int:
         gml_files = changed_list(args.file_list)
         result = gate_ci(args.repo, args.base_sha, args.head_sha, gml_files, args.crs)   # D-c8: --crs counts in CI too
         sys.stdout.write(render(result))
+        for u in result["unjudged"]:   # an annotation: what the row's findings are read from (judge_change.ANNOTATION)
+            sys.stderr.write("::error::" + unjudged_line(u["file"], u["ids"], u["why"]) + "\n")
+        if result["unjudged"]:
+            return 2   # the gate could not judge: not a pass, an error row (S17)
         return 1 if (args.enforce and result["regressions"]) else 0
 
     if args.files:
@@ -368,11 +406,13 @@ def main(argv: Optional[list] = None) -> int:
             res = _local_files(args.files, Path(td), args.crs, _city_crs(args.repo))
         for path, n, inv in res["per_file"]:
             if n is None:
-                print(f"{path}: Skipped (extraction/tool unavailable)"); continue
+                print(inv or f"{path}: Skipped (no building to judge)"); continue
             print(f"{path}: {n} buildings · {len(inv)} invalid")
             for k, codes in inv[:20]:
                 print(f"    - {k}: {' · '.join(codes)}")
         print(f"### Total: {res['total']} buildings · {res['invalid']} invalid")
+        if any(n is None and inv for _, n, inv in res["per_file"]):
+            return 2
         return 1 if (args.enforce and res["invalid"]) else 0
 
     p.error("Specify .gml or --file-list (CI).")

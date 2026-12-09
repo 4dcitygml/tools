@@ -420,12 +420,17 @@ class Session:
         return (login, upstream) if login and upstream else None
 
     def net_git_args(self) -> list:
-        """git arguments for a network command as the city's account (or anonymously)."""
+        """git arguments for a network command with the city's account at hand (none: anonymous). git asks a
+        credential helper only when the server asks, so a public city never receives the account's credentials;
+        a private city needs them to be read."""
         return runtime.git_args(net=True, store=accounts.store_for(self.login))
 
     def account_changed(self) -> None:
-        """The account was chosen or dropped: what GitHub said about reaching the city is stale."""
+        """The account was chosen or dropped: what GitHub said about reaching the city is stale, and an account chosen
+        after the start's sync sends what the computer has still to send for it."""
         self.access.clear()
+        if self.hub is not None and self.sync is not None and self.sync.done.is_set():
+            self.hub.send_orders()
 
     # ---- the clone ----
     def open_clone(self, root, *, sync: bool = False) -> "Hub":
@@ -461,12 +466,14 @@ class Session:
         self.updates.check_async()
 
     def _city_synced(self, state: dict) -> None:
-        """After the sync: judge min_hub on the synced config."""
+        """After the sync: judge min_hub on the synced config, and send what this computer has still to send (with an
+        account; without one, the choice of the account does it: account_changed)."""
         hub = self.hub
         if hub is None:
             return
         self.updates.set_min_hub(hub.root, final=True)
         hub.warm()
+        hub.send_orders()
 
     def start(self, root, city: "str | None", *, sync: bool = True) -> None:
         """What main() knows: the city the launcher asked for and the clone found for it (or None)."""
@@ -478,16 +485,27 @@ class Session:
     def try_activate(self) -> None:
         """After the setup screen's clone finished: serve it (the screen keeps polling until then).
         The first clone of a session is handled like a clone found at start: the version check
-        and min_hub run, and polls arriving together open it once."""
+        and min_hub run, and polls arriving together open it once. A clone that cannot be opened says so on
+        the screen's last step (the clone stays done, with the error), and is not opened again at each poll."""
         st = self.setup
         with self._activate_lock:
-            if self.hub is not None or not st.done or st.dest is None:
+            if self.hub is not None or not st.done or st.dest is None or st.error:
                 return
-            if runtime.has_building_data(Path(st.dest)):
+            if not runtime.has_building_data(Path(st.dest)):
+                st.done = False
+                st.error = tr("hub.err_clone_no_bldg")
+                return
+            try:
                 self.open_clone(st.dest, sync=True)
-                return
-            st.done = False
-            st.error = tr("hub.err_clone_no_bldg")
+            except Exception as e:  # noqa: BLE001 - shown on the screen; the status poll goes on answering
+                self.hub = None
+                st.error = f"{type(e).__name__}: {e}"
+
+    def open_again(self) -> None:
+        """The button of that last step: the same folder is opened once more at the next poll (nothing is received again)."""
+        with self._activate_lock:
+            if self.hub is None and self.setup.done:
+                self.setup.error = None
 
     def default_dest(self) -> str:
         """Clone destination (decided without asking). Named after the city so several

@@ -24,8 +24,8 @@ from unittest.mock import Mock, patch
 
 from tests.machine import require
 from tests.repos import GitRepo, git
-from tests.support import (MUNICH, EnglishEnv, TempHome, accounts, catalog_file, fake_git, kit_fake, load_app,
-                           reset_git, runtime)
+from tests.support import (MUNICH, EnglishEnv, TempHome, accounts, catalog_file, fake_git, i18n_loader, kit_fake,
+                           load_app, reset_git, runtime)
 import dialects
 
 PLATEAU_NOT_SOURCES = dialects.dialect("plateau").sources.not_sources   # 898 unknown, 999 not created
@@ -128,7 +128,10 @@ class TestSetupHtml(unittest.TestCase):
     def test_clone_steps_explain_waiting_and_safe_retry(self):
         h = seen(setup_html())
         self.assertNotIn("Creating (up to 1 minute)", h)   # the copy on GitHub (v2) is gone
-        self.assertIn("Received so far: <b>{received}</b>", h)   # git's own count, not a size said in advance (#58)
+        self.assertIn("Received so far: <b>{amount}</b>", h)   # what was measured, not a size said in advance (#58)
+        for step in ("hub.setup_phase_receive", "hub.setup_phase_write", "hub.setup_phase_open"):
+            self.assertIn(f"t('{step}')", h)
+        self.assertNotIn("animation:slide", h)               # no bar that moves by itself: it would hide a real stop
         self.assertNotIn("several GB", h)
         self.assertIn("Import again to an empty location", h)
         self.assertIn("The partial data is kept, not deleted", h)
@@ -208,16 +211,15 @@ console.log(JSON.stringify({
   returned: row({status: 'returned', next: 'again', reason: 'a reason', open: null}),
   closed: row({status: 'closed', next: 'again', reason: 'the fixed line', open: {url: '/tex/', tile: 'T', bid: 'B', copy: 'c1'}}),
   stalled: row({status: 'stalled', next: 'again', open: null}),
-  unsent: row({number: null, url: null, title: 'bldg-2 53394611', status: 'may_not_have_arrived', next: 'again', open: {url: '/attr/', tile: 'T', bid: 'B', copy: 'c2'}}),
-  stopped: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: null}),
-  stoppedHere: row({number: null, url: null, status: 'nothing_sent', next: 'again', open: {url: '/attr/', tile: 'T', bid: 'B', copy: 'c3'}}),
+  ordered: row({number: null, url: null, status: 'order', next: 'wait', open: null}),
   issue: rows([{number: 5, title: 'Q', url: 'u', updated: 'x', state: 'open', comments: 2}], 'issue')}));""")
         run = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         out = json.loads(run.stdout.strip().splitlines()[-1])
-        self.assertNotIn("<button", "".join(out[name] for name in ("waiting", "merged", "public", "returned", "stalled", "stopped", "issue")))
+        self.assertNotIn("<button", "".join(out[name] for name in ("waiting", "merged", "public", "returned", "stalled", "ordered", "issue")))
         self.assertIn('href="https://example.invalid/c/issues/4"', out["waiting"])
-        for name, pill in (("waiting", "wait"), ("public", "wait"), ("merged", "done"), ("failed", "again"), ("returned", "again"), ("closed", "again"), ("stalled", "again"), ("unsent", "again"), ("stopped", "again")):
+        for name, pill in (("waiting", "wait"), ("public", "wait"), ("merged", "done"), ("failed", "again"), ("returned", "again"), ("closed", "again"), ("stalled", "again"),
+                           ("ordered", "wait")):
             self.assertIn(f'class="pill {pill}">hub.pill_{pill}|', out[name], name)       # three pills, by what the kit says comes next
         self.assertIn("hub.line_merged|", out["merged"])                                  # and one line that says which case
         self.assertIn('href="https://example.invalid/c/pull/9"', out["merged"])
@@ -229,29 +231,33 @@ console.log(JSON.stringify({
         # "Open again" opens the editor on the copy: the editor's page, the building and the copy are on the button
         self.assertIn('<button class="again" data-url="/attr/" data-tile="53394611" data-bid="bldg-1" data-copy="c0ffee">hub.proposal_again|Open again</button>', out["failed"])
         self.assertIn('data-url="/tex/"', out["closed"])
-        self.assertNotIn("hub.line_not_kept", out["failed"] + out["closed"] + out["unsent"])            # a copy that opens says nothing of "not kept"
+        self.assertNotIn("hub.line_not_kept", out["failed"] + out["closed"])   # a copy that opens says nothing of "not kept"
         self.assertIn("hub.line_not_kept|", out["returned"] + out["stalled"])                           # one this computer cannot open says so, and offers nothing
-        self.assertIn("hub.line_may_not_have_arrived|", out["unsent"])                                  # a copy without a row: listed at once
-        self.assertIn("hub.line_not_kept|", out["stopped"])
-        self.assertIn("hub.line_nothing_sent|", out["stoppedHere"])                                      # one that opens says what happened
-        self.assertNotIn("hub.line_nothing_sent", out["stopped"])                                       # a copy that cannot be opened is not invited to open
-        self.assertIn('<span class="num"></span>', out["unsent"] + out["stopped"])                      # it has no number and no link
-        self.assertNotIn("<a href", out["stopped"])
+        # what this computer has still to send: one line, no number, no link and nothing to press
+        self.assertEqual(out["ordered"].count('<div class="line">'), 1)
+        self.assertIn('<div class="line">hub.line_order|Not on GitHub yet: the hub sends it.', out["ordered"])
+        self.assertIn('<span class="num"></span>', out["ordered"])
+        self.assertNotIn("<a href", out["ordered"])
         self.assertIn('<div class="line">hub.line_closed|It was not taken up. Send the proposal again.</div>', out["closed"])      # a closed one shows the translated line, not the kit's English reason
         self.assertIn("hub.reply_yes|", out["issue"])
 
     def test_the_proposers_words_name_no_github_mechanics(self):
         # a proposer is told "proposal", never the mechanics; GitHub is named only as the place of the link
-        banned = re.compile(r"pull request|\bPR\b|\bissue|\bfork|\bpush|\bbranch|\bcommit|Pull Request|ブランチ|プッシュ"
-                            r"|Branch|Commit|Fork|Zweig|Ticket", re.IGNORECASE)
+        # the Japanese words for these mechanics are the catalogs' own: the branch row of the hub's status, and the
+        # katakana words of the checks' closing line (pull request, push)
+        ja_words = [catalog_file("hub", "ja")["hub.stat_branch"]] + re.findall("[\u30a0-\u30ff]+", catalog_file("ci", "ja")["ci.resubmit_outro"])
+        banned = re.compile(r"pull request|\bPR\b|\bissue|\bfork|\bpush|\bbranch|\bcommit|Pull Request|"
+                            + "|".join(map(re.escape, ja_words))
+                            + r"|Branch|Commit|Fork|Zweig|Ticket", re.IGNORECASE)
         for lang in ("en", "ja", "de"):
             catalog = catalog_file("hub", lang)
-            for key in ("hub.pill_wait", "hub.pill_again", "hub.pill_done", "hub.line_sending", "hub.line_checking", "hub.line_screening", "hub.line_public",
+            for key in ("hub.pill_wait", "hub.pill_again", "hub.pill_done", "hub.line_checking", "hub.line_screening", "hub.line_public",
                         "hub.line_merged", "hub.line_stalled", "hub.line_failed", "hub.line_returned", "hub.line_closed", "hub.proposal_copy", "hub.proposal_result",
-                        "hub.proposal_again", "hub.line_nothing_sent", "hub.line_may_not_have_arrived", "hub.line_not_kept"):
+                        "hub.proposal_again", "hub.line_order", "hub.line_not_kept"):
                 with self.subTest(lang=lang, key=key):
                     self.assertIsNone(banned.search(catalog[key]))
-            for key in ("hub.retry_ci", "hub.retry_confirm", "hub.retry_requesting", "hub.retry_accepted",
+            for key in ("hub.line_sending", "hub.line_nothing_sent", "hub.line_may_not_have_arrived",      # no row says them any more
+                        "hub.retry_ci", "hub.retry_confirm", "hub.retry_requesting", "hub.retry_accepted",
                         "hub.retry_accepted_toast", "hub.retry_failed_prefix", "hub.checks_fix_label", "hub.checks_own_fix_label"):
                 self.assertNotIn(key, catalog)
 
@@ -305,7 +311,7 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
 
     def test_each_state_shows_one_next_action(self):
         self.assertIn("Next: click a value on the right that you want to change", self.html)
-        self.assertIn('Next: press "Send changes" at the bottom right', self.html)
+        self.assertIn('Next: press "Send proposal" at the bottom right', self.html)
 
     def test_sending_uses_beginner_language(self):
         self.assertIn("Send your proposal to the city", self.html)
@@ -343,7 +349,7 @@ class TestAttributeEditorFirstUse(unittest.TestCase):
         self.assertIn("/api/send-preview", self.html)
         self.assertNotIn("automaticSummary", self.html)
         self.assertIn("editor.pr_lang_note", self.html)  # repo-language mismatch note
-        self.assertIn("Reason and supporting evidence (required)", self.html)
+        self.assertIn("Reason and evidence (required)", self.html)
 
 
 class TestOneDistribution(unittest.TestCase):
@@ -445,13 +451,13 @@ class TestAttributeEditorSourceAndProposalText(_EnglishEnv):
             "index": 0,
             "old": "2",
             "new": "3",
-            "label": "地上階数",
+            "label": "Floors above ground",
         }]
-        self.codes = {"201": "都市計画基礎調査", "801": "現地調査",
-                      "898": "不明", "999": "未作成"}
+        self.codes = {"201": "Planning survey", "801": "Field survey",
+                      "898": "Unknown", "999": "Not created"}
 
     def test_server_rejects_value_change_without_source(self):
-        with self.assertRaisesRegex(ValueError, "地上階数"):
+        with self.assertRaisesRegex(ValueError, "Floors above ground"):
             attr.validate_source_selections(self.changes, [], self.codes)
 
     def test_server_rejects_unknown_and_uncreated_as_new_evidence(self):
@@ -471,7 +477,7 @@ class TestAttributeEditorSourceAndProposalText(_EnglishEnv):
         )
         self.assertEqual(
             selected["storeysAboveGround#0"],
-            {"code": "801", "label": "現地調査"},
+            {"code": "801", "label": "Field survey"},
         )
 
     def test_proposal_text_is_plain_english_and_includes_source_column(self):
@@ -479,13 +485,13 @@ class TestAttributeEditorSourceAndProposalText(_EnglishEnv):
             "13101-bldg-1",
             "bldg-1",
             self.changes,
-            {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}},
+            {"storeysAboveGround#0": {"code": "801", "label": "Field survey"}},
         )
-        reason = attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}}, [], "写真: https://example.test/evidence")
-        self.assertEqual(reason, 'Checked "現地調査" and corrected "Storeys Above Ground" to "3".\n\n写真: https://example.test/evidence')
+        reason = attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "Field survey"}}, [], "Photo: https://example.test/evidence")
+        self.assertEqual(reason, 'Checked "Field survey" and corrected "Storeys Above Ground" to "3".\n\nPhoto: https://example.test/evidence')
         self.assertNotIn("Checked", body)             # the sentence stands once, in the reason
         self.assertIn("| Item | Before | After | Confirmed source |", body)
-        self.assertIn("現地調査 (801)", body)
+        self.assertIn("Field survey (801)", body)
         self.assertNotIn("storeysAboveGround", body)
         self.assertNotIn("<!--sec:reason-->", body)   # the reason is a field of the proposal: the kit writes its section
 
@@ -498,26 +504,28 @@ class TestAttributeEditorSourceAndProposalText(_EnglishEnv):
             "13101-bldg-1",
             "bldg-1",
             self.changes,
-            {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}},
+            {"storeysAboveGround#0": {"code": "801", "label": "Field survey"}},
             lang="ja",
         )
-        self.assertEqual(attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "現地調査"}}, [], "", "ja"),
-                         "「現地調査」を確認し、「地上階数」を「3」へ修正しました。")
-        self.assertIn("| 項目 | 変更前 | 変更後 | 確認した出典 |", body)
-        self.assertIn("現地調査（801）", body)
+        ja = catalog_file("attr_editor", "ja")
+        self.assertEqual(attr.reason_text(self.changes, {"storeysAboveGround#0": {"code": "801", "label": "Field survey"}}, [], "", "ja"),
+                         i18n_loader.translate("attr_editor", "proposal.corrected_one", lang="ja", source="Field survey",
+                                               label=ja["label.storeysAboveGround"], new="3"))
+        self.assertIn(ja["proposal.details_columns"], body)
+        self.assertIn(i18n_loader.translate("attr_editor", "proposal.source_cell", lang="ja", label="Field survey", code="801"), body)
         self.assertNotIn("(please fill in)", body)   # no placeholder is written: the editors refuse an empty reason before they send
 
     def test_proposal_text_groups_multiple_changes_using_same_source(self):
         changes = self.changes + [{
             "key": "usage#0", "tag": "usage", "index": 0,
-            "old": "401", "new": "402", "label": "用途",
+            "old": "401", "new": "402", "label": "Usage",
         }]
         sources = {
-            "storeysAboveGround#0": {"code": "201", "label": "都市計画基礎調査"},
-            "usage#0": {"code": "201", "label": "都市計画基礎調査"},
+            "storeysAboveGround#0": {"code": "201", "label": "Planning survey"},
+            "usage#0": {"code": "201", "label": "Planning survey"},
         }
         body = attr.reason_text(changes, sources, [], "")
-        self.assertEqual(body.count('Checked "都市計画基礎調査"'), 1)
+        self.assertEqual(body.count('Checked "Planning survey"'), 1)
         self.assertIn("corrected the following:", body)
 
     def test_selected_source_is_synced_to_building_source_list(self):
@@ -558,12 +566,14 @@ class TestAttributeEditorSourceAndProposalText(_EnglishEnv):
 
 
 class TestBothEditorsSendOneWay(unittest.TestCase):
-    def test_a_failed_send_is_retryable_in_both_editors(self):
-        # S10: both editors send through the attribute editor's send_proposal
+    def test_both_editors_make_their_order_and_wake_the_one_sender(self):
+        # S10: both editors send through the attribute editor's send_proposal, which makes the order, wakes the sender and reaches GitHub nowhere
         attr_src = (REPO_ROOT / "tools" / "attr_editor" / "app.py").read_text(encoding="utf-8")
-        send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def send(")]
-        self.assertIn("Your edits remain on this screen", seen(send))
-        self.assertNotIn('"branch", "-D"', send)          # the branch is the proposal's copy: it stays after any send (BC6)
+        send = attr_src[attr_src.index("    def send_proposal("):attr_src.index("    def _proposal(")]
+        self.assertIn("self.ordered()", send)
+        self.assertNotIn("kit_send", send)
+        self.assertNotIn("keep_awake", send)
+        self.assertNotIn('"branch", "-D"', attr_src)      # a branch that orders nothing any more is moved, never deleted with its commit (BC6)
 
 
 class TestAttributeEditorPretest(_EnglishEnv):
@@ -579,7 +589,7 @@ class TestAttributeEditorPretest(_EnglishEnv):
         (codelists / "DataQualityAttribute_thematicSrcDesc.xml").write_text(
             '<gml:Dictionary xmlns:gml="http://www.opengis.net/gml">'
             '<gml:dictionaryEntry><gml:Definition>'
-            '<gml:name>801</gml:name><gml:description>現地調査</gml:description>'
+            '<gml:name>801</gml:name><gml:description>Field survey</gml:description>'
             '</gml:Definition></gml:dictionaryEntry></gml:Dictionary>',
             encoding="utf-8",
         )
@@ -677,9 +687,10 @@ class TestAttrServerMessagesJapanese(_EnglishEnv):
         os.environ["CITYGML_LANG"] = "ja"
         self.changes = [{
             "key": "storeysAboveGround#0", "tag": "storeysAboveGround",
-            "index": 0, "old": "2", "new": "3", "label": "地上階数",
+            "index": 0, "old": "2", "new": "3", "label": "Floors above ground",
         }]
-        self.codes = {"801": "現地調査", "898": "不明", "999": "未作成"}
+        self.codes = {"801": "Field survey", "898": "Unknown", "999": "Not created"}
+        self.ja = catalog_file("attr_editor", "ja")
 
     def test_unknown_code_message_matches_legacy_japanese(self):
         with self.assertRaises(ValueError) as ctx:
@@ -690,7 +701,7 @@ class TestAttrServerMessagesJapanese(_EnglishEnv):
             )
         self.assertEqual(
             str(ctx.exception),
-            "「不明」または「未作成」は、変更した属性の出典には選べません",
+            self.ja["editor.err_source_unknown_code"],
         )
 
     def test_missing_source_message_matches_legacy_japanese(self):
@@ -698,7 +709,7 @@ class TestAttrServerMessagesJapanese(_EnglishEnv):
             attr.validate_source_selections(self.changes, [], self.codes)
         self.assertEqual(
             str(ctx.exception),
-            "変更した属性の出典を選んでください：地上階数",
+            self.ja["editor.err_source_missing"].replace("{list}", "Floors above ground"),
         )
 
     def test_pretest_note_matches_legacy_japanese(self):
@@ -706,7 +717,7 @@ class TestAttrServerMessagesJapanese(_EnglishEnv):
             attr.tr("editor.pretest_server_note",
                     "Detailed schema checks and more run again in the automated"
                     " checks after you send"),
-            "詳細なスキーマチェックなどは送信後の自動チェックでもう一度確認します",
+            self.ja["editor.pretest_server_note"],
         )
 
 
@@ -719,15 +730,15 @@ class TestTexServerMessagesJapanese(_EnglishEnv):
 
     def test_server_messages_match_legacy_japanese(self):
         self.assertEqual(
-            tex.attr.tr("editor.err_push_failed",   # the shared send (S10) speaks from the attribute catalog
-                   "Could not send to GitHub; nothing was sent. Your edits remain on this screen. Send again in a moment; if it keeps failing, tell the city. (Detail: {stderr})",
-                   stderr="x"),
-            "GitHub へ送信できませんでした。何も送られていません。編集内容はこの画面に残っています。しばらくしてからもう一度送ってください。続くときは都市に知らせてください。（詳細：x）",
+            tex.attr.tr("editor.err_too_large",   # the shared send (S10) speaks from the attribute catalog
+                   "This proposal is too large to send ({size} KB; at most {limit} KB can be sent).",
+                   size=600, limit=480),
+            catalog_file("attr_editor", "ja")["editor.err_too_large"].replace("{size}", "600").replace("{limit}", "480"),
         )
         # list values in params are filled with the same repr as the original f-string
         self.assertEqual(
             tex.tr("tex.err_unknown_imageuri", "This imageURI does not exist in this tile: {orig}", orig=["b1"]),
-            "このタイルに存在しない imageURI です：['b1']",
+            catalog_file("tex_editor", "ja")["tex.err_unknown_imageuri"].replace("{orig}", "['b1']"),
         )
 
 
@@ -1184,7 +1195,8 @@ class TestSetupConsole(_EnglishEnv):
         self.assertIn("closing it stops the tools", text)
         self.assertIn("citygml-tools/citygml.sh 4dcitygml/sample-munich-station", text)   # the real way back (#59)
         self.assertNotIn("launcher file", text)
-        self.assertNotIn("クローンが見つかりません", text)
+        for key in ("hub.console_setup_running", "hub.console_saved_auth", "hub.console_follow_browser"):
+            self.assertNotIn(catalog_file("hub", "ja")[key], text)   # an English console shows no Japanese line
 
     def test_every_start_says_the_window_must_stay_open(self):
         # #57: a normal start printed only the address, and a person closed the window
@@ -1202,9 +1214,9 @@ class TestSetupConsole(_EnglishEnv):
         # Regression: with CITYGML_LANG=ja the original Japanese terminal guidance is returned
         os.environ["CITYGML_LANG"] = "ja"
         text = "\n".join(hub.console_messages(MUNICH, True, True))
-        self.assertIn("状態：初回セットアップ中（正常です。停止していません）", text)
-        self.assertIn("この都市に記録されたアカウントを使います。アカウント画面は省略されることがあります", text)
-        self.assertIn("ブラウザの案内を進めてください", text)
+        ja = catalog_file("hub", "ja")
+        for key in ("hub.console_setup_running", "hub.console_saved_auth", "hub.console_follow_browser"):
+            self.assertIn(ja[key], text)
 
 
 class TestDest(unittest.TestCase):
@@ -1217,15 +1229,42 @@ class TestDest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d) / "CityGML Data"
             base.mkdir()
-            (base / "途中データ").write_text("keep", encoding="utf-8")
+            (base / "Teildaten-Grünfläche").write_text("keep", encoding="utf-8")
             self.assertEqual(hub.session.next_available_dest(base), Path(d) / "CityGML Data2")
-            self.assertTrue((base / "途中データ").is_file())
+            self.assertTrue((base / "Teildaten-Grünfläche").is_file())
 
     def test_file_at_default_path_is_also_avoided(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d) / "CityGML Data"
             base.write_text("do not overwrite", encoding="utf-8")
             self.assertEqual(hub.session.next_available_dest(base), Path(d) / "CityGML Data2")
+
+
+class TestOpeningTheClone(unittest.TestCase):
+    def finished(self, d, has_data: bool, opening):
+        """The clone job's state after the setup screen's clone into `d` ended and two status polls tried to open it."""
+        session = hub.Session()
+        session.setup.done, session.setup.dest = True, d
+        with patch.object(hub.session.runtime, "has_building_data", return_value=has_data), \
+             patch.object(session, "open_clone", side_effect=opening) as opened:
+            session.try_activate()
+            session.try_activate()
+        return session, session.setup.state(), opened.call_count
+
+    def test_a_clone_that_cannot_be_opened_says_so_at_the_last_step_and_is_tried_once(self):
+        with TempHome(), tempfile.TemporaryDirectory() as d:
+            session, clone, opened = self.finished(d, True, RuntimeError("the city data is not readable"))
+        self.assertEqual((clone["done"], clone["error"], clone["progress"]),
+                         (True, "RuntimeError: the city data is not readable", {"step": 3}))
+        self.assertEqual((opened, session.hub), (1, None))
+
+    def test_a_clone_without_building_data_is_the_retry_screen_and_its_folder_stays(self):
+        with TempHome(), tempfile.TemporaryDirectory() as d:
+            (Path(d) / "4dcitygml.json").write_text("{}", encoding="utf-8")
+            session, clone, opened = self.finished(d, False, None)
+            kept = (Path(d) / "4dcitygml.json").is_file()
+        self.assertEqual((clone["done"], clone["progress"], opened, kept), (False, None, 0, True))
+        self.assertIn("no building data", clone["error"])
 
 
 class TestGitConfig(unittest.TestCase):
@@ -1291,8 +1330,13 @@ class TestContributions(_EnglishEnv):
         self.asked = []
         plain = self.gh.call
         self.gh.call = lambda path, *rest: (self.asked.append(path), plain(path, *rest))[1]
-        self.hub_obj.kit_github = client
-        self.hub_obj._kept_copies = lambda nwo: []      # the copies of this computer's own files are not read here
+        self.hub_obj.kit_github = self._client = client
+        self.hub_obj._orders = lambda: []               # this folder is no clone of a city: what waits to be sent is written by each test
+        self.kept = {}                                  # the copies of this computer (attr_editor/copies.py), by commit
+        self._read_copies = hub.copies.read
+        kept = patch.object(hub.copies, "read", lambda nwo: dict(self.kept))
+        kept.start()
+        self.addCleanup(kept.stop)
 
     def tearDown(self):
         hub.SESSION.account = self._auth
@@ -1304,12 +1348,19 @@ class TestContributions(_EnglishEnv):
         assert status in (200, 201), data
         return data
 
-    def _proposal(self, title):
-        """An issue as the kit sends it: opened with the mark, then its data out of sight."""
+    def _proposal(self, title, head=None):
+        """A whole proposal, sent as the kit sends it (proposal_sender.post): opened with the mark, then its data in and out of sight."""
+        import hashlib
         from interfaces import handover_issue
-        made = self._write("tok", "/issues", {"title": title, "body": "about\n\n" + handover_issue.MARK + "\n"})
-        self._write("tok", f"/issues/{made['number']}", {"body": "about\n\n" + handover_issue.PLACEHOLDER}, "PATCH")
-        return made["number"]
+        from proposer import proposal_sender
+        cargo = title.encode()
+        said = handover_issue.words(title, "about", "a reason", ("T", hashlib.sha1(cargo).hexdigest()[:8]))
+        return proposal_sender.post(self._client("tok"), self.CITY, said, cargo, head or hashlib.sha1(cargo).hexdigest(), sleep=lambda _s: None)
+
+    def _cut(self, title):
+        """What a send that was cut leaves: an issue opened as a proposal whose data never came."""
+        from interfaces import handover_issue
+        return self._write("tok", "/issues", {"title": title, "body": "about\n\n" + handover_issue.MARK + "\n"})["number"]
 
     def _published(self, number, head):
         """The city's pull request for a proposal (handover_pull_request), opened by one of its people."""
@@ -1330,7 +1381,8 @@ class TestContributions(_EnglishEnv):
     def _result(self, number, head, found=None):
         """The run's result on a proposal's issue, written as the Actions bot writes it."""
         from interfaces import handover_run
-        self._write("bot-token", f"/issues/{number}/comments", {"body": handover_run.comment(head if len(head) == 40 else head * 40, "b" * 40, found)})
+        from workflow import issue_run
+        self._write("bot-token", f"/issues/{number}/comments", {"body": handover_run.comment(head if len(head) == 40 else head * 40, "b" * 40, found, issue_run._of_a_proposal)})
 
     def test_the_titles_of_the_list_are_shown_as_a_sender_s_words_are_shown(self):
         hub.SESSION.account = _FakeAuth(token="tok", login="tester")
@@ -1376,51 +1428,136 @@ class TestContributions(_EnglishEnv):
         self.assertTrue(rows[old]["url"].endswith(f"/pull/{old}") and rows[old]["issue"] is None)    # one made before proposals came as issues
         self.assertTrue(all(key not in row for row in rows.values() for key in ("checkStatus", "checks", "reacted", "pull")))
         # to be sent again: no copy is kept here, so nothing opens (the row says so); the rest is not to be sent again
-        self.assertTrue(all(rows[number]["copy"] is None and rows[number]["open"] is None for number in rows))
+        self.assertTrue(all(rows[number]["open"] is None for number in rows))
         self.assertEqual([i["number"] for i in r["issues"]], [opinion])
         self.assertEqual((r["merged"], r["badge"]), (2, hub.badge_for(2)))  # whoever opened the pull request
         self.assertEqual(len(self.asked), 3)                                 # two searches and one read of who may write (asked once for the one login), and nothing of the city's copies
 
-    def test_a_proposal_to_be_sent_again_opens_on_its_copy_and_a_copy_without_a_row_is_listed(self):
-        # the copies this computer kept (one per send): a row is matched to its copy by receipt, then by the commit the checks judged;
-        # a copy no row has is listed at once; a copy a later copy names leaves the list with its row
+    def test_a_proposal_to_be_sent_again_opens_on_the_copy_of_its_commit(self):
+        # a row is matched to the copy this computer kept by the issue's own commit, the one that was sent and that the checks judged
         hub.SESSION.account = _FakeAuth(token="tok", login="tester")
-        failed, replaced = self._proposal("failed"), self._proposal("replaced")
+        failed = self._proposal("failed", head="f" * 40)
         self._result(failed, "f", [("CityGML format", True, ["x"])])
-        self._result(replaced, "e", [("CityGML format", True, ["x"])])
-        copies = [{"commit": "f" * 40, "time": "2026-11-29T09:00:00+00:00", "kind": "attribute", "tile": "T1", "building": "G1"},          # matched by commit
-                  {"commit": "1" * 40, "time": "2026-11-29T09:10:00+00:00", "kind": "texture", "tile": "T2", "building": "G2", "receipt": replaced},
-                  {"commit": "2" * 40, "time": "2026-11-29T09:20:00+00:00", "kind": "attribute", "tile": "T3", "building": "G3", "earlier": "1" * 40, "receipt": 77},   # arrived (a receipt), so it takes its place
-                  {"commit": "3" * 40, "time": "2026-11-29T09:30:00+00:00", "kind": "attribute", "tile": "T4", "building": "G4", "stopped": True}]
-        self.hub_obj._kept_copies = lambda nwo: copies
+        self.kept = {"f" * 40: {"time": "2026-11-29T09:00:00+00:00", "kind": "attribute", "tile": "T1", "building": "G1"},
+                     "1" * 40: {"time": "2026-11-29T09:10:00+00:00", "kind": "attribute", "tile": "T2", "building": "G2"}}      # a copy no row names: not listed
         rows = self.hub_obj._fetch_contributions()["proposals"]
-        by = {p["number"]: p for p in rows}
-        self.assertEqual(by[failed]["open"], {"url": "/attr/", "tile": "T1", "bid": "G1", "copy": "f" * 40})
-        self.assertNotIn(replaced, by)                                                  # a later copy names the copy of this row
-        self.assertEqual([(p["status"], p["number"], p["next"], p["title"]) for p in rows if p["number"] is None],
-                         [("nothing_sent", None, "again", "G4 T4")])                      # the copy with a receipt but no row is not told here
-        self.assertEqual([p["open"]["copy"] for p in rows if p["number"] is None], ["3" * 40])
-        self.assertEqual([p["updated"] for p in rows], sorted((p["updated"] for p in rows), reverse=True))
+        self.assertEqual([(p["number"], p["open"]) for p in rows], [(failed, {"url": "/attr/", "tile": "T1", "bid": "G1", "copy": "f" * 40})])
         # a texture copy opens only where this clone still holds its commit (the editor reads the sent images from it)
-        self.hub_obj._kept_copies = lambda nwo: [{**copies[1], "receipt": failed}]
-        opens = lambda: next(p for p in self.hub_obj._fetch_contributions()["proposals"] if p["number"] == failed)["open"]      # noqa: E731
-        self.assertIsNone(opens())                                                              # a folder that is no clone
+        self.kept = {"f" * 40: {"kind": "texture", "tile": "T2", "building": "G2"}}
+        self.assertIsNone(self.hub_obj._fetch_contributions()["proposals"][0]["open"])          # a folder that is no clone
         put = lambda *args, data=None: git(self._clone.name, *args, input=data)   # noqa: E731
         put("init", "-q")
         who = "A <1+a@users.noreply.github.com> 1764288000 +0000"
         held = put("hash-object", "-t", "commit", "-w", "--stdin", data=f"tree {put('mktree', data='')}\nauthor {who}\ncommitter {who}\n\nUpdate\n")
-        self.hub_obj._kept_copies = lambda nwo: [{**copies[1], "receipt": failed, "commit": held}]
-        self.assertEqual(opens(), {"url": "/tex/", "tile": "T2", "bid": "G2", "copy": held})
+        self.assertEqual(self.hub_obj._opening(held, {"kind": "texture", "tile": "T2", "building": "G2"}),
+                         {"url": "/tex/", "tile": "T2", "bid": "G2", "copy": held})
+
+    def _order(self, commit, **copy):
+        copy = {"kind": "attribute", "tile": "T1", "building": "G1", "title": f"Update {commit[0]}", "time": "2026-11-29T09:00:00+00:00",
+                "login": "tester", **copy}
+        self.kept[commit] = copy
+        return {"commit": commit, "branch": f"edit/{commit[0]}", "copy": copy}
+
+    def _order_rows(self):
+        return [(p["status"], p["next"], p["title"], p["open"] and p["open"]["copy"]) for p in self.hub_obj._fetch_contributions()["proposals"]
+                if p["number"] is None]
+
+    def test_what_this_computer_has_still_to_send_is_listed_with_one_line_each(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        orders = [self._order("a" * 40), self._order("b" * 40)]
+        self.hub_obj._orders = lambda: orders
+        self.assertEqual(self._order_rows(), [("order", "wait", "Update b", None), ("order", "wait", "Update a", None)])      # the latest first
+
+    def test_an_order_is_no_proposal_yet_and_has_no_number_and_no_link(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        self.hub_obj._orders = lambda: [self._order("a" * 40)]
+        (row,) = self.hub_obj._fetch_contributions()["proposals"]
+        self.assertEqual((row["receipt"], row["number"], row["url"], row["issue"]), (None, None, None, None))
+
+    def test_the_list_is_read_anew_each_time_and_keeps_nothing_of_an_order(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        orders = [self._order("a" * 40)]
+        self.hub_obj._orders = lambda: orders
+        self.assertEqual(len(self._order_rows()), 1)
+        del orders[:]                                    # its branch has left refs/heads/
+        self.assertEqual(self._order_rows(), [])
+
+    def test_an_order_whose_commit_github_holds_as_a_proposal_shows_as_that_proposal_only(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        number = self._proposal("held", head="e" * 40)
+        self._result(number, "e", [])                    # the checks answered on the commit that was sent
+        orders = [self._order("e" * 40), self._order("a" * 40)]
+        self.hub_obj._orders = lambda: orders
+        rows = self.hub_obj._fetch_contributions()["proposals"]
+        self.assertEqual([(p["number"], p.get("commit")) for p in rows if p["number"] is not None], [(number, "e" * 40)])
+        self.assertEqual([p["title"] for p in rows if p["number"] is None], ["Update a"])
+
+    def test_an_issue_that_is_not_whole_is_in_no_list(self):
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        whole, cut = self._proposal("whole"), self._cut("cut")
+        found = self.hub_obj._fetch_contributions()
+        self.assertEqual([p["number"] for p in found["proposals"]], [whole])
+        self.assertNotIn(cut, [i["number"] for i in found["issues"]])
+
+    def _woken_by_reading_the_list(self, orders: list) -> list:
+        """The wakes of the sender while the list of the account's proposals is read anew, the clone holding `orders`."""
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        woken = []
+        self.hub_obj.sender.wake = lambda: woken.append(1)
+        self.hub_obj._orders = lambda: orders
+        self.hub_obj.contributions(force=True)
+        return woken
+
+    def test_reading_the_list_wakes_the_sender_when_the_list_holds_an_order(self):
+        self.assertEqual(self._woken_by_reading_the_list([self._order("a" * 40)]), [1])
+
+    def test_reading_the_list_wakes_nobody_when_the_list_holds_no_order(self):
+        self._proposal("whole")
+        self.assertEqual(self._woken_by_reading_the_list([]), [])
+
+    def test_reading_the_list_wakes_nobody_for_an_order_whose_proposal_github_holds(self):
+        self._proposal("held", head="e" * 40)
+        self.assertEqual(self._woken_by_reading_the_list([self._order("e" * 40)]), [])
+
+    def test_the_list_answered_from_what_was_read_before_wakes_nobody(self):
+        self.assertEqual(self._woken_by_reading_the_list([self._order("a" * 40)]), [1])      # GitHub was read just now
+        woken = []
+        self.hub_obj.sender.wake = lambda: woken.append(1)
+        read = self.hub_obj._contributions.get("tester")[1]
+        self.hub_obj._contributions.set(read, 10 ** 9, key="tester")     # kept, and far from its end whatever the clock says
+        self.hub_obj._fetch_contributions = lambda: self.fail("GitHub was read again")
+        self.assertEqual([p["status"] for p in self.hub_obj.contributions()["proposals"]], ["order"])
+        self.assertEqual(woken, [])
+
+    def test_an_order_made_and_an_order_the_sender_ended_forget_the_list_that_was_read_before(self):
+        woken, ends = [], {"ended": True, "stays": False}
+        self.hub_obj.sender.wake = lambda: woken.append(1)
+        self.hub_obj.editor = lambda: type("Editor", (), {"send_order": staticmethod(lambda order: ends[order])})
+        for what, act, kept in (("an order was made", self.hub_obj._ordered, False),
+                                ("the sender ended an order", lambda: self.hub_obj._send_order("ended"), False),
+                                ("the sender left an order", lambda: self.hub_obj._send_order("stays"), True)):
+            self.hub_obj._contributions.set({"proposals": []}, 10 ** 9, key="tester")     # kept, and far from its end whatever the clock says
+            act()
+            self.assertEqual(self.hub_obj._contributions.get("tester")[0], kept, what)
+        self.assertEqual(woken, [1])                                                      # the order that was made wakes the sender, as before
+
+    def test_the_start_wakes_the_sender_only_with_an_account(self):
+        woken = []
+        self.hub_obj.sender.wake = lambda: woken.append(1)
+        hub.SESSION.account = _FakeAuth(token="")
+        self.assertFalse(self.hub_obj.send_orders())
+        hub.SESSION.account = _FakeAuth(token="tok", login="tester")
+        self.assertTrue(self.hub_obj.send_orders())
+        self.assertEqual(woken, [1])
 
     def test_the_copies_this_computer_kept_are_read_from_its_file_of_the_city(self):
         with tempfile.TemporaryDirectory() as home:
             where = Path(home) / ".citygml" / "copies"
             where.mkdir(parents=True)
-            (where / "4dcitygml__sample-munich-station.json").write_text(json.dumps({"copies": {"c" * 40: {"kind": "attribute", "receipt": 3}, "d": "broken", "--batch": {"kind": "texture"}, "e" * 39: {}, "F" * 40: {}}}), encoding="utf-8")
+            (where / "4dcitygml__sample-munich-station.json").write_text(json.dumps({"copies": {"c" * 40: {"kind": "attribute"}, "d": "broken", "--batch": {"kind": "texture"}, "e" * 39: {}, "F" * 40: {}}}), encoding="utf-8")
             with patch.object(hub.runtime, "home", lambda: Path(home)):
-                kept = lambda nwo: hub.Hub._kept_copies(self.hub_obj, nwo)      # noqa: E731  (the test's setUp stands the method in)
-                self.assertEqual(kept(self.CITY), [{"kind": "attribute", "receipt": 3, "commit": "c" * 40}])
-                self.assertEqual(kept("4dcitygml/other"), [])
+                self.assertEqual(self._read_copies(self.CITY), {"c" * 40: {"kind": "attribute"}})
+                self.assertEqual(self._read_copies("4dcitygml/other"), {})
 
     def test_a_city_that_has_not_moved_shows_the_old_pull_requests(self):
         hub.SESSION.account = _FakeAuth(token="tok", login="tester")

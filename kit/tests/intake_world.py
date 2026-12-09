@@ -46,6 +46,17 @@ class Intake(World):
         said = fmt.words(title or f"Update textures: {gid}", body, reason, ("T1", gid) if about is None else about)
         return sender.post(who, REPO, said, cargo, commit_id(cargo), sleep=self.waited.append, **more)
 
+    def cut(self, who, gid: str = "G1") -> int:
+        """The open issue a send in several parts leaves when it is cut: opened as a proposal, the first part of its data in, the rest never
+        came. About the same tile and building as `post` says for `gid`."""
+        cargo = b"cut " * 35000
+        title = f"Update textures: {gid}"
+        plan = fmt.build(fmt.words(title, TEXT, SAMPLE_REASON, ("T1", gid)), cargo, commit_id(cargo))
+        assert len(plan["texts"]) > 1, "the cargo of a cut send needs more than one text"
+        number = who.rest("POST", f"/repos/{REPO}/issues", {"title": title, "body": plan["first"]})["number"]
+        who.rest("PATCH", f"/repos/{REPO}/issues/{number}", {"body": plan["texts"][0]})
+        return number
+
     @contextlib.contextmanager
     def gate(self, got: dict):
         """The machine's part, stood in for: the commit passes; pushing makes the city branch,
@@ -58,7 +69,7 @@ class Intake(World):
         yield push, self.reviewers
 
     @contextlib.contextmanager
-    def received(self, _clone, got: dict, checks=None):
+    def received(self, _clone, got: dict, checks=None, _base: str = ""):
         """The receiving, stood in for (issue_receiving.received; no git here): the commit is the
         one the issue names, the kit refuses in it what `problems` says, and the city's checks
         judge a commit the kit does not refuse."""

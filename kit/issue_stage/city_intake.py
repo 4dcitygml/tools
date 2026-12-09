@@ -18,11 +18,11 @@ Two stages, and what is handed from one to the next:
 
     propose.py, proposal_sender.py   the proposer's side: the bundle, the issue
     issue_out_of_sight.py   the repository's workflow: nothing with image data stays in sight
-    pull_request_lock.py    the repository's workflow: a pull request's conversation is the city's people's
+    pull_request_lock.py    the repository's workflow: a pull request's conversation is the city's staff's
     issue_run.py            the repository's workflow: the run that judges a proposal on its issue
-    issue_intake.py         the city's people on GitHub: read back, OK, publish, merge, return, close, delete
-    issue_showing.py        the city's people: lines and files for a person
-    issue_screen.py         the city's people: the screen's list, one proposal and the actions (the command line uses the actions)
+    issue_intake.py         the city's staff on GitHub: read back, OK, publish, merge, return, close, delete
+    issue_showing.py        the city's staff: lines and files for a person
+    issue_screen.py         the city's staff: the screen's list, one proposal and the actions (the command line uses the actions)
     issue_receiving.py      the machine's part: take the bundle in, gather what the proposal brings
     issue_publishable.py    the machine's part: may this commit stand in the repository for ever?
     (pull request stage)    the fair copy: one check, then the merge; nothing of it is here
@@ -42,7 +42,7 @@ reader of the city's declaration (`main(reviewers=...)`, issue_receiving.REVIEWE
 started by itself, `publish` and `merge` ask for the intake's default number of people
 (`publish` also takes `--needed`). The intake's clone is a clone of the city repository
 whose `origin` the publisher may push to. Every string written to GitHub is neutral
-English, and each is fixed: none takes words that one of the city's people types.
+English, and each is fixed: none takes words that one of the city's staff types.
 """
 from __future__ import annotations
 
@@ -67,7 +67,8 @@ JUDGING = "the city's checks are judging the commit (about half a minute on a ti
 
 # ---- command line: one function a command ------------------------------------------
 def _list(_args, gh, repo, say, _sleep) -> None:
-    for line in list_lines(*intake_list(gh, repo)):
+    skipped: list = []
+    for line in list_lines(*intake_list(gh, repo, skipped=skipped), skipped):
         say(line)
 
 

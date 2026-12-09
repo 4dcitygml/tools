@@ -1,13 +1,15 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""Interface: what the city's people write back on an issue.
+"""Interface: what the city's staff write back on an issue.
 
-A decision about a proposal is a comment of one of the city's people that begins
+A decision about a proposal is a comment of one of the city's staff that begins
 "Screening:", read in its author's latest own version. The intake writes these lines;
-the proposer's side reads them to say how a submission stands. The city's people are
+the proposer's side reads them to say how a submission stands. The city's staff are
 the public members of the city's organisation and the collaborators of its repository:
-what a comment says of its writer (OF_THE_CITY), which the proposer's side reads. The
-intake counts by permission and tells one of its people whose comment does not say so.
+what a comment says of its writer (OF_THE_CITY), which the proposer's side reads when it
+may not ask more. The intake reads no such word: it counts those who may write to the
+repository, asked of GitHub for each account that wrote a decision (gh_client.of_the_city),
+and tells one of its people whose comment does not say so.
 
 This file holds nothing else and reads nothing of this work. The reasons are written
 for the public: no detail of what was seen.
@@ -28,7 +30,7 @@ RETURNED = "Screening: returned"
 RETURNED_LINE = RETURNED + " - reason: {reason}. A proposal handed back is not taken up as it is; send it again."
 SEPARATOR = "; "      # between the reasons of one return (a return may name several)
 REMOVED_LINE = "This issue will be removed - reason: {reason}."
-# A proposal that was published and then closed without being taken in is over in that form: the city's people say so
+# A proposal that was published and then closed without being taken in is over in that form: the city's staff say so
 # here, where the proposer reads, and close the issue. The line takes no words of its writer's.
 CLOSED = "Screening: closed"
 CLOSED_REASON = ("the published copy of this proposal was closed without being taken into the city's data. "

@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The city's screen page (tools/hub/city-screen.html), its script run in Node against a small DOM stand-in: a panel with
 a decision is shown only where a decision is possible (S1 the run has not passed, S2 the person's own proposal, S3 the person's OK
-is given already: one line each; S5 else: one question with two answers for each point), a stuck row says why, and what is on no
-list any more is not shown."""
+is given already: one line each; S5 else: one question with two answers for each point), one page a step with its count, the record
+only to look at, and what is on no page any more is not shown."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from tests.machine import require
 from tests.support import english_t
 
 PAGE = (Path(__file__).resolve().parent.parent / "tools" / "hub" / "city-screen.html").read_text(encoding="utf-8")
+HUB_EN = json.loads((Path(__file__).resolve().parent.parent / "tools" / "i18n" / "catalogs" / "hub" / "en.json").read_text(encoding="utf-8"))
 SCRIPT = PAGE.split("<script>")[1].split("</script>")[0]
 
 STAND_IN = r"""
@@ -30,7 +32,8 @@ global.window = {open() {}, addEventListener() {}};
 global.confirm = () => true; global.toast = m => { els.toasted = m; };
 global.esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 """ + english_t("hub") + r"""global.t = window.t;
-const row = (n, run, extra = {}) => ({number: n, title: 'T' + n, author: 'ann', kind: 'proposal', run, returned: false, over: false, looked: 1, needed: 2, stuck: '', mergeable: false, ...extra});
+const row = (n, run, extra = {}) => ({number: n, title: 'T' + n, author: 'ann', kind: 'proposal', run, returned: false, over: false, looked: 1, needed: 2,
+  progress: {success: 'passed', '': 'running', failure: 'to-fix', error: 'did-not-finish'}[run], open: true, check: '', conflict: false, unfinished: false, mergeable: false, ...extra});
 const boxes = [['personal-data', 'rp'], ['rights', 'rr'], ['target', 'rt <x>'], ['quality', 'rq']].map(([name, reason]) => ({name, text: name, reason}));
 const head = n => ({...row(n, 'success'), head: 'a'.repeat(40), oks: ['x'], pull: null, self: false, description: 'words of ' + n, rights: '', result: 'result of ' + n, building: 'G' + n, url: 'u'});
 let contentHeads = [];      // the commits the next content answers are of; 'a' when none is said
@@ -38,26 +41,30 @@ const content = n => ({head: contentHeads.length ? contentHeads.shift() : 'a'.re
 const items = {head: 'a'.repeat(40), buildings: [{id: 'B<1>', shape: true, rows: [{item: 'Height', was: '10', now: ''}]}], more: 3, unread: ['x<.gml']};
 const views = {head: 'a'.repeat(40), views: {compare: false, before: '', after: '/v?after'}, googleEarthUrl: 'e', googleMapsEmbedUrl: 'm'};
 const detail = {...head(5), ...content(5), history: [], ...views};
-let waiting = [row(5, 'success'), row(6, ''), row(7, 'success', {author: 'me'})], stuckRows = [row(7, 'success', {stuck: 'conflict'})], sent = [], calls = [], outcomes = {}, held = {}, failing = {};     // a part held back until its promise is resolved, or failing
+let people = [[row(5, 'success'), row(6, ''), row(7, 'success', {author: 'me'})], [row(16, 'success')]],      // the pages of a city that asks for two OKs
+  finalRows = [row(13, 'success', {check: 'passed', mergeable: true}), row(15, 'success', {check: 'passed', conflict: true})],
+  recordRows = [row(21, 'failure', {open: false}), row(20, '', {check: 'pending', title: 'T<20>'}), row(13, 'success'), row(5, 'success')], cursor = null, moreRows = [], moreUnread = [], unread = [], sent = [], calls = [], outcomes = {}, held = {}, failing = {};     // a part held back until its promise is resolved, or failing
 const heads = {5: head(5), 6: {...head(6), run: ''}, 7: {...head(7), self: true}, 9: {...head(9), oks: ['me']}, 10: {...head(10), run: 'error'}, 11: {...head(11), run: 'failure'},
-  12: {...head(12), stuck: 'check-failed', pull: {number: 3, url: 'u', state: 'OPEN'}}, 13: {...head(13), stuck: 'auto-merge-off', mergeable: true, pull: {number: 4, url: 'u', state: 'OPEN'}}, 14: {...head(14), over: true}};
+  12: {...head(12), check: 'passed', conflict: true, pull: {number: 3, url: 'u', state: 'OPEN'}}, 13: {...head(13), check: 'passed', mergeable: true, pull: {number: 4, url: 'u', state: 'OPEN'}}, 16: head(16)};
 global.api = async (path, body) => { calls.push(path); if (body) sent.push([path, body]);
   if (failing[path]) throw new Error(failing[path]);
   if (held[path]) await held[path];
   const [, n, part] = path.match(/^\/api\/screen\/(\d+)(?:\/(\w+))?$/) || [];
-  return path === '/api/screen' ? {login: 'me', nwo: 'o/r', waiting, stuck: stuckRows, pulls: []}
+  return path === '/api/screen' ? {login: 'me', nwo: 'o/r', person: people, final: finalRows, record: recordRows, cursor, open: 3, maintenance: [], pulls: [], skipped: unread}
+    : path.startsWith('/api/screen?cursor=') ? {login: 'me', nwo: 'o/r', person: [[], []], final: [], record: moreRows, cursor: null, open: 3, maintenance: [], pulls: [], skipped: moreUnread}
     : path === '/api/screen/8' ? {ok: true, fate: 'returned', text: 'issue #8 is handed back'}
-    : n && !part ? heads[n] : part === 'content' ? content(n) : part === 'items' ? items : part === 'views' ? views : part === 'history' ? {history: [{when: '2026-01-02T00:00:00', subject: 'earlier', author: 'bob', commit: 'abc'}]} : {text: 'done @a, @b', note: null, outcome: outcomes[path.split('/').pop()]}; };
+    : n && !part ? heads[n] : part === 'content' ? content(n) : part === 'items' ? items : part === 'views' ? views : part === 'history' ? {history: [{when: '2026-01-02T00:00:00', subject: 'earlier', author: 'bob', commit: 'abc'}]} : {text: 'the kit English', note: null, shown: 'done @a, @b', outcome: outcomes[path.split('/').pop()]}; };
 const hold = (...paths) => paths.forEach(path => { let release; held[path] = new Promise(r => { release = r; }); held[path].release = release; });
 const tick = () => new Promise(r => setTimeout(r, 0));
 const letGo = path => { const gate = held[path]; delete held[path]; gate.release(); };
-eval(SCRIPT + '\n;globalThis.__t = {load, select, act, maintain, renderActions, syncAnswers, renderViews, noGl: () => { gl = false; }, get current() { return current; }, get queue() { return queue; }, set queue(v) { queue = v; }};');
+eval(SCRIPT + '\n;globalThis.__t = {load, select, act, maintain, choose, more, renderActions, syncAnswers, renderViews, noGl: () => { gl = false; }, get current() { return current; }, get queue() { return queue; }, set queue(v) { queue = v; }};');
 const panel = d => { const h = __t.renderActions(d); return {html: h, ok: h.includes('id="ok"'), ret: h.includes('id="return"'), radios: (h.match(/class="ans"/g) || []).length, text: h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}; };
 """
 
 
-def run(script: str) -> dict:
-    out = subprocess.run([require("node"), "-e", "const SCRIPT = " + json.dumps(SCRIPT) + ";" + STAND_IN + script], capture_output=True, text=True, check=True, timeout=60)
+def run(script: str, before: str = "") -> dict:
+    """`before` runs ahead of the page's script (what the browser holds when the page starts)."""
+    out = subprocess.run([require("node"), "-e", "const SCRIPT = " + json.dumps(SCRIPT) + ";" + before + STAND_IN + script], capture_output=True, text=True, check=True, timeout=60)
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
@@ -66,7 +73,7 @@ class TestCityScreenPage(unittest.TestCase):
         out = run("""(async () => {
   await __t.load();
   const r = {s1: panel({...detail, run: ''}), s1x: panel({...detail, run: 'error'}), s2: panel({...detail, self: true}), s3: panel({...detail, oks: ['me']}), s5: panel(detail),
-    published: panel({...detail, pull: {number: 9, url: 'u', state: 'OPEN'}, stuck: 'conflict'})};
+    published: panel({...detail, pull: {number: 9, url: 'u', state: 'OPEN'}, conflict: true})};
   console.log(JSON.stringify(r));
 })();""")
         for name, line in (("s1", "not given a result yet"), ("s1x", "did not finish"), ("s2", "your own proposal"), ("s3", "given your OK for this version of the proposal (1 of 2)")):
@@ -87,18 +94,33 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertNotIn("was not published", out["other"]["text"] + out["waiting"]["text"])
         self.assertFalse(out["waiting"]["ok"])
 
-    def test_a_published_copy_that_only_waits_for_its_check_is_not_offered_for_closing(self):
+    def test_the_final_look_takes_in_a_copy_whose_check_passed_and_only_closes_one_that_conflicts_or_failed(self):
         out = run("""(async () => {
   await __t.load();
-  const at = {...detail, pull: {number: 4, url: 'u', state: 'OPEN'}, stuck: 'auto-merge-off', mergeable: false};
-  console.log(JSON.stringify({waits: panel(at), failed: panel({...at, stuck: 'check-failed'}), conflict: panel({...at, stuck: 'conflict'})}));
+  const at = {...detail, pull: {number: 4, url: 'u', state: 'OPEN'}, check: 'passed', mergeable: true};
+  console.log(JSON.stringify({take: panel(at), conflict: panel({...at, mergeable: false, conflict: true}), pending: panel({...at, check: 'pending', mergeable: false}),
+    unknown: panel({...at, mergeable: false}), failed: panel({...at, check: 'failed', mergeable: false}), pendingConflict: panel({...at, check: 'pending', mergeable: false, conflict: true}),
+    failedConflict: panel({...at, check: 'failed', mergeable: false, conflict: true})}));
 })();""")
-        self.assertNotIn('id="close"', out["waits"]["html"])
-        self.assertNotIn('id="merge"', out["waits"]["html"])
-        self.assertIn("its check has not finished", out["waits"]["text"])
-        self.assertNotIn("Press &quot;Merge it&quot;", out["waits"]["text"])
-        for name in ("failed", "conflict"):
+        self.assertIn('id="merge">Take it in<', out["take"]["html"])
+        self.assertNotIn('id="close"', out["take"]["html"])
+        self.assertIn(HUB_EN["screen.merge_does"], out["take"]["text"].replace("&#39;", "'"))
+        self.assertIn('id="close"', out["conflict"]["html"])
+        self.assertNotIn('id="merge"', out["conflict"]["html"])
+        self.assertIn(HUB_EN["screen.stuck_conflict"], out["conflict"]["text"])
+        for name in ("pending", "unknown"):                                                         # a check still running, or a conflict GitHub has not worked out
+            for gone in ('id="merge"', 'id="close"', 'id="ok"'):                                   # nothing to do on it, and a line says why
+                self.assertNotIn(gone, out[name]["html"], name)
+            self.assertIn(HUB_EN["screen.final_waits"], out[name]["text"], name)
+        for name in ("failed", "pendingConflict", "failedConflict"):                                # a failed check, or a conflict whatever the check says: only closed
             self.assertIn('id="close"', out[name]["html"], name)
+            self.assertNotIn('id="merge"', out[name]["html"], name)
+            self.assertNotIn(HUB_EN["screen.final_waits"], out[name]["text"], name)
+        self.assertIn(HUB_EN["screen.stuck_check_failed"], out["failed"]["text"])                    # a failed check says why it is only closed
+        self.assertIn(HUB_EN["screen.stuck_conflict"], out["pendingConflict"]["text"])
+        # both: the failed check is named, as the kit names it first (issue_intake.stuck)
+        self.assertIn(HUB_EN["screen.stuck_check_failed"], out["failedConflict"]["text"])
+        self.assertNotIn(HUB_EN["screen.stuck_conflict"], out["failedConflict"]["text"])
 
     def test_a_later_send_of_the_sender_is_a_note_beside_the_decision_and_closing_is_one_more_action(self):
         out = run("""(async () => {
@@ -131,28 +153,145 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertEqual((out["none"]["ok"], out["none"]["ret"], out["none"]["will"]), (True, True, ""))          # neither before an answer
         self.assertIn("Answer each point", out["none"]["missing"])
         self.assertEqual((out["all yes"]["ok"], out["all yes"]["ret"], out["all yes"]["missing"]), (False, True, ""))
-        self.assertEqual((out["one no"]["ok"], out["one no"]["ret"], out["one no"]["will"]), (True, False, "It will be handed back with: rt <x>"))
-        self.assertEqual((out["mixed"]["ok"], out["mixed"]["ret"], out["mixed"]["will"]), (True, False, "It will be handed back with: rr; rt <x>"))   # a point not answered is no reason
+        self.assertEqual((out["one no"]["ok"], out["one no"]["ret"], out["one no"]["will"]), (True, False, "It will be handed back for the points answered no: The change fits the building it names"))      # the catalog's labels, not the kit's English
+        self.assertEqual((out["mixed"]["ok"], out["mixed"]["ret"], out["mixed"]["will"]), (True, False, "It will be handed back for the points answered no: The rights to the images are clear; The change fits the building it names"))   # a point not answered is no reason
         self.assertEqual((out["three yes"]["ok"], out["three yes"]["ret"]), (True, True))
         self.assertIn("Answer each point", out["three yes"]["missing"])
 
-    def test_a_stuck_row_says_why_it_is_stuck_and_what_is_on_no_list_any_more_is_not_shown(self):
+    def test_the_list_says_in_one_line_which_issues_could_not_be_read(self):
         out = run("""(async () => {
   await __t.load();
-  const r = {list: els.lists.innerHTML};
+  const r = {none: els.lists.innerHTML};
+  unread = [4, 12]; await __t.load();
+  r.some = els.lists.innerHTML;
+  console.log(JSON.stringify(r));
+})();""")
+        self.assertNotIn("not on these pages", out["none"])
+        self.assertEqual(out["some"].count("Issues not on these pages (2): #4, #12. They are no proposal, or hold more than is read here; look at them on GitHub."), 1)
+
+    def test_each_page_has_a_button_with_the_count_of_its_list_and_an_empty_page_says_so(self):
+        out = run("""(async () => {
+  await __t.load();
+  const r = {pages: els.pages.innerHTML, one: els.lists.innerHTML};
+  __t.choose('person2'); r.two = els.lists.innerHTML;
+  people = [[], []]; await __t.load(); r.empty = els.lists.innerHTML;
+  __t.choose('final'); r.final = els.lists.innerHTML;
+  people = [[]]; __t.choose('person2'); await __t.load(); r.fewer = els.pages.innerHTML;      // the city asks for fewer OKs now: page 2 is gone, person 1's opens
+  console.log(JSON.stringify(r));
+})();""")
+        labels = re.findall(r'data-page="([^"]+)">([^<]*)<', out["pages"])
+        self.assertEqual(labels, [("record", "Record of automatic checks (3)"), ("person1", "Waiting for person 1 (3)"), ("person2", "Waiting for person 2 (1)"), ("final", "Final look (2)")])
+        self.assertIn('class="page active" data-page="person1"', out["pages"])
+        self.assertEqual(re.findall(r'data-n="(\d+)"', out["one"]), ["5", "6", "7"])                  # each person looks at their own page only
+        self.assertEqual(re.findall(r'data-n="(\d+)"', out["two"]), ["16"])
+        self.assertIn('No proposal is on this page. "Refresh" looks again.', out["empty"].replace("&quot;", '"'))
+        self.assertEqual(re.findall(r'data-n="(\d+)"', out["final"]), ["13", "15"])
+        self.assertEqual(out["final"].count("Cannot be taken in"), 1)                                   # the copy that conflicts is marked
+        self.assertIn('class="page active" data-page="person1"', out["fewer"])
+
+    def test_the_record_is_only_to_look_at_each_line_opens_its_issue_and_filters_sorts_and_reads_more(self):
+        out = run("""(async () => {
+  await __t.load(); __t.choose('record');
+  const r = {first: els.main.innerHTML}, numbers = () => [...els.main.innerHTML.matchAll(/issues\\/(\\d+)"/g)].map(m => Number(m[1]));
+  r.order = numbers();
+  els.fOrder.value = 'oldest'; els.fOrder.onchange(); r.oldest = numbers();
+  els.fOpen.value = 'false'; els.fOpen.onchange(); r.closed = numbers();
+  els.fOpen.value = ''; els.fOpen.onchange(); els.fProgress.value = 'running'; els.fProgress.onchange(); r.running = numbers();
+  els.fProgress.value = 'did-not-finish'; els.fProgress.onchange(); r.none = els.main.innerHTML;
+  els.fProgress.value = ''; els.fProgress.onchange(); els.fOrder.value = 'newest'; els.fOrder.onchange();
+  r.noMore = els.main.innerHTML.includes('id="more"');
+  cursor = 'c/1+'; moreRows = [row(5, 'success'), row(4, 'error', {open: false})]; await __t.load();
+  r.more = els.main.innerHTML.includes('id="more"');
+  await __t.more(); r.after = numbers(); r.asked = calls.filter(c => c.includes('cursor')); r.end = els.main.innerHTML.includes('id="more"');
+  console.log(JSON.stringify(r));
+})();""")
+        first = out["first"]
+        self.assertNotIn('class="actions"', first)                                                   # no action on the record
+        self.assertNotIn("<button", first.split('id="more"')[0])
+        self.assertIn('<a class="item" href="https://github.com/o/r/issues/20" target="_blank" rel="noopener">', first)
+        self.assertIn("T&lt;20&gt;", first)
+        self.assertEqual(out["order"], [21, 20, 13, 5])                                               # the newest first
+        self.assertEqual(out["oldest"], [5, 13, 20, 21])
+        self.assertEqual(out["closed"], [21])
+        self.assertEqual(out["running"], [20])
+        self.assertIn("No line read so far matches the filters.", out["none"])
+        for status in ("Automated checks found something to put right", "Automated checks have not finished", "Automated checks passed", ">Open<", ">Closed<"):
+            self.assertIn(status, first, status)                                                     # two statuses a line: the check's progress and open or closed
+        self.assertEqual(first.count(HUB_EN["screen.final_waits"]), 1)   # the open copy whose check runs
+        self.assertEqual((out["noMore"], out["more"], out["end"]), (False, True, False))              # "read more" while there is a next page
+        self.assertEqual(out["asked"], ["/api/screen?cursor=c%2F1%2B"])
+        self.assertEqual(out["after"], [21, 20, 13, 5, 4])                                            # the next page added once, a line read twice kept once
+
+    def test_what_is_on_no_page_any_more_is_not_shown(self):
+        out = run("""(async () => {
+  await __t.load();
+  const r = {};
   await __t.select(8);                                                       // a stale list: the kit says what became of it
   r.fate = els.main.innerHTML; r.selected = els.toasted;
-  waiting = []; await __t.select(5); await __t.act('ok', 'ask', {answers: {}});   // the last OK: the proposal leaves the list
+  people = [[], []]; await __t.select(5); await __t.act('ok', 'ask', {answers: {}});   // the proposal leaves the page
   r.after = els.main.innerHTML; r.toast = els.toasted; r.sent = sent;
   console.log(JSON.stringify(r));
 })();""")
-        self.assertIn("Cannot be merged", out["list"])
-        self.assertNotIn("Checks passed", out["list"].split("Published, but stuck")[1])                              # the mark is the reason, not the run's result
         self.assertIn("Handed back.", out["fate"])
         self.assertNotIn('id="ok"', out["fate"])
         self.assertIn("done @a, @b", out["after"])                                                                  # the pane empties, the result stays
         self.assertNotIn('id="ok"', out["after"])
         self.assertEqual(out["sent"], [["/api/screen/5/ok", {"answers": {}}]])
+
+    def test_the_screen_opens_on_the_page_chosen_last_time_and_the_first_time_on_person_1(self):
+        show = """(async () => { await __t.load(); const first = (els.pages.innerHTML.match(/class="page active" data-page="(\\w+)"/) || [])[1];
+  __t.choose('final'); console.log(JSON.stringify({first, kept: globalThis.kept || null})); })();"""
+        store = lambda held: "globalThis.kept = {}; globalThis.localStorage = {getItem: k => " + held + ", setItem: (k, v) => { kept[k] = v; }};"      # noqa: E731
+        self.assertEqual(run(show, store("null")), {"first": "person1", "kept": {"cityScreen.page": "final"}})            # the first time: person 1; the choice is kept
+        self.assertEqual(run(show, store("'person2'"))["first"], "person2")                                               # the next time: the page chosen last
+        self.assertEqual(run(show, store("'<b>'"))["first"], "person1")                                                   # what is no page is not taken
+        self.assertEqual(run(show)["first"], "person1")                                                                   # no storage at all: the page works
+        throwing = "globalThis.localStorage = {getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }};"
+        self.assertEqual(run(show, throwing), {"first": "person1", "kept": None})                                         # a storage that refuses: the page works
+
+    def test_only_the_last_ok_and_take_it_in_ask_are_you_sure_every_other_confirmation_asks_continue(self):
+        out = run("""(async () => {
+  await __t.load();
+  const asked = []; global.confirm = m => { asked.push(m); return false; };
+  const press = async (n, page, ...ids) => { __t.choose(page); await __t.select(n); for (const id of ids) await els[id].onclick(); };
+  heads[5] = {...heads[5], oks: []};                                                  // no OK given yet: this one is not the last
+  await press(5, 'person1', 'ok', 'return');
+  heads[5] = {...heads[5], later: 9}; people[0][0] = {...people[0][0], later: 9}; await __t.load(); await press(5, 'person1', 'dismiss');
+  await press(16, 'person2', 'ok');
+  await press(13, 'final', 'merge'); await press(12, 'final', 'close');
+  console.log(JSON.stringify({asked, sent}));
+})();""")
+        ok, back, dismiss, last, take, close = out["asked"]
+        self.assertEqual(ok, "You give your OK to this proposal as it is now. It goes on to the next person.\n\nContinue?")
+        self.assertEqual(last, "This publishes the proposal: its data becomes public in the city's repository.\n\nAre you sure?")
+        self.assertEqual(take, "This takes the proposal into the city's data. What is taken in stays in the history of the city's data.\n\nAre you sure?")
+        for other in (back, dismiss, close):
+            self.assertTrue(other.endswith("\n\nContinue?"), other)
+        self.assertEqual(out["sent"], [])                                                            # Cancel sends nothing
+
+    def test_whether_an_ok_is_the_last_is_decided_from_the_proposals_own_oks_when_it_is_given_not_from_the_page_read_before(self):
+        out = run("""(async () => {
+  await __t.load();
+  const asked = []; global.confirm = m => { asked.push(m); return false; };
+  heads[16] = {...heads[16], oks: []};                                                // on the last person's page of a stale list, but no OK given yet
+  heads[5] = {...heads[5], oks: ['x']};                                               // on person 1's page of a stale list, but one of two OKs given already
+  for (const [n, page] of [[16, 'person2'], [5, 'person1']]) { __t.choose(page); await __t.select(n); await els.ok.onclick(); }
+  console.log(JSON.stringify(asked));
+})();""")
+        self.assertEqual([text.rsplit("\n\n", 1)[1] for text in out], ["Continue?", "Are you sure?"])
+
+    def test_more_of_the_record_adds_its_unread_issues_and_a_refresh_keeps_the_rows_read(self):
+        out = run("""(async () => {
+  cursor = 'c1'; moreRows = [row(4, 'error', {open: false})]; moreUnread = [30];
+  await __t.load(); __t.choose('record'); await __t.more();
+  const numbers = () => __t.queue.record.map(r => r.number), r = {lists: els.lists.innerHTML, read: numbers()};
+  await __t.load();                                                                   // after an action, or "Refresh"
+  r.kept = numbers(); r.cursor = __t.queue.cursor; r.unread = __t.queue.skipped;
+  console.log(JSON.stringify(r));
+})();""")
+        self.assertIn("#30", out["lists"])                                                            # said with the open issues' ones
+        self.assertEqual(out["read"], [21, 20, 13, 5, 4])
+        self.assertEqual((out["kept"], out["cursor"], out["unread"]), ([21, 20, 13, 5, 4], None, [30]))     # the rows read stay, "more" goes on after them
 
     def test_nothing_is_shown_from_two_commits_and_the_ok_is_for_the_commit_of_the_content_shown(self):
         out = run("""(async () => {
@@ -299,6 +438,7 @@ class TestCityScreenPage(unittest.TestCase):
   console.log(JSON.stringify({toast: els.toasted, sent, current: __t.current.number}));
 })();""")
         self.assertIn("done @a, @b", out["toast"])
+        self.assertNotIn("the kit English", out["toast"])                                          # the hub's sentence (`shown`), never the kit's English
         self.assertNotIn("Not done", out["toast"])                                                 # a success stays a success
         self.assertEqual(out["sent"], [["/api/screen/5/ok", {"answers": {}}]])                    # sent once
         self.assertEqual(out["current"], 6)                                                        # the view of 6 is not taken over
@@ -335,7 +475,7 @@ class TestCityScreenPage(unittest.TestCase):
         out = run("""(async () => {
   await __t.load();
   const r = {}, at = async n => { await __t.select(n); return {h: els['h-decide'].textContent, html: els['c-decide'].innerHTML, text: els['c-decide'].innerHTML.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim()}; };
-  for (const [name, n] of [['s1', 6], ['failure', 11], ['error', 10], ['s2', 7], ['s3', 9], ['s5', 5], ['check', 12], ['merge', 13], ['over', 14]]) r[name] = await at(n);
+  for (const [name, n] of [['s1', 6], ['failure', 11], ['error', 10], ['s2', 7], ['s3', 9], ['s5', 5], ['conflict', 12], ['merge', 13]]) r[name] = await at(n);
   console.log(JSON.stringify(r));
 })();""")
         for name in ("s1", "failure", "s2", "s3"):                                                   # nothing to do: a quiet notice, never the red warning
@@ -349,7 +489,7 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertNotIn("edit", out["s1"]["text"] + out["failure"]["text"] + out["error"]["text"])         # no rerun is promised, by nobody
         self.assertNotIn("Actions", out["error"]["text"])
         self.assertIn("sends the proposal again", out["failure"]["text"])
-        self.assertIn("another of the city's people", out["s2"]["text"].replace("&#39;", "'"))
+        self.assertIn("another of the staff", out["s2"]["text"].replace("&#39;", "'"))
         self.assertIn("OKs still missing: 1", out["s3"]["text"])                                      # 2 asked for, 1 given
         self.assertIn('class="notice"', out["error"]["html"])                                        # a run that did not finish: nothing to do here, nothing follows by itself
         self.assertNotIn('class="warn"', out["error"]["html"])
@@ -357,20 +497,16 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertEqual(out["error"]["h"], "Where it stands")
         self.assertEqual(out["s5"]["h"], "Your decision")
         self.assertNotIn('class="notice"', out["s5"]["html"])
-        for name in ("check", "merge", "over"):
+        for name in ("conflict", "merge"):
             self.assertEqual(out[name]["h"], "Your decision", name)
-            self.assertIn('class="warn"', out[name]["html"], name)
-        self.assertIn("The check on the published copy failed.", out["check"]["text"])            # what happened ...
-        self.assertIn("The button closes the published copy and the issue; the proposer is told on the issue", out["check"]["text"])   # ... and what the button does, and who is told
-        self.assertIn('id="close"', out["check"]["html"])
-        self.assertNotIn("Say so", out["check"]["text"])                                              # the words do not stand twice
-        label = out["check"]["html"].split('id="close">')[1].split("<")[0]
+        self.assertIn('class="warn"', out["conflict"]["html"])
+        self.assertNotIn('class="warn"', out["merge"]["html"])
+        self.assertIn(HUB_EN["screen.stuck_conflict"], out["conflict"]["text"])     # what happened ...
+        self.assertIn("The button closes the published copy and the issue; the proposer is told on the issue", out["conflict"]["text"])   # ... and what the button does, and who is told
+        label = out["conflict"]["html"].split('id="close">')[1].split("<")[0]
         self.assertEqual(label, "Close the published copy")
-        self.assertEqual(out["check"]["text"].count(label), 1)                                        # only on the button
-        self.assertIn("auto-merge is not switched on for it", out["merge"]["text"])
+        self.assertEqual(out["conflict"]["text"].count(label), 1)                                     # only on the button
         self.assertIn('id="merge"', out["merge"]["html"])
-        self.assertIn("closed without being merged", out["over"]["text"])
-        self.assertIn('id="close"', out["over"]["html"])
 
     def test_the_wait_for_the_content_is_a_notice_and_a_failed_part_offers_try_again_for_its_own_request(self):
         out = run("""(async () => {
@@ -412,26 +548,20 @@ class TestCityScreenPage(unittest.TestCase):
         self.assertIn("/v?after", out["afterViews"]["model"])
         self.assertIn("Google Earth", out["afterViews"]["map"])
 
-    def test_an_empty_list_says_what_it_means_and_what_an_action_leads_to_is_said_in_the_catalogs_words(self):
+    def test_what_an_action_leads_to_is_said_in_the_catalogs_words(self):
         out = run("""(async () => {
-  waiting = []; stuckRows = [];
+  people = [[], []]; finalRows = [];
   await __t.load();
-  const r = {list: els.lists.innerHTML, next: {}};
-  for (const [action, outcome] of [['ok', 'more'], ['ok', 'published'], ['ok', 'merged'], ['ok', 'waits'], ['merge', 'merge'], ['return', 'return'], ['close', 'close'], ['ok', '']]) {
+  const r = {next: {}};
+  for (const [action, outcome] of [['ok', 'more'], ['ok', 'published'], ['merge', 'merge'], ['return', 'return'], ['close', 'close'], ['ok', '']]) {
     outcomes = {[action]: outcome}; await __t.select(5); await __t.act(action, 'ask', {answers: {}}); r.next[action + ':' + outcome] = els.main.innerHTML;
   }
   console.log(JSON.stringify(r));
 })();""")
-        self.assertIn("Nothing is waiting for you", out["list"])
-        self.assertIn("appears here", out["list"])
-        nxt = out["next"]
-        self.assertIn("1 missing", nxt["ok:more"])                                                    # 2 asked for, 1 given before, this is the second
-        self.assertIn("Nothing more to do for you", nxt["ok:more"])
-        self.assertIn("GitHub merges it by itself once its check has passed", nxt["ok:published"])
-        self.assertIn("Merged into the city", nxt["merge:merge"])
-        self.assertIn("Merged into the city", nxt["ok:merged"])
-        self.assertIn("would not merge it by itself", nxt["ok:waits"])
-        self.assertNotIn("GitHub merges it by itself", nxt["ok:merged"] + nxt["ok:waits"])
+        nxt = {key: html.replace("&quot;", '"').replace("&#39;", "'") for key, html in out["next"].items()}
+        self.assertIn('Your OK is recorded. The proposal is now on "Waiting for person 3". There is nothing more for you to do.', nxt["ok:more"])   # one OK before, this one: the third person's page
+        self.assertIn('Published. When the automatic check of the published copy has passed, it is on "Final look".', nxt["ok:published"])
+        self.assertIn("Taken into the city's data. There is nothing more to do.", nxt["merge:merge"])
         self.assertIn("reads the reasons on the issue and can send the proposal again", nxt["return:return"])
         self.assertIn("reads on the issue that the published copy was closed", nxt["close:close"])
         for key, html in nxt.items():
@@ -443,21 +573,24 @@ class TestCityScreenPage(unittest.TestCase):
         out = run("""(async () => {
   const r = {};
   await __t.load(); r.none = els.maintain.hidden;
-  let cases = [{number: 3, pull: 30}, {number: 4, pull: 40}, {number: 6, pull: 60}];
+  let cases = [{number: 3, pull: 30, case: 'left-open', does: 'let-go'}, {number: 4, pull: 40, case: 'check-failed', does: 'close'}, {number: 6, pull: 60, case: 'over', does: 'close'}, {number: 9, pull: 90, case: 'returned', does: 'let-go'}];
   const inner = api; global.api = async (path, body) => path === '/api/screen' ? {...await inner(path), maintenance: cases}
     : path.endsWith('/maintain') ? (sent.push([path, body]), path === '/api/screen/3/maintain' ? Promise.reject(new Error('being taken in')) : {ok: true, note: null}) : inner(path, body);
   await __t.load(); r.shown = [els.maintain.hidden, els.maintain.textContent];
-  const asked = [], alerted = []; let answers = [true, true, false];
+  const asked = [], alerted = []; let answers = [true, true, true, false];
   global.confirm = m => { asked.push(m); return answers.shift(); }; global.alert = m => alerted.push(m);
   await __t.maintain();
   r.asked = asked; r.alerted = alerted; r.sent = sent;
   console.log(JSON.stringify(r));
 })();""")
         self.assertTrue(out["none"])                                                                    # no case: no button
-        self.assertEqual(out["shown"], [False, "Maintenance (3)"])
-        self.assertEqual(out["asked"][0], "Issue #3 was closed, but its published copy (pull request #30) is still open. Close the published copy and delete the copy's branch in the city's repository?")
-        self.assertEqual(len(out["asked"]), 3)                                                          # one confirmation a case, in order
-        self.assertEqual(out["sent"], [["/api/screen/3/maintain", {"pull": 30}], ["/api/screen/4/maintain", {"pull": 40}]])      # Cancel on the third stops the walk
+        self.assertEqual(out["shown"], [False, "Maintenance (4)"])
+        self.assertEqual(out["asked"], [
+            "Issue #3 was closed, but its published copy (pull request #30) is still open. Close the published copy and delete the copy's branch in the city's repository?",
+            "The automatic check of the published copy of issue #4 (pull request #40) failed. Close the published copy and the issue? The proposer is told on the issue and can send the proposal again.",
+            "The published copy of issue #6 (pull request #60) was closed without being taken in, but the issue is still open. Close the issue? The proposer is told on the issue and can send the proposal again.",
+            "Issue #9 was handed back, but its published copy (pull request #90) is still open. Close the published copy and delete the copy's branch in the city's repository? The issue stays as it was handed back."])      # one confirmation a case, in order, each its own
+        self.assertEqual(out["sent"], [["/api/screen/3/maintain", {"pull": 30}], ["/api/screen/4/close", {}], ["/api/screen/6/close", {}]])      # OK does the case's own action; Cancel on the fourth stops the walk
         self.assertEqual(out["alerted"], ["Not done: being taken in"])                                  # a copy being taken in is said, and the walk goes on
 
 

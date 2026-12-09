@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""A send is one request of minutes. The computer is kept from idle sleep while it runs
-(runtime.keep_awake), and a request that ends without any answer says that the proposal may have
-been sent and does not leave sending again one click away (attr_editor/editor.js unanswered).
+"""A send takes minutes, in the background: the editor's request makes the order, wakes the hub's sender and returns.
+The computer is kept from idle sleep while the sender sends (runtime.keep_awake), not during the request; a request
+that ends without any answer says that the proposal may already be kept for sending and does not leave sending again one click
+away (attr_editor/editor.js unanswered); nothing on the pages is blocked while the proposal is on its way.
 No test starts the real caffeinate."""
 from __future__ import annotations
 
@@ -18,8 +19,8 @@ from unittest.mock import MagicMock, patch
 from tests.machine import require
 from tests.support import REAL_HOLD_AWAKE, REPO_ROOT, english_t, load_app, runtime
 
-SENTENCE = ('No answer came back from the editor. Your proposal may have been sent, or may still be on its way. '
-            'Wait a few minutes and look under "My proposals" in the hub before you send it again.')
+SENTENCE = ('The editor got no answer. Your proposal may already be kept for sending: '
+            'look under "My proposals" in the hub. Sending again is safe.')
 
 
 class TestTheComputerStaysAwake(unittest.TestCase):
@@ -68,18 +69,31 @@ class TestTheComputerStaysAwake(unittest.TestCase):
                 done.append(2)
         self.assertEqual(done, [1, 2])
 
-    def test_a_send_runs_inside_it(self):
+    def test_the_editors_request_does_not_hold_it(self):
         attr = load_app("attr_awake", "tools/attr_editor/app.py")
         held = []
+        with patch.object(runtime, "_hold_awake", lambda: held.append("held")), patch.object(runtime, "require_min_hub", side_effect=RuntimeError("stop")):
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                attr.Repo.send_proposal(SimpleNamespace(root=None), "attribute", "t", "g", "r", None)
+        self.assertEqual(held, [])
+
+    def test_the_sender_holds_it_while_a_send_runs(self):
+        sender = load_app("sender_awake", "tools/hub/sender.py")
+        held, orders = [], [{"commit": "a"}]
 
         def hold():
             held.append("held")
             return lambda: held.append("released")
-        with patch.object(runtime, "_hold_awake", hold), patch.object(runtime, "require_min_hub", side_effect=RuntimeError("stop")):
-            for _ in range(2):   # arranged anew for each send
-                with self.assertRaisesRegex(RuntimeError, "stop"):
-                    attr.Repo.send_proposal(SimpleNamespace(root=None), "attribute", "t", "g", "r", None)
-        self.assertEqual(held, ["held", "released"] * 2)
+
+        def send(order):
+            held.append("sending")
+            orders.clear()
+            return True
+        made = sender.Sender(lambda: list(orders), send)
+        with patch.object(runtime, "_hold_awake", hold):      # the test runs the rounds itself: no worker is started
+            made.step()
+            made.step()                  # nothing left to send: nothing is held
+        self.assertEqual(held, ["held", "sending", "released"])
 
 
 class TestASendWithoutAnAnswer(unittest.TestCase):
@@ -118,49 +132,28 @@ globalThis.fetch = async () => { if (!answer) throw new TypeError('Failed to fet
             self.assertIn(".catch(unanswered);", page)
         self.assertIn("if (e.noAnswer) {", attr)
         self.assertIn("if (e.noAnswer) submitBlocked = true;", tex)
-        self.assertIn("submitBlocked = true;   // received", tex)
+        self.assertIn("submitBlocked = true;   // handed over", tex)
 
 
-class TestWhileASendRuns(unittest.TestCase):
-    def test_nothing_cancels_or_sends_again_and_leaving_asks_until_it_ends(self):
-        node = require("node")
+class TestWhileAProposalIsOnItsWay(unittest.TestCase):
+    def test_nothing_on_the_pages_is_blocked_and_the_result_says_where_to_follow_it(self):
         editor = (REPO_ROOT / "tools" / "attr_editor" / "editor.js").read_text(encoding="utf-8")
-        stubs = """
-globalThis.window = globalThis;
-globalThis.addEventListener = () => {};
-globalThis.location = {search: ''};
-const els = {btnCancel: {style: {display: ''}}, prReason: {disabled: false}, ccAgree: {disabled: false}};
-globalThis.$ = id => els[id] || null;
-const behind = [{id: 'app'}, {id: 'modalBack'}];
-globalThis.document = {body: {children: behind}};
-"""
-        cases = """
-const seen = () => {
-  let asked = false;
-  const ev = {preventDefault: () => { asked = true; }};
-  if (window.onbeforeunload) window.onbeforeunload(ev);
-  return [els.btnCancel.style.display, els.prReason.disabled, els.ccAgree.disabled, behind.map(e => Boolean(e.inert)), asked];
-};
-whileSending(true);
-const during = seen();
-whileSending(false);
-const after = seen();
-delete els.ccAgree;   // the attribute editor has no consent box
-whileSending(true);
-console.log(JSON.stringify([during, after]));
-"""
-        run = subprocess.run([node, "-e", stubs + editor + cases],
-                             capture_output=True, text=True, encoding="utf-8", check=True)
-        self.assertEqual(json.loads(run.stdout.strip().splitlines()[-1]),
-                         [["none", True, True, [True, False], True], ["", False, False, [False, False], False]])
-
-    def test_both_editors_hold_it_from_the_press_until_either_end(self):
+        self.assertNotIn("onbeforeunload", editor)
+        self.assertNotIn(".inert", editor)
+        self.assertIn("t('common.send_handed_over')", editor)
         for page in ("attr_editor", "tex_editor"):
             html = (REPO_ROOT / "tools" / page / "index.html").read_text(encoding="utf-8")
-            send = html[html.index("$('btnSubmit').onclick"):]
-            self.assertLess(send.index("whileSending(true);"), send.index("await "), page)
-            self.assertIn(".catch(unanswered);\n    whileSending(false);\n", send, page)
-            self.assertIn("} catch (e) {\n    whileSending(false);\n", send, page)
+            self.assertNotIn("whileSending", html, page)
+            self.assertIn("sentHtml(res)", html, page)
+
+    def test_the_result_names_my_proposals_in_every_language(self):
+        quoted = {"en": '"My proposals"', "de": "„Meine Vorschläge“"}
+        for lang in ("en", "ja", "de"):
+            catalogs = REPO_ROOT / "tools" / "i18n" / "catalogs"
+            said = json.loads((catalogs / "common" / f"{lang}.json").read_text(encoding="utf-8"))["common.send_handed_over"]
+            section = json.loads((catalogs / "hub" / f"{lang}.json").read_text(encoding="utf-8"))["hub.prs_section"]
+            self.assertIn(section, said, lang)                       # the hub's own name of the list
+            self.assertIn(quoted.get(lang, section), said, lang)
 
 
 if __name__ == "__main__":

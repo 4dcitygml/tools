@@ -631,8 +631,9 @@ def create_proposal(config: SyncConfig, plan: SyncPlan, proposal: ProposalInput)
     worktree, and hand the commit to the kit, which sends it to the city (the declaration's
     `repo`) as an issue that carries it as a git bundle, once the city's checks have judged it (a
     failing row stops the send; a row's note comes with the reply). The worktree goes in any case; a
-    proposal received, or one that may have arrived (`unknown`), keeps its branch; when nothing
-    was sent, the branch goes too. The reply holds the receipt and the issue's address."""
+    proposal received keeps its branch; a send that did not end as received leaves none (the
+    proposal is not there, and the next send starts from the Sync again). The reply holds the
+    receipt and the issue's address."""
     if proposal.building_id not in plan.modified:
         raise SyncError("Select one modified existing building from the sync results.")
     change = next((item for item in plan.changes if item["id"] == proposal.building_id), {})
@@ -709,15 +710,13 @@ def create_proposal(config: SyncConfig, plan: SyncPlan, proposal: ProposalInput)
         result["checks"] = judge_change.explain(judge_change.NOTES, judge_change.noted(rows))
     if last["kind"] == "sent":
         return result
-    if last["code"] == handover_app.UNKNOWN:   # it may have arrived: the page offers no second send
-        return {**result, "unknown": True}
-    run(["git", "branch", "-D", branch], cwd=config.repository, check=False)   # nothing was sent
+    run(["git", "branch", "-D", branch], cwd=config.repository, check=False)   # the proposal is not there: no branch stands for it
     if "size" in last:
         raise SyncError(f"This proposal is too large to send ({-(-last['size'] // 1000)} KB; "
                         f"at most {last['limit'] // 1000} KB can be sent).")
     if last["code"] == handover_app.GITHUB:
-        raise SyncError("The proposal could not be sent to GitHub. Nothing was sent. "
-                        f"Check your internet connection and try again.\n{last['message']}")
+        raise SyncError("The proposal could not be sent to GitHub: it is not there yet. Sending again is safe. "
+                        f"If this stays so, the line below names the cause: GitHub, the internet connection or git on this computer.\n{last['message']}")
     raise SyncError(last["message"])
 
 

@@ -260,7 +260,7 @@ def clone_state(root) -> dict:
 
 
 GIT_ENV_OVERRIDES = (
-    # identity: these outrank every config file, so the clone-local noreply name would be lost
+    # identity: these outrank every config file and would replace the identity the client gives the one command that commits
     "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL",
     # credentials: an askpass program (VS Code's terminal sets one) can answer with the
     # computer's GitHub sign-in even though the credential helpers are reset
@@ -752,10 +752,18 @@ def ui_lang() -> str:
     return i18n_loader.resolve_lang(read_config().get("lang"))
 
 
-def tr(app: str, key: str, default: "str | None" = None, *, lang: "str | None" = None, **params) -> str:
+def tr(app: str, key: str, default: "str | None" = None, *, lang: "str | None" = None, clone=None, **params) -> str:
     """Server-generated text in the display language (or an explicit lang for
-    repository-facing text), from the catalogs (i18n_loader.translate)."""
-    return i18n_loader.translate(app, key, default, lang=lang or ui_lang(), **params)
+    repository-facing text), from the catalogs (i18n_loader.translate); with the clone's root as `clone`, {staff}
+    names the staff of its operator. The keyword is not `root`, so a sentence's {root} placeholder stays a
+    parameter like any other."""
+    lang = lang or ui_lang()
+    return i18n_loader.translate(app, key, default, lang=lang, operator=operator(clone, lang), **params)
+
+
+def operator(root, lang: str) -> "str | None":
+    """The organisation that runs the clone's city (its declaration's `operator`) in lang; None without a clone."""
+    return city(root).operator(lang) if root is not None else None
 
 
 def translator(app: str):
@@ -783,7 +791,7 @@ def page(data: bytes, app: str, root=None, values: "dict | None" = None) -> byte
     if values is not None:
         payload = json.dumps(values, ensure_ascii=False).replace("</", "<\\/")
         data = _before_head_end(data, f'<script id="citygml-values">window.CITYGML = {payload};</script>\n'.encode("utf-8"))
-    data = localized_html(data, app)
+    data = localized_html(data, app, root)
     common = (SHARED_DIR / "common.js").read_bytes().replace(b"</", b"<\\/")
     return _before_head_end(data, b'<script id="citygml-common">\n' + common + b"</script>\n")
 
@@ -799,10 +807,12 @@ def _before_head_end(data: bytes, block: bytes) -> bytes:
     return data[:i] + block + data[i:] if i >= 0 else block + data
 
 
-def localized_html(data: bytes, app: str) -> bytes:
-    """Inject the language pack into a page. On failure the page is served as is."""
+def localized_html(data: bytes, app: str, root=None) -> bytes:
+    """Inject the language pack into a page ({staff}: the staff of the clone's operator). On failure the page is
+    served as is."""
     try:
-        return i18n_loader.inject_i18n(data, app, ui_lang())
+        lang = ui_lang()
+        return i18n_loader.inject_i18n(data, app, lang, operator(root, lang))
     except Exception as e:
         print(f"Ignoring language pack: {e}", file=sys.stderr)
         return data

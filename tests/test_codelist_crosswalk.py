@@ -53,7 +53,7 @@ class CrosswalkTest(unittest.TestCase):
         self.assertEqual((cw["from"], cw["to"]), ("iur-3.0", "iur-3.1"))
         geo = cw["lists"]["quality.geometrySrcDesc"]["codes"]
         self.assertEqual(geo["9"]["relation"], "exact"); self.assertEqual(geo["9"]["to"], ["801"])
-        self.assertEqual(geo["5"]["relation"], "refined")  # 空中写真測量: public (000) or non-public (103) -> reviewer
+        self.assertEqual(geo["5"]["relation"], "refined")  # aerial photogrammetry: public (000) or non-public (103) -> reviewer
         self.assertNotIn("building.city", cw["lists"])     # identity code lists are never carried
         self.assertEqual(X.resolve(cw, "quality.thematicSrcDesc", "1"), "201")
 

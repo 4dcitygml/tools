@@ -133,6 +133,15 @@ def rewritten(text: str) -> str:
     return PLACEHOLDER if not kept.strip() or has_image_data(kept) else kept + "\n" + PLACEHOLDER
 
 
+def own_version(versions: list, body: "str | None", author: str) -> str:
+    """A text (an issue's, a comment's) in its author's own version: the latest version in which `author` wrote a proposal or image
+    data (the version that took the data out of sight again is not it), else the author's latest. `versions` are the text's edits as
+    GitHub lists them, the newest first, each {"diff", "editor": {"login"}}; one by any other editor, or by none that can be named (a
+    deleted account), is passed over. The text as it stands (`body`) when it was never edited or no version is the author's."""
+    own = [v["diff"] for v in versions if (v.get("editor") or {}).get("login") == author and v.get("diff") is not None] or [body or ""]
+    return next((text for text in own if MARK_RE.search(text) or has_image_data(text)), own[0])
+
+
 # ---- the names of this layout, with what they mean (the documents' tables are written from here) ----
 ENTRIES = {
     "encoding": "How the bundle became text. Today `base64`; a later name is an addition",
@@ -144,7 +153,7 @@ ENTRIES = {
 PROPOSAL, INCOMPLETE, MISMATCH, UNKNOWN_FORMAT, OFF_FORMAT, TEXT = "proposal", "incomplete", "mismatch", "unknown-format", "off-format", "text"
 KINDS = {
     PROPOSAL: "Mark, JSON and every data block are there, and the SHA-256 matches. Shown, checked, can be published",
-    INCOMPLETE: "Parts are missing: a send that stopped half way. Listed; stays until an admin deletes it",
+    INCOMPLETE: "Parts are missing: a send that stopped half way. On no list of the city's tools while it is open; closed without having been taken up, it is on the clean-up list until an admin deletes it",
     MISMATCH: "The data is not what the proposal declares. Listed, not published",
     UNKNOWN_FORMAT: "The mark is there, but this reader does not know its version, content or encoding. Listed with the reason, never decoded by guess",
     OFF_FORMAT: "No mark, but image data: posted without the tool. For a person; taken up by hand if of use",

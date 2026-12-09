@@ -220,7 +220,7 @@ class ReportContractTest(unittest.TestCase):
     def test_failed_data_has_auto_return_instructions(self):
         self.inspection['checks'][0]['status'] = 'fail'; self.run['conclusion'] = 'failure'
         r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [])
-        self.assertEqual(r['state'], 'fix'); self.assertIn('提案をもう一度送ります', r['fields']['recommendation'])
+        self.assertEqual(r['state'], 'fix'); self.assertIn(publisher.texts.language('ja')['fix'], r['fields']['recommendation'])
 
     def test_invalid_data_without_diff_summary_still_requests_a_fix(self):
         self.inspection['checks'][6]['status'] = 'fail'; self.run['conclusion'] = 'failure'
@@ -233,7 +233,7 @@ class ReportContractTest(unittest.TestCase):
         r = publisher.build_report(REPO, self.pr, self.run, self.inspection, {'summary.md': 'delta'}, [])
         self.assertIn('A, B → C', r['fields']['change'].replace('\\', ''))
         self.assertIn('Survey record', r['fields']['change'].replace('\\', ''))
-        self.assertIn('都市が根拠と比較表示で判断', r['fields']['recommendation'])
+        self.assertIn(publisher.texts.language('ja')['lifecycle'], r['fields']['recommendation'])
         self.assertEqual(r['lifecycle'], [event()])
 
     def test_the_trusted_side_names_every_row_and_no_other(self):
@@ -540,7 +540,7 @@ class PosterTest(unittest.TestCase):
         writes, _, _ = self.drive({'summary.md': 'Storeys: 2 → 3', 'lint.md': 'finding\n' * 20000}, lang='ja')
         summary = writes[-1][2]['output']['summary']
         self.assertLessEqual(len(summary), gate.TEXT_LIMIT)
-        self.assertIn('表示を省略しています', summary)
+        self.assertIn(publisher.texts.language('ja')['limited'].strip(), summary)
         self.assertEqual(writes[-1][2]['conclusion'], 'success')
 
     def test_the_per_check_texts_survive_the_report_review_that_judges_the_check_again(self):

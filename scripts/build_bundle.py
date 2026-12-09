@@ -70,9 +70,10 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
     entries: list[tuple[Path, str, int]] = [(hub / "app.py", f"{LIB}/hub.py", PLAIN)]
     entries += [(p, f"{LIB}/{p.name}", PLAIN) for p in sorted(hub.glob("*.html"))]   # every screen of the hub
     entries.append((hub / "preset.json", f"{LIB}/preset.json", PLAIN))
-    entries.append((hub / "city_screen.py", f"{LIB}/city_screen.py", PLAIN))   # the screen of the city's people on the issue
+    entries.append((hub / "city_screen.py", f"{LIB}/city_screen.py", PLAIN))   # the screen of the city's staff on the issue
     entries.append((hub / "session.py", f"{LIB}/session.py", PLAIN))   # the account side and the process state
     entries.append((hub / "older.py", f"{LIB}/older.py", PLAIN))   # what a start tidies (older versions, this one running)
+    entries.append((hub / "sender.py", f"{LIB}/sender.py", PLAIN))   # the one sender of the editors' orders
     # the shared modules, in program/scripts/ as in the source tree (runtime.py puts the folder on
     # sys.path): the A10 marker table and the building identity rule
     # are shared with CI, and the rows the editors judge a proposal by before they send are CI's own
@@ -95,7 +96,7 @@ def manifest(repo_root: Path, flavor: str) -> "list[tuple[Path, str, int]]":
         entries.append((repo_root / "tools" / name, f"{LIB}/{name}", PLAIN))
     # the kit's packages that runtime.py (how a connection to GitHub is verified), the editors'
     # send and the hub's list of proposals (interface A, proposer/propose.py, and what it reads), the screen of the
-    # city's people (issue_stage/issue_screen.py, and what it reads) and the texture editor (shared/image_head.py: the
+    # city's staff (issue_stage/issue_screen.py, and what it reads) and the texture editor (shared/image_head.py: the
     # quality and pixel size of the image it writes) import
     for rel in ("shared/__init__.py", "shared/gh_client.py", "shared/git_client.py", "shared/image_head.py", "interfaces/__init__.py",
                 "interfaces/handover_app.py", "interfaces/handover_issue.py", "interfaces/handover_pull_request.py",

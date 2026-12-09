@@ -53,35 +53,31 @@ def test_a_branch_that_cannot_be_deleted(failure):
 @pytest.mark.parametrize("failure", FAILURES, ids=["busy", "other"])
 def test_a_copy_that_cannot_be_taken_back(failure, monkeypatch):
     monkeypatch.setattr(intake, "_open_copy", lambda *_args: {"number": 5, "node_id": "PR_5"})
-    monkeypatch.setattr(intake, "_pull", lambda *_args: {"auto": False})
     with pytest.raises(GitHubBusy if isinstance(failure, GitHubBusy) else ValueError):
         intake._take_back(Failing(failure), REPO, 3, "0123456789")
 
 
-@pytest.mark.parametrize("failure", FAILURES, ids=["busy", "other"])
-def test_a_published_copy_that_cannot_be_read_again(failure, monkeypatch):
-    monkeypatch.setattr(intake, "load", _raise(failure))
-    merging = lambda: intake._merge_by_itself(Failing(failure), REPO, 3, {"number": 5, "node_id": "PR_5"}, "0123456789", [], 2)  # noqa: E731
-    if isinstance(failure, GitHubBusy):
-        with pytest.raises(GitHubBusy):
-            merging()
-    else:
-        assert merging()["merge"] == "waits", "another failure leaves the copy waiting"
+def _send(gh, monkeypatch) -> dict:
+    """The last reply to a send whose commit and whose issue are stood in for (no git, nothing written)."""
+    monkeypatch.setattr(propose, "make_bundle", lambda *_args: (b"bundle", "0" * 40))
+    monkeypatch.setattr(propose, "post", lambda *_args: 7)
+    replies: list = []
+    propose.run({"op": "send", "id": "r1", "repository": REPO, "proposal": {"clone": "/kit/city", "branch": "b", "title": "Update", "text": "One value.\n", "reason": "Seen."}},
+                gh, replies.append)
+    return replies[-1]
 
 
+# A send is the exception to this file's rule: its entry never raises, and it can be repeated. A look that cannot be made, busy or not,
+# sends nothing and is an error of GitHub's; a close that cannot be made, busy or not, is an error of GitHub's too (the send is repeated and closes).
 @pytest.mark.parametrize("failure", FAILURES, ids=["busy", "other"])
-def test_the_look_for_an_earlier_send(failure, monkeypatch):
+def test_the_look_before_a_send(failure, monkeypatch):
     monkeypatch.setattr(proposal_status, "arrived", _raise(failure))
-    with pytest.raises(GitHubBusy if isinstance(failure, GitHubBusy) else proposal_status.CannotTell):
-        propose.looked_for(Failing(failure), {"repository": REPO, "earlier": "0123456789"}, "abcdef0123")
+    assert _send(Failing(failure), monkeypatch)["code"] == "github"
 
 
 @pytest.mark.parametrize("failure", FAILURES, ids=["busy", "other"])
-def test_closing_the_earlier_send(failure, monkeypatch):
-    monkeypatch.setattr(proposal_status, "close_earlier", _raise(failure))
-    asked = {"repository": REPO, "earlier": "0123456789", "earlier_receipt": 7}
-    if isinstance(failure, GitHubBusy):
-        with pytest.raises(GitHubBusy):
-            propose.closing(Failing(failure), asked)
-    else:
-        assert propose.closing(Failing(failure), asked)["not_closed"].startswith("GitHub did not close it"), "another failure is told"
+def test_the_close_after_a_send(failure, monkeypatch):
+    monkeypatch.setattr(proposal_status, "arrived", lambda *_args: None)
+    monkeypatch.setattr(proposal_status, "close_replaced", _raise(failure))
+    last = _send(Failing(failure), monkeypatch)
+    assert (last["kind"], last["code"], "receipt" in last) == ("error", "github", False), last

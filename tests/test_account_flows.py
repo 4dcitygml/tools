@@ -121,6 +121,33 @@ class TestAccountFlows(unittest.TestCase):
         self.assertEqual(started, [f"https://github.com/{SAMPLE_CITY}.git"])   # cloned from the city itself
         self.assertFalse([c for c in self.gh.calls if c[0] != "GET"], self.gh.calls)   # nothing created on GitHub
 
+    def test_open_again_after_an_open_error_opens_the_same_folder_and_starts_no_import(self):
+        hub.SESSION.start(None, SAMPLE_CITY)
+        session, real_open = hub.SESSION, hub.SESSION.open_clone
+        session.setup.done, session.setup.dest = True, str(self.make_clone())
+        cause, started = [RuntimeError("the city data is not readable")], []
+
+        def opening(dest, sync=False):
+            if cause:
+                raise cause[0]
+            return real_open(dest, sync=False)
+
+        with patch.object(session, "open_clone", opening), \
+                patch.object(session.setup, "start", lambda url, dest: started.append(url)):
+            failed = self.get("/api/setup/status")
+            cause.clear()                                   # what kept the folder from opening is gone
+            waiting = self.get("/api/setup/status")         # a poll alone does not try again
+            code, answer = self.post("/api/setup/open")
+            opened = self.get("/api/setup/status")
+        self.assertEqual((failed["active"], failed["clone"]["done"], failed["clone"]["error"]),
+                         (False, True, "RuntimeError: the city data is not readable"), "the open error is not on the last step")
+        self.assertEqual((waiting["active"], waiting["clone"]["error"]), (False, failed["clone"]["error"]),
+                         "a status poll opened the folder again without the button")
+        self.assertEqual((code, answer.get("ok")), (200, True), answer)
+        self.assertEqual((opened["active"], opened["clone"]["error"], opened["clone"]["dest"]),
+                         (True, None, session.setup.dest), "open again did not end on the done screen for the same folder")
+        self.assertEqual(started, [], "open again started an import")
+
     def test_the_import_waits_for_an_account(self):
         hub.SESSION.start(None, SAMPLE_CITY)
         started = []

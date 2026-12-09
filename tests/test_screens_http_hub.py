@@ -15,6 +15,7 @@ import pytest
 
 from tests.machine import require
 
+from tests.test_screens_js import setup_screens
 from tests.screens_http import (OPT_DICT, hub, OPT_STR, Screens, github_sign_in, machine_sign_in, refused, shape,
                                 without_client_id)
 
@@ -79,10 +80,22 @@ def test_the_setup_screen_clones_the_city_and_the_hub_then_serves_it(first_setup
     s = first_setup
     dest = s.home / "Documents" / "the city"
     assert s.post("hub", "setup_clone", {"dest": str(dest)}).json == {"ok": True}
-    state = s.poll("hub", "setup_status", lambda j: j["active"] or j["clone"]["error"])
+    polls = []
+    state = s.poll("hub", "setup_status", lambda j: polls.append(j) or j["active"] or j["clone"]["error"])
     assert state["clone"]["error"] is None and state["clone"]["done"] is True, state["clone"]
+    # while git ran, every answer named a step and a measured amount; the steps only went forward
+    measured = [j["clone"]["progress"] for j in polls if j["clone"]["running"]]
+    for progress in measured:
+        shape(progress, {"step": int, "bytes": int, "ticks": int, "waiting": bool, "files": OPT_DICT}, "clone.progress")
+    steps = [progress["step"] for progress in measured]
+    assert steps == sorted(steps) and set(steps) <= {1, 2}, steps
+    assert (state["active"], state["clone"]["progress"]) == (True, {"step": 3}), state
     status = s.get("hub", "status").json
     assert status["repo"] == str(dest.resolve())
+    assert (dest / ".git" / "objects").is_dir() and any(dest.rglob("*.gml")), "the clone holds no city data"
+    # the page, given the hub's answers, ends on the done screen
+    screens = setup_screens(polls[0], state)
+    assert "Ready to go" in screens[-1]["screen"], screens[-1]["screen"]
     refused(s.post("hub", "setup_clone", {"dest": str(dest)}), 409, "a second clone")
 
 

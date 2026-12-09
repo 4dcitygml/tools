@@ -8,7 +8,7 @@ is written with image data in it, the workflow reads it again and, if the data i
 in sight, takes it out of sight ("received"). A proposal sent with the tool is out of
 sight already by then; what is left is a send whose second edit did not arrive, and
 what was posted without the tool. A pull request is guarded as an issue is (v3): its
-conversation is locked to the city's people when it is opened
+conversation is locked to the city's staff when it is opened
 (pull_request_lock.py), and what they write there is kept out of sight all the same.
 
 The events (intake.yml): `issues` (an issue's text), `pull_request_target` (a pull

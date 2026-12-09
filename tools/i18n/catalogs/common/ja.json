@@ -14,15 +14,15 @@
   "common.confirm_identity_unset": "（未設定。先にハブでアカウントを選んでください）",
   "common.confirm_destination": "送信先：{city}",
   "common.confirm_lead": "「この内容で送信」を押すと、次のことが行われます：",
-  "common.send_sending": "送信しています。2 分ほどかかります。この画面を閉じないでください。",
-  "common.send_no_answer": "エディタから応答がありませんでした。提案は送られたか、まだ送信中の可能性があります。数分待ち、ハブの「自分の提案」を確認してから、必要な場合だけ送り直してください。",
-  "common.send_received": "提案を受け付けました（受付番号 {n}）。GitHub で読めます。先にチェックが行われ、そのあと都市の人が見ます。進み具合はハブの「自分の提案」に表示されます。",
-  "common.sent_view_github": "提案を GitHub で確認する",
+  "common.send_sending": "提案を準備し、このコンピュータでチェックしています。少しお待ちください。",
+  "common.send_no_answer": "エディタに応答がありませんでした。提案はすでに送信待ちになっている可能性があります。ハブの「自分の提案」を確認してください。もう一度送っても問題ありません。",
+  "common.send_handed_over": "提案をバックグラウンドで送信しています。数分かかりますが、作業を続けられます。進み具合はハブの「自分の提案」に表示されます。送信が終わる前にハブを閉じた場合は、次にハブを起動したときに送信されます。",
   "common.copy_note": "以前に送った提案の控えです。もう一度送るまで何も送られません。送ると新しい提案になります。",
-  "common.send_arrived": "以前の提案はすでに届いていました（受付番号 {n}）。二重には送っていません。",
   "common.agree_policy": "送信すると、ここに表示した都市のデータ提供方針（バージョン {version}）に同意したことになります。",
   "common.agree_policy_box": "下に表示したデータ提供方針を読み、同意します。",
   "common.err_copy_building": "その提案の建物は、このコンピュータのデータにもうありません。",
   "common.choose_other_building": "← 別の建物を選ぶ",
-  "common.open_in_tool": "{tool}で開く"
+  "common.open_in_tool": "{tool}で開く",
+  "common.staff_of": "{operator}の担当者",
+  "common.staff_city": "都市の担当者"
 }

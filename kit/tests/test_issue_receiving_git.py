@@ -13,6 +13,7 @@ import contextlib
 import os
 import struct
 import sys
+from unittest import mock
 from xml.etree import ElementTree
 
 import pytest
@@ -23,6 +24,7 @@ from issue_stage import issue_publishable as publishable  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
 from issue_stage import issue_showing as showing  # noqa: E402
 from shared.git_client import joined  # noqa: E402
+from workflow import issue_run  # noqa: E402
 import plumbing  # noqa: E402
 from plumbing import ANN, put, raw, repository  # noqa: E402
 from test_image_head import jpeg  # noqa: E402
@@ -158,6 +160,37 @@ def test_a_proposal_made_before_the_city_changed_its_workflows_is_refused_and_on
     refused_with(world.receive(cargo, head)[0], "workflows have changed since")
 
 
+def test_in_a_run_a_proposal_is_judged_on_the_main_the_run_read_whatever_the_city_did_since(world):
+    cargo, head = world.propose({"citygml/a.gml": GML % 3})
+    read = world.main                                                                                 # the main the run's first job checked out
+    world.city_moves({".github/workflows/of-the-city.yml": b"on: push\n"})                            # on the main of this moment it would be refused
+    with receiving.received(world.clone, world.got(cargo, head), None, read) as (_repo, found):
+        assert found["problems"] == [], found["problems"]
+
+
+def test_outside_a_run_the_intake_judges_on_the_citys_main_of_this_moment(world):
+    moved = world.city_moves({"citygml/other.gml": GML % 9})                                          # the intake's clone has not seen it yet
+    cargo, head = world.propose({"citygml/a.gml": GML % 3}, base=moved)
+    problems, found = world.receive(cargo, head)                                                      # no base handed in: the main is fetched first
+    assert (problems, found and found["base"]) == ([], moved)
+
+
+def test_the_judging_step_works_in_a_checkout_by_commit_id_that_has_no_branch(world, tmp_path):
+    cargo, head = world.propose({"citygml/a.gml": GML % 3})
+    runner = repository(str(tmp_path / "runner"))                                                     # the runner's checkout, made by commit id:
+    put(runner, "fetch", "-q", world.city, "+refs/heads/*:refs/remotes/origin/*")                     # the city's branches as remote ones only,
+    put(runner, "update-ref", "--no-deref", "HEAD", world.main)                                       # and HEAD on the commit itself
+    assert put(runner, "for-each-ref", "refs/heads") == ""
+    event, output = tmp_path / "event.json", tmp_path / "output"
+    event.write_text('{"action": "edited", "issue": {"number": 7}}', encoding="utf-8")
+    (tmp_path / issue_run.KEPT).write_text(issue_run.kept({**world.got(cargo, head), "number": 7}), encoding="utf-8")
+    env = {"GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": "owner/repo", "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_WORKSPACE": runner}
+    with mock.patch.dict(os.environ, env):
+        issue_run.main(["judge"], received=receiving.received, refused=receiving.REFUSED)
+    assert output.read_text(encoding="utf-8") == "found=[]\n"                                         # judged, and nothing refused
+
+
 def test_a_bundle_that_is_damaged_or_builds_on_what_the_city_lacks_is_refused(world):
     cargo, head = world.propose({"citygml/a.gml": GML % 3})
     assert world.receive(cargo[:-40], head)[0] == [BUNDLE] and world.receive(b"not a bundle at all\n", head)[0] == [BUNDLE]
@@ -169,7 +202,7 @@ def test_a_bundle_that_is_damaged_or_builds_on_what_the_city_lacks_is_refused(wo
 
 def test_a_bundle_holds_one_branch_and_a_safe_name_is_asked_of_it(world):
     base = world.commit({**world.files, "citygml/a.gml": GML % 3}, [world.main])
-    for name, refs in (("a tag", ["refs/tags/v1"]), ("the head", ["HEAD"]), ("a sign git allows", ["refs/heads/a+b"]), ("a name that is no ascii", ["refs/heads/x東"]),
+    for name, refs in (("a tag", ["refs/tags/v1"]), ("the head", ["HEAD"]), ("a sign git allows", ["refs/heads/a+b"]), ("a name that is no ascii", ["refs/heads/xé"]),
                        ("two branches", ["refs/heads/x", "refs/heads/y"])):
         pointing = {ref: base for ref in refs if ref != "HEAD"}
         if refs == ["HEAD"]:
