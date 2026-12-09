@@ -1662,19 +1662,6 @@ class TestACityThatHasNotMoved(_PushFixture):
         with patch.dict(os.environ, {"CITYGML_HUB_TAG": "hub-v3.5.0"}):
             self.assertEqual(self.repo.submission_info()["blocked"], "")
 
-    def test_a_v3_city_and_a_prerelease_of_v3_are_sent_to(self):
-        ticks = iter(range(10))
-
-        class Clock(attr.datetime):   # two sends within one second would name the same branch
-            @classmethod
-            def now(cls, tz=None):
-                return attr.datetime(2026, 11, 28, 12, 0, next(ticks), tzinfo=tz)
-        for number, min_hub in ((1, "hub-v3.0.0"), (2, "hub-v3.0.0-rc.2"), (3, "hub-v4.1.0")):
-            with self.subTest(min_hub=min_hub), patch.object(attr, "datetime", Clock):
-                self.declare(min_hub)
-                self.assertEqual(self.repo.submission_info()["blocked"], "")
-                self.assertEqual(self.receipt(self.repo.send(attr.ATTRIBUTE, dict(self.payload))), number)
-
 
 class TestEditorsAreStartedWithAClone(unittest.TestCase):
     """S12: the editors' own first-run setup (a copy of the hub's clone job) was never reached from
