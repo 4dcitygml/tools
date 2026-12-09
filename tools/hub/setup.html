@@ -34,9 +34,16 @@
     padding:10px 12px; font-size:12.5px; line-height:1.6; color:var(--muted);
     font-family:ui-monospace,Menlo,monospace; height:104px; overflow:hidden; margin-top:12px; }
   .bar { height:8px; background:var(--border); border-radius:5px; overflow:hidden; margin-top:12px; }
-  .bar > i { display:block; height:100%; background:var(--ok); width:30%;
-    animation:slide 1.6s ease-in-out infinite; }
-  @keyframes slide { 0%{margin-left:-30%} 100%{margin-left:100%} }
+  .bar > i { display:block; height:100%; background:var(--ok); }
+  /* the import's three steps: finished ones filled, the current one marked */
+  .phases { display:flex; gap:8px; list-style:none; padding:0; margin:12px 0; font-size:14px; }
+  .phases li { flex:1; text-align:center; padding:6px 4px; border:1px solid var(--border); border-radius:8px; color:var(--muted); }
+  .phases li.past { background:var(--ok); border-color:var(--ok); color:#fff; }
+  .phases li.now { border:2px solid var(--ok); color:var(--text); font-weight:700; }
+  /* the sign of work: one of its dots is lit, the next one only after a poll that found growth */
+  .sign { display:inline-flex; gap:5px; margin-top:12px; }
+  .sign i { width:8px; height:8px; border-radius:50%; background:var(--border); }
+  .sign i.lit { background:var(--ok); }
   details { margin-top:14px; font-size:14px; line-height:1.8; color:var(--muted); }
   details summary { cursor:pointer; color:var(--accent); font-size:14px; }
   details .in { padding:10px 2px 0; }
@@ -80,7 +87,7 @@ let returnTabTitle = false; // do not change the return-tab title even while the
 // Which screen we are on (0=connect / 1=import / 2=done); in account mode the dashboard follows the account
 function stepOf(s) {
   if (!s || MODE === 'account') return 0;
-  if (s.active || (s.clone && s.clone.done)) return 2;
+  if (s.active) return 2;
   return s.login ? 1 : 0;
 }
 
@@ -161,6 +168,14 @@ function screenNoCity() {
   };
 }
 
+// A measured amount of data for a person: 1234567 -> "1.2 MB"
+function amount(bytes) {
+  const units = ['kB', 'MB', 'GB'];
+  let n = bytes / 1000, u = 0;
+  while (n >= 1000 && u < units.length - 1) { n /= 1000; u++; }
+  return (u ? n.toFixed(1) : Math.round(n)) + ' ' + units[u];
+}
+
 // ---- Screen 2: import the data (straight from the city's repository) ----
 function screenClone(s) {
   const c = s.clone || {};
@@ -184,16 +199,28 @@ function screenClone(s) {
       nav: `<span class="hint">${t('hub.setup_git_missing_hint')}</span>`,
     };
   }
-  if (c.running) {
-    const p = c.progress;   // what git has received so far (its own count)
+  if (c.running || c.done) {
+    // What the hub measured at this poll (git_sync.CloneJob): the step, its amount, and `ticks`, which grows only
+    // when something arrived; no total is known while receiving, so there is no percentage and no bar for it.
+    const p = c.progress || {step: 1, bytes: 0, ticks: 0};
+    const phases = [t('hub.setup_phase_receive'), t('hub.setup_phase_write'), t('hub.setup_phase_open')].map((name, k) =>
+      `<li class="${k + 1 < p.step ? 'past' : k + 1 === p.step ? 'now' : ''}">${k + 1}. ${name}</li>`).join('');
+    const f = p.files;
+    const lead = p.step === 1 ? t('hub.setup_receiving', {amount: amount(p.bytes)})
+      : p.step === 2 ? t('hub.setup_writing', {amount: amount(p.bytes)}) +
+        (f ? ' ' + t('hub.setup_writing_files', f) : '')
+      : t('hub.setup_opening');
     return {
       html: `<h1>${t('hub.setup_cloning_title')}</h1>
-        <p class="lead">${p ? t('hub.setup_cloning_received', p)
-          : t('hub.setup_cloning_lead')}</p>
-        <div class="bar">${p ? `<i style="width:${p.percent}%;animation:none"></i>` : '<i></i>'}</div>
+        <ol class="phases">${phases}</ol>
+        <p class="lead">${lead}</p>
+        ${f ? `<div class="bar"><i style="width:${f.percent}%"></i></div>` : ''}
+        ${c.error ? `<div class="err">${t('hub.setup_open_error', {error: esc(c.error)})}</div>`
+          : `<div class="sign">${[0, 1, 2, 3, 4].map(k => `<i class="${k === (p.ticks || 0) % 5 ? 'lit' : ''}"></i>`).join('')}</div>`}
+        ${p.waiting ? `<p class="lead">${t('hub.setup_waiting_answer')}</p>` : ''}
         <div class="log">${(c.log || []).map(esc).join('<br>')}</div>
         <div class="safe">${t('common.keep_terminal_open')}</div>`,
-      nav: `<span class="hint">${t('hub.setup_cloning_hint')}</span>`,
+      nav: c.error ? `<button onclick="doOpenAgain()">${t('hub.setup_btn_open_again')}</button>` : `<span class="hint">${t('hub.setup_cloning_hint')}</span>`,
     };
   }
   const retry = Boolean(c.error);
@@ -322,6 +349,7 @@ async function doClone() {
     if (e.data) { st = {...st, clone: {...(st.clone || {}), error: e.message}}; render(); }
   }
 }
+async function doOpenAgain() { if (await act('/api/setup/open', {})) await poll(); }
 async function recheck() { await poll(); }
 
 // ---- State polling (always on; auto-detects approval and clone completion and advances the screen) ----

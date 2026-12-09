@@ -42,7 +42,7 @@ def run_folder(env=os.environ) -> Path:
 class Row:
     key: str             # the row's name (Exchange Contract A6)
     label_key: str       # ci catalog key of the display name
-    label: str           # English display name
+    label: str           # English display name in the rows judge_change hands on; held equal to the ci catalog's by test
     severity: str        # BLOCKING or ADVISORY
 
 

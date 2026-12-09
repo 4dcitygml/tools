@@ -6,14 +6,14 @@ A pull request made for a proposal is the fair copy of what was settled on its i
 (the run's checks, handover_run.py). Back across the line comes one fact, held by GitHub:
 a pull request whose text closes an issue is tied to it. An issue with such a pull request
 is taken up. This file is the whole agreement between the two stages: no network, no git.
-The pull request is one the city's people could have opened by hand:
+The pull request is one the city's staff could have opened by hand:
 
     branch   intake/<issue>-<commit>, holding the proposer's commit, unchanged (`branch`)
-    title    the issue's title as one line that GitHub makes nothing of (`title`): line
+    title    the issue's title as one line that GitHub makes nothing of (issue_intake.title): line
              breaks as spaces, a backtick as ', in a code span when it holds an @, a #, an &,
              a < or >, a bracket or a link; at most 256 characters, the span included, a
              longer one cut and ended with ...
-    body     the closing line, an empty line, the proposer's text (`description`) in code
+    body     the closing line, an empty line, the proposer's text (issue_intake.description) in code
              blocks (the reason section's heading between them), in which closing keywords of
              its own are made harmless; a text too long for a pull request is cut and
              followed by the note on the cut
@@ -34,10 +34,8 @@ from __future__ import annotations
 
 import re
 
-from interfaces import handover_run
-from interfaces.handover_issue import REASON_ANCHOR, REASON_HEADING, TEXT_LIMIT
-
 BASE = "main"        # the city's main: the pull request is opened on it, and the issue stage judges a commit against it
+TITLE_LIMIT = 256   # GitHub: characters in the title of an issue or a pull request
 CHECK = "ci-report"   # the name of the pull request's one check (a check run): the city's template writes it under this same name, the tools read it by it
 PREFIX = "intake/"   # every branch this handover makes begins so
 _BRANCH = re.compile(re.escape(PREFIX) + r"(\d{1,9})-([0-9a-f]{10})")      # a branch as `branch` names it: the issue, the commit
@@ -57,7 +55,7 @@ def branch(number: int, head: str) -> str:
 
 def made_here(name: str, from_a_fork: bool) -> bool:
     """Whether a pull request is one this handover made, for any issue: opened by one of the
-    city's people for someone's proposal, from a branch of the city repository."""
+    city's staff for someone's proposal, from a branch of the city repository."""
     return not from_a_fork and (name or "").startswith(PREFIX)
 
 
@@ -77,7 +75,7 @@ def issue_of(name: str, from_a_fork: bool) -> "int | None":
 
 def fair_copy(number: int, name: str, from_a_fork: bool, head: str, passed: "str | None") -> "str | None":
     """The one check on a pull request made for a proposal: None when it is the fair copy of
-    what was settled on issue `number`, and why not otherwise, for the city's people to read
+    what was settled on issue `number`, and why not otherwise, for the city's staff to read
     in the check's output. `name`, `from_a_fork` and `head` are the pull request's branch,
     whether it comes from a fork, and its head commit's full id; `passed` is the commit the
     issue's result judged and passed (handover_run.passed of the result that counts for
@@ -154,42 +152,11 @@ def claims_a_look(text: str) -> bool:
     return bool(_LOOK_TRAILER.search(text or ""))
 
 
-CUT_NOTE = "(Part of the text above is cut to fit what a pull request holds; the whole of it is in issue #{number}.)"
-
-
-def description(number: int, said: dict) -> str:
-    """The text of a pull request made for a proposal: the closing line, an empty line, the
-    proposer's own text, and nothing else; it stands in code blocks (handover_run.inert; the tool's own heading of the reason section between
-    two of them), so that no mention, reference, link, image or tag in it is made anything of; closing keywords are defused as well, and the
-    text stays readable. A text that would pass GitHub's limit for a pull request's text (TEXT_LIMIT) once made inert is cut, and CUT_NOTE follows. The closing line stands first, where nothing the
-    text opens (a code block left open, a comment) can take it out of GitHub's reading.
-    `said` are the proposer's words as the issue stage hands them on; "text" is read of them."""
-    heading = f"## {REASON_HEADING} {REASON_ANCHOR}"      # the tool's own line (`laid_out`), left as it is: the city's check finds the reason section by it
-    before, found, after = defused(said["text"]).partition("\n" + heading + "\n")
-
-    def made(before: str, after: str, note: str = "") -> str:
-        parts = [handover_run.inert(before) if before.strip() else "", heading if found else "", handover_run.inert(after) if after.strip() else "", note]
-        return closes_line(number) + "\n\n" + "\n\n".join(part for part in parts if part)
-    body = made(before, after)
-    note = CUT_NOTE.format(number=number)
-    while len(body) > TEXT_LIMIT:      # making a text inert makes it longer (up to three times): the longer part is cut, the issue holds the whole
-        cut = lambda part: part[:len(part) - len(part) * (len(body) - TEXT_LIMIT) // len(body) - 1]      # noqa: E731  its share of what is too much, and one more
-        before, after = (cut(before), after) if len(before) >= len(after) else (before, cut(after))
-        body = made(before, after, note)
-    return body
-
-
-def title(said: dict) -> str:
-    """The title of a pull request made for a proposal: the issue's title as one line that GitHub makes nothing of
-    (handover_run.inert_line)."""
-    return handover_run.inert_line(said["title"])
-
-
-_CLOSING_FIRST = re.compile(r"\ACloses #\d+(?:\r?\n\r?\n|[^\S\n]*\Z)")      # description's first line; GitHub's editor writes \r\n
+_CLOSING_FIRST = re.compile(r"\ACloses #\d+(?:\r?\n\r?\n|[^\S\n]*\Z)")      # issue_intake.description's first line; GitHub's editor writes \r\n
 
 
 def closing(text: str) -> "tuple[str, str] | None":
-    """A pull request's text split into the closing line, as `description` writes it before
+    """A pull request's text split into the closing line, as issue_intake.description writes it before
     the proposer's text, and the rest; None when the text does not begin with it."""
     found = _CLOSING_FIRST.match(text or "")
     return (found.group(0), text[found.end():]) if found else None
@@ -250,7 +217,7 @@ def tables() -> dict:
     head = "0123456789abcdef0123456789abcdef01234567"
     copy = [("Branch in the city repository, holding the proposer's commit unchanged", f"`{branch(12, head)}` (the issue, then the commit's first ten characters)"),
             ("Title", "The issue's title as one line (line breaks as spaces, a backtick as `'`), in a code span when it holds an `@`, a `#`, "
-                      f"an `&`, a `<` or `>`, a bracket or a link; at most {handover_run.TITLE_LIMIT} characters, the span included, a longer one cut and ended with `...`"), ("Body, line 1", f"`{closes_line(12)}`"),
+                      f"an `&`, a `<` or `>`, a bracket or a link; at most {TITLE_LIMIT} characters, the span included, a longer one cut and ended with `...`"), ("Body, line 1", f"`{closes_line(12)}`"),
             ("Body, after an empty line", "The proposer's text in code blocks (the reason section's heading between them); the space after a closing keyword is written as "
              "an entity, e.g. `` " + defused("Closes #7") + " ``; a text too long for a pull request is cut and followed by the note on the cut"),
             ("The one check", "The head is the commit the issue's run judged and passed"),

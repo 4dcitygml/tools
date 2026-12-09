@@ -44,7 +44,7 @@ class SemanticRegistryTest(unittest.TestCase):
             for key, path in R.attributes_for(edition).items():
                 self.assertEqual(R.key_for(path, edition), key)
         self.assertEqual(R.key_for("/buildingDisasterRiskAttribute/BuildingRiverFloodingRiskAttribute/rankOrg", "iur-2.0"), "risk.river.rank")
-        self.assertEqual(R.key_for("/stringAttribute[@name=地区計画]/value[0]", "iur-3.2"), "generic.string")
+        self.assertEqual(R.key_for("/stringAttribute[@name=Bebauungsplan]/value[0]", "iur-3.2"), "generic.string")
         self.assertIsNone(R.path_for("quality.geometrySrcDesc.lod0", "iur-2.0"))
         self.assertEqual(R.path_for("quality.geometrySrcDesc", "iur-2.0"), "/buildingDataQualityAttribute/BuildingDataQualityAttribute/geometrySrcDesc")
 

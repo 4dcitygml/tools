@@ -167,7 +167,7 @@ def test_a_pull_request_s_text_with_an_image_keeps_the_closing_line_and_stays_ti
 
 def test_a_text_that_does_not_begin_with_the_closing_line_goes_whole():
     data = "my photo\n\n![east wall](data:image/png;base64,AAAA)"
-    made = pr.description(12, {"text": ""})
+    made = intake.description(12, {"text": ""})
     assert out_of_sight.kept(data, True) == fmt.PLACEHOLDER                  # a pull request one of the city's people opened by hand
     assert out_of_sight.kept("note\n" + made + data, True) == fmt.PLACEHOLDER    # the closing line not at the start
     assert out_of_sight.kept(made + data, False) == fmt.rewritten(made + data) == fmt.PLACEHOLDER   # an issue or a comment: as before

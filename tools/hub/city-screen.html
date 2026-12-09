@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title data-i18n="screen.title">Proposals waiting for the city — Building data management</title>
+<title data-i18n="screen.title">Review of proposals — Building data management</title>
 <style>
   html,body { min-height:100%; font-size:14px; }
   header { height:58px; padding:0 22px; display:flex; align-items:center; gap:16px; }
@@ -21,6 +21,10 @@
   .item.active { border:2px solid var(--accent); padding:9px 11px; background:#f0f7ff; }
   .item .title { font-weight:650; line-height:1.45; }
   .item .meta { color:var(--muted); font-size:11px; margin-top:5px; }
+  a.item { text-decoration:none; }
+  .pages { display:flex; flex-wrap:wrap; gap:6px; margin:0 4px 12px; }
+  .page.active { border:2px solid var(--accent); background:#f0f7ff; }
+  .filters { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
   .badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:700; background:#eef1f4; }
   .badge.success { background:#dafbe1; color:#116329; }
   .badge.failure,.badge.error { background:#ffebe9; color:#82071e; }
@@ -57,12 +61,13 @@
 <body>
 <header>
   <a href="/" data-i18n="screen.back">← Back</a>
-  <h1 data-i18n="screen.header">Proposals waiting for the city</h1>
+  <h1 data-i18n="screen.header">Review of proposals</h1>
   <div class="account" id="account"></div>
 </header>
 <div class="layout">
   <aside>
     <div class="sideHead"><h2 data-i18n="screen.list">Proposals</h2><button id="maintain" hidden></button><button id="reload" data-i18n="screen.reload">Refresh</button></div>
+    <div class="pages" id="pages"></div>
     <div id="lists"><div class="empty"><span class="spinner"></span></div></div>
   </aside>
   <main id="main"><div class="empty" data-i18n="screen.select">Select a proposal on the left.</div></main>
@@ -70,51 +75,115 @@
 <div id="toast"></div>
 <script>
 'use strict';
-let queue = null, selected = null, current = null;
+// The page the person chose last time, kept in this browser only; the first time, and wherever the browser keeps nothing, person 1's.
+const PAGE_KEY = 'cityScreen.page', PAGE = /^(record|final|person[1-9][0-9]*)$/;
+function remembered() { try { const p = localStorage.getItem(PAGE_KEY); return PAGE.test(p || '') ? p : 'person1'; } catch (e) { return 'person1'; } }
+function remember(p) { try { localStorage.setItem(PAGE_KEY, p); } catch (e) { /* the page works without it */ } }
+let queue = null, selected = null, current = null, page = remembered();
+const filter = {progress: '', open: '', order: 'newest'};      // the record's filters and order, on the rows already read
 const runLabel = {success:t('screen.run_success'), failure:t('screen.run_failure'), error:t('screen.run_error'), '':t('screen.run_none')};
+// How the record says a proposal stands (the kit's `progress`), in the words of the run's results: the run on the issue or the published copy's check.
+const progressLabel = {running: runLabel[''], passed: runLabel.success, 'to-fix': runLabel.failure, 'did-not-finish': runLabel.error};
+const progressLook = {passed: 'success', 'to-fix': 'failure', 'did-not-finish': 'error'};
 const issueUrl = n => `https://github.com/${queue.nwo}/issues/${n}`;
-const stuckMark = {'check-failed': t('screen.mark_check_failed'), 'conflict': t('screen.mark_conflict'), 'auto-merge-off': t('screen.mark_auto_merge_off')};
 const runOf = r => r.state === 'stalled' ? 'error' : r.run;      // the kit's one state: no result in time is the same as a run that did not finish
-const mark = r => r.stuck ? `<span class="badge failure">${esc(stuckMark[r.stuck] || r.stuck)}</span>` : `<span class="badge ${esc(runOf(r))}">${esc(runLabel[runOf(r)] || runOf(r))}</span>`;
+const mark = r => r.conflict ? `<span class="badge failure">${esc(t('screen.mark_conflict'))}</span>`
+  : `<span class="badge ${progressLook[r.progress] || ''}">${esc(progressLabel[r.progress] || r.progress || '')}</span>`;
 const pre = text => `<pre>${esc(text)}</pre>`;
+// The pages, one a step (the kit places each proposal): the record, the page of each person n, the final look. A person looks at their own page only.
+const people = () => queue.person || [];
+const rowsOf = p => p === 'final' ? queue.final || [] : p.startsWith('person') ? people()[Number(p.slice(6)) - 1] || [] : [];
+const onPages = () => people().flat().concat(queue.final || []);
 
 function row(r) {
-  const proposal = r.kind === 'proposal';
-  return `<button class="item ${selected === r.number ? 'active' : ''}" data-n="${r.number}" data-kind="${esc(r.kind)}">
+  return `<button class="item ${selected === r.number ? 'active' : ''}" data-n="${r.number}">
     <div class="title">#${r.number} ${esc(r.title)}</div>
-    <div class="meta">${proposal ? mark(r) + ' ' : esc(t('screen.not_proposal') + ' (' + r.kind + ')')}
-      @${esc(r.author)} · ${t('screen.oks',{n:r.looked,needed:r.needed})}${r.over ? ' · ' + t('screen.over') : ''}${r.later ? ' · ' + t('screen.sent_again',{n:r.later}) : ''}</div></button>`;
+    <div class="meta">${mark(r)} @${esc(r.author)} · ${t('screen.oks',{n:r.looked,needed:r.needed})}${r.later ? ' · ' + t('screen.sent_again',{n:r.later}) : ''}</div></button>`;
+}
+function pageButtons() {
+  const button = (id, label) => `<button class="page ${page === id ? 'active' : ''}" data-page="${id}">${esc(label)}</button>`;
+  return button('record', t('screen.page_record', {count: queue.open || 0}))
+    + people().map((rows, i) => button('person' + (i + 1), t('screen.page_person', {n: i + 1, count: rows.length}))).join('')
+    + button('final', t('screen.page_final', {count: (queue.final || []).length}));
 }
 function renderLists() {
   const cases = queue.maintenance || [];
   $('maintain').hidden = !cases.length;      // shown only when there is something to do
   $('maintain').textContent = t('screen.maintenance_btn', {count: cases.length});
-  const group = (title, rows) => rows.length ? `<h2>${title}</h2>${rows.map(row).join('')}` : '';
-  $('lists').innerHTML = (queue.waiting.length || queue.stuck.length ? '' : `<div class="empty">${t('screen.none')}</div>`)
-    + group(t('screen.waiting'), queue.waiting) + group(t('screen.stuck'), queue.stuck)
+  $('pages').innerHTML = pageButtons();
+  const rows = rowsOf(page);
+  $('lists').innerHTML = (page === 'record' ? '' : rows.length ? rows.map(row).join('') : `<div class="empty">${esc(t('screen.page_empty'))}</div>`)
+    + ((queue.skipped || []).length ? `<div class="notice">${esc(t('screen.skipped', {n: queue.skipped.length, numbers: queue.skipped.map(n => '#' + n).join(', ')}))}</div>` : '')
     + (queue.pulls.length ? `<h2>${t('screen.own_pulls')}</h2>${queue.pulls.map(p =>
       `<a class="plain" href="${esc(p.url)}" target="_blank" rel="noopener">#${p.number} ${esc(p.title)} · @${esc(p.author)} ↗</a>`).join('')}` : '');
-  document.querySelectorAll('.item').forEach(b => b.onclick = () => b.dataset.kind === 'proposal' ? select(Number(b.dataset.n)) : window.open(issueUrl(b.dataset.n), '_blank', 'noopener'));
+  document.querySelectorAll('.page').forEach(b => b.onclick = () => choose(b.dataset.page));
+  document.querySelectorAll('.item').forEach(b => b.onclick = () => select(Number(b.dataset.n)));
+}
+function choose(p) {      // another page: nothing of the earlier one stays selected
+  page = p; remember(p); epoch++; selected = null; current = null; renderLists(); showPage();
+}
+// The record: every proposal, open or closed, only to look at; each line opens its issue on GitHub. The filters and the order are of the rows read.
+const recordRow = r => `<a class="item" href="${issueUrl(r.number)}" target="_blank" rel="noopener"><div class="title">#${r.number} ${esc(r.title)} ↗</div>
+  <div class="meta">${mark(r)} <span class="badge">${r.open ? t('screen.open') : t('screen.closed')}</span> @${esc(r.author)}${r.over ? ' · ' + t('screen.over') : ''}</div>
+  ${r.open && r.check === 'pending' ? `<div class="meta">${esc(t('screen.final_waits'))}</div>` : ''}</a>`;
+function renderRecord() {
+  const choice = (id, value, options) => `<select id="${id}">${options.map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+  const all = queue.record || [], rows = all.filter(r => (!filter.progress || r.progress === filter.progress) && (!filter.open || String(r.open) === filter.open))
+    .sort((a, b) => filter.order === 'oldest' ? a.number - b.number : b.number - a.number);
+  return `<p class="muted">${esc(t('screen.record_hint'))}</p>
+    <div class="filters">${choice('fProgress', filter.progress, [['', t('screen.filter_progress_all')], ...Object.entries(progressLabel)])}
+      ${choice('fOpen', filter.open, [['', t('screen.filter_open_all')], ['true', t('screen.open')], ['false', t('screen.closed')]])}
+      ${choice('fOrder', filter.order, [['newest', t('screen.sort_newest')], ['oldest', t('screen.sort_oldest')]])}</div>
+    ${rows.map(recordRow).join('') || `<div class="empty">${esc(all.length ? t('screen.filter_none') : t('screen.page_empty'))}</div>`}
+    ${queue.cursor ? `<p><button id="more">${t('screen.read_more')}</button></p>` : ''}`;
+}
+function showPage() {
+  if (page !== 'record') { $('main').innerHTML = `<div class="empty">${t('screen.select')}</div>`; return; }
+  $('main').innerHTML = renderRecord();
+  for (const [id, name] of [['fProgress', 'progress'], ['fOpen', 'open'], ['fOrder', 'order']]) $(id).onchange = () => { filter[name] = $(id).value; showPage(); };
+  if (queue.cursor) $('more').onclick = more;
+}
+async function more() {      // the record's next 50 issues (the kit's cursor), added to the rows read
+  const cursor = queue.cursor;
+  if (!cursor) return;
+  $('more').disabled = true;
+  try {
+    const next = await api('/api/screen?cursor=' + encodeURIComponent(cursor));
+    if (queue.cursor !== cursor) return;      // refreshed meanwhile: the record starts again
+    const known = new Set(queue.record.map(r => r.number));
+    queue.record = queue.record.concat(next.record.filter(r => !known.has(r.number)));
+    queue.skipped = [...new Set((queue.skipped || []).concat(next.skipped || []))];      // the record's issues that could not be read, too
+    queue.cursor = next.cursor;
+    renderLists();
+  } catch (e) { toast(t('screen.fetch_error')); }
+  if (page === 'record' && !selected) showPage();
 }
 async function load() {
   try {
-    queue = await api('/api/screen');
+    const before = queue, fresh = await api('/api/screen');
+    if (before && before.record.length > fresh.record.length) {      // the record's rows read so far stay, the first page fresh; "more" goes on after them
+      const known = new Set(fresh.record.map(r => r.number));
+      fresh.record = fresh.record.concat(before.record.filter(r => !known.has(r.number)));
+      fresh.skipped = [...new Set((fresh.skipped || []).concat(before.skipped || []))];
+      fresh.cursor = before.cursor;
+    }
+    queue = fresh;
     $('account').innerHTML = `${t('screen.signed_in')} <b>@${esc(queue.login)}</b>`;
+    if (page.startsWith('person') && Number(page.slice(6)) > people().length) page = 'person1';      // the city asks for fewer OKs now: the first person's page
     renderLists();
+    if (page === 'record' && !selected) showPage();
   } catch (e) { $('lists').innerHTML = `<div class="empty">${t('screen.fetch_error')}<br>${esc(e.message)}</div>`; }
 }
-const fateLabel = {merging: t('screen.fate_merging'), 'taken-in': t('screen.fate_taken_in'),
+const fateLabel = {'taken-in': t('screen.fate_taken_in'),
   closed: t('screen.fate_closed'), returned: t('screen.fate_returned')};
-const listed = n => queue.waiting.concat(queue.stuck).some(r => r.number === n);
 function empty(text, next) {      // nothing to decide on any more: the pane says what became of it and what happens next
   epoch++; selected = null; current = null; renderLists();
   $('main').innerHTML = `<div class="empty">${text ? esc(text) + '<br>' : ''}${next ? esc(next) + '<br>' : ''}${t('screen.select')}</div>`;
 }
-// What happens after an action, in the catalog's words: the hub's answer tells the outcome (`outcome`), the kit's English sentence is not read.
-const nextAfter = (action, outcome, d) => ({ok: {more: () => t('screen.next_ok_more', {missing: Math.max(d.needed - d.oks.length - 1, 1)}),
-  published: () => t('screen.next_ok_last'),
-  merged: () => t('screen.next_merge'),
-  waits: () => t('screen.next_ok_waits')},
+// What happens after an action, in the catalog's words: the kit's answer tells the outcome (`outcome`), the hub words what it did (`shown`); the kit's English is not read.
+// After an OK that is not the last, the proposal is on the page of the person after the next one counted: its OKs before this one, plus this one, plus one.
+const nextAfter = (action, outcome, d) => ({ok: {more: () => t('screen.next_ok_more', {n: d.oks.length + 2}),
+  published: () => t('screen.next_ok_last')},
   merge: {merge: () => t('screen.next_merge')},
   'return': {'return': () => t('screen.next_return')},
   dismiss: {dismiss: () => t('screen.next_dismiss')},
@@ -134,9 +203,9 @@ function skeleton(r) {      // at once, with no request: what the list's row hol
 }
 const failure = (e, id) => `<div class="warn">${t('screen.part_error', {why: esc(e.message)})}</div><p><button id="retry-${id}">${t('screen.retry')}</button></p>`;
 async function select(number, note) {
-  const mine = ++epoch, row = queue.waiting.concat(queue.stuck).find(r => r.number === number);
+  const mine = ++epoch, row = onPages().find(r => r.number === number);
   selected = number; current = null; renderLists();
-  skeleton({number, title: '', author: '', run: '', stuck: '', looked: 0, needed: 0, gid: '', ...row});
+  skeleton({number, title: '', author: '', run: '', progress: '', conflict: false, looked: 0, needed: 0, gid: '', ...row});
   let d;
   try { d = await api(`/api/screen/${number}`); } catch (e) { if (epoch === mine) $('main').innerHTML = `<div class="empty">${t('screen.load_error')}<br>${esc(e.message)}</div>`; return; }
   if (epoch !== mine) return;
@@ -216,15 +285,13 @@ window.addEventListener('message', ev => {
 const boxLabel = {'personal-data': t('screen.box_personal_data'), 'rights': t('screen.box_rights'),
   'target': t('screen.box_target'), 'quality': t('screen.box_quality')};
 const boxText = b => boxLabel[b.name] || b.text;
-const stuckText = {'check-failed': t('screen.stuck_check_failed'),
-  'conflict': t('screen.stuck_conflict'),
-  'auto-merge-off': t('screen.stuck_auto_merge_off')};
 // A panel with a decision is shown only where a decision is possible: S1 the run has not passed, S2 the person's own proposal,
 // S3 the person's OK is given already and others are awaited (each one line, nothing else);
 // S5 else (also: every OK asked for is there and nothing was published; pressing again finishes it), one question with two answers for each point.
+// Every open published copy is on the final look: taken in once its check has passed and GitHub says it does not conflict, only closed when
+// it conflicts or its check failed, else it waits (one line says so).
 const allGiven = d => d.needed > 0 && d.oks.length >= d.needed;
-// A published copy without auto-merge whose check has not finished (not failed, no conflict): it only waits.
-const checkWaits = d => d.stuck === 'auto-merge-off' && !d.mergeable;
+const copyOf = d => ({closing: !!(d.pull && (d.conflict || d.check === 'failed')), merging: !!(d.pull && d.mergeable && !d.conflict)});
 function stateOf(d) {
   if (d.pull !== null || d.returned || d.over) return 'other';
   return d.run !== 'success' ? 's1' : d.self ? 's2' : d.oks.includes(queue.login) && !allGiven(d) ? 's3' : 's5';
@@ -249,15 +316,15 @@ function renderActions(d) {
   const hold = () => d.contentError ? warning(t('screen.content_error',{why: d.contentError}), `<p><button id="retry-decide">${t('screen.retry')}</button></p>`)
     : notice(t('screen.content_wait'), true);
   const unfinished = s5 && d.oks.includes(queue.login) ? `<div class="warn">${esc(t('screen.ok_unfinished', {n: d.oks.length, needed: d.needed}))}</div>` : '';
-  const stuck = checkWaits(d) ? notice(t('screen.stuck_check_waits')) : d.stuck ? warning(stuckText[d.stuck] || d.stuck) : d.over ? warning(t('screen.over_line')) : '';
-  const closing = d.over || (d.stuck && !d.mergeable && !checkWaits(d)), merging = d.stuck && d.mergeable;
+  const {closing, merging} = copyOf(d), stuck = !d.pull ? '' : d.check === 'failed' ? warning(t('screen.stuck_check_failed'))
+    : d.conflict ? warning(t('screen.stuck_conflict')) : '';      // the kit's order (issue_intake.stuck): a failed check first
+  const waits = d.check && !closing && !merging ? notice(t('screen.final_waits')) : '';
   const does = merging ? t('screen.merge_does')
     : closing ? t('screen.close_does') : '';
-  const published = d.pull && !d.stuck && !d.over ? notice(t('screen.fate_merging')) : '';
   const later = d.later && state !== 'other' ? `<div class="notice">${esc(t('screen.later_line', {later: d.later}))}</div>` : '';
   return `${later}${unfinished}${one ? one() : waiting ? hold() : `<p>${t('screen.oks_so_far',{names: d.oks.map(x => '@' + esc(x)).join(', ') || t('screen.nobody'), n: d.oks.length, needed: d.needed})}</p>
     ${d.pull ? `<p><a href="${esc(d.pull.url)}" target="_blank" rel="noopener">${t('screen.pull')} #${d.pull.number} ↗</a></p>` : ''}
-    ${stuck}${published}${does ? `<p class="does">${does}</p>` : ''}`}
+    ${stuck}${waits}${does ? `<p class="does">${does}</p>` : ''}`}
     ${questions}
     <div class="actions">
       ${s5 && d.boxes ? `<button class="primary" id="ok" disabled>${t('screen.ok_btn')}</button>` : ''}
@@ -274,28 +341,31 @@ function syncAnswers(d) {
   $('ok').disabled = yes.length !== d.boxes.length;
   $('return').disabled = no.length === 0;
   $('missing').textContent = $('ok').disabled && $('return').disabled ? t('screen.answer_missing') : '';
-  $('willReturn').textContent = no.length ? t('screen.will_return',{reasons: no.map(b => b.reason).join('; ')}) : '';
+  $('willReturn').textContent = no.length ? t('screen.will_return',{reasons: no.map(boxText).join('; ')}) : '';
 }
 function showDecision() {      // the decision card: its one line where no content is needed, the questions once the content is here
   const d = current, state = stateOf(d);
-  $('h-decide').textContent = state === 's5' || (d.later && state !== 'other') || (d.stuck && !checkWaits(d)) || d.over ? t('screen.decide') : t('screen.where');
+  $('h-decide').textContent = state === 's5' || (d.later && state !== 'other') || copyOf(d).closing || copyOf(d).merging ? t('screen.decide') : t('screen.where');
   fill('decide', renderActions(d));
   if (d.contentError && $('retry-decide')) $('retry-decide').onclick = d.again;
-  const go = (id, action, ask, body) => { const b = $(id); if (b) b.onclick = () => act(action, ask, body && body()); };
+  const go = (id, action, ask, body) => { const b = $(id); if (b) b.onclick = () => act(action, typeof ask === 'function' ? ask() : ask, body && body()); };
   document.querySelectorAll('.ans').forEach(x => x.onchange = () => syncAnswers(d));
   syncAnswers(d);
   if (acting) lockActions(true);      // a card shown while an action runs is as busy as the rest
-  go('ok', 'ok', t('screen.ok_confirm'), () => ({reviewed: d.seen, answers: answers()}));
-  go('dismiss', 'dismiss', t('screen.dismiss_confirm'));
-  go('merge', 'merge', t('screen.merge_confirm'));
-  go('close', 'close', t('screen.close_confirm'));
-  go('return', 'return', t('screen.return_confirm'), () => ({answers: answers()}));
+  // the last OK is decided from this proposal's own OKs and the number asked, at the moment of the click
+  go('ok', 'ok', () => d.oks.length + 1 >= d.needed ? sure(t('screen.ok_confirm_last')) : further(t('screen.ok_confirm')), () => ({reviewed: d.seen, answers: answers()}));
+  go('dismiss', 'dismiss', further(t('screen.dismiss_confirm')));
+  go('merge', 'merge', sure(t('screen.merge_confirm')));
+  go('close', 'close', further(t('screen.close_confirm')));
+  go('return', 'return', further(t('screen.return_confirm')), () => ({answers: answers()}));
 }
+// A confirmation closes with "Are you sure?" only where the step cannot be taken back here: the last OK publishes, "take it in" merges.
+const sure = text => text + '\n\n' + t('screen.sure'), further = text => text + '\n\n' + t('screen.continue');
 let acting = false;
 const lockActions = on => document.querySelectorAll('.actions button').forEach(b => { b.disabled = on; });
 async function act(action, ask, body) {
   const d = current;      // what is acted on, taken before the wait: the answer is judged against it, not against what is shown by then
-  if (acting || !d || !confirm(ask + '\n\n' + t('screen.continue'))) return;
+  if (acting || !d || !confirm(ask)) return;
   acting = true;
   lockActions(true);      // from the click until the answer is handled: no second send, and the buttons show that the page is busy
   let r = null;
@@ -306,24 +376,32 @@ async function act(action, ask, body) {
       // the answer was lost: whether it was done is not known, so the proposal is read again below
       toast(t('screen.act_unknown'));
     }
-    const said = r ? r.text + (r.note ? ' ' + r.note : '') : '', next = r ? nextAfter(action, r.outcome, d) : '';
+    const said = r ? r.shown : '', next = r ? nextAfter(action, r.outcome, d) : '';
     if (r) toast(said + (next ? ' ' + next : ''));
     await load();
     if (selected !== d.number) return;      // another proposal is shown meanwhile: the lists are fresh, that view stays
-    if (listed(d.number)) await select(d.number); else empty(!r || r.outcome === 'published' ? '' : said, next);
+    if (rowsOf(page).some(x => x.number === d.number)) await select(d.number); else      // still on this page: shown again; moved on or gone: said
+      empty(!r || r.outcome === 'published' ? '' : said, next);
   } catch (e) { if (r) toast(t('screen.act_error') + e.message); }      // the re-read failed: after a lost answer its toast stays
   finally { acting = false; lockActions(false); if (current) syncAnswers(current); }      // the shown card's own rules decide again which buttons are on
 }
-// The published copies left open on a closed issue, one at a time: OK closes the copy and deletes its branch (nothing is written on the
-// issue), Cancel stops the walk. A copy that cannot be closed (it is being taken in already) is said, and the walk goes on.
+// The maintenance cases (the kit's), one at a time, each with its own question: OK does what the kit says of the case (`does`), Cancel stops
+// the walk. `let-go` closes the copy and deletes its branch (nothing is written on the issue); `close` tells the proposer and closes the issue
+// (and its copy when open). A case that cannot be done is said, and the walk goes on; a case this page has no words for is left for GitHub's page.
+const caseAsk = {'left-open': c => t('screen.maintenance_confirm', {n: c.number, pull: c.pull}),
+  'check-failed': c => t('screen.maintenance_check_failed', {n: c.number, pull: c.pull}),
+  over: c => t('screen.maintenance_over', {n: c.number, pull: c.pull}),
+  returned: c => t('screen.maintenance_returned', {n: c.number, pull: c.pull})};
 async function maintain() {
   if (acting) return;
   acting = true; $('maintain').disabled = true;
   try {
-    for (const c of queue.maintenance || []) {
-      if (!confirm(t('screen.maintenance_confirm', {n: c.number, pull: c.pull}))) break;
-      try { const r = await api(`/api/screen/${c.number}/maintain`, {pull: c.pull}); if (r.note) alert(r.note); }
-      catch (e) { alert(t('screen.act_error') + e.message); }
+    for (const c of (queue.maintenance || []).filter(c => caseAsk[c.case])) {
+      if (!confirm(caseAsk[c.case](c))) break;
+      try {
+        const r = c.does === 'close' ? await api(`/api/screen/${c.number}/close`, {}) : await api(`/api/screen/${c.number}/maintain`, {pull: c.pull});
+        if (r.note) alert(r.note);
+      } catch (e) { alert(t('screen.act_error') + e.message); }
     }
   } finally { acting = false; $('maintain').disabled = false; }
   await load();

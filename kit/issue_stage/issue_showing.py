@@ -25,7 +25,7 @@ from shared.git_client import joined
 
 # What this module reads of an issue's record (the names are issue_intake.GOT's).
 TAKES = ("number", "kind", "why", "author", "returned", "foreign", "abandoned", "words", "cargo", "head", "texts",
-         "closed", "defect", "result", "over")
+         "closed", "defect", "result", "over", "crowded")
 SHOWN = 1500         # characters of a text that are printed, when all of it is in a file; no text is cut otherwise
 # Besides the control characters below the space: DEL and the second set of control characters, what turns the
 # direction of writing (embeddings, overrides, isolates and the marks LRM, RLM, ALM), the space of no width, the word
@@ -99,22 +99,58 @@ def _line(got: dict, notes: list) -> str:
             + (f" ({'; '.join(notes)})" if notes else ""))
 
 
+# What the issue stage says to a person comes in two forms: its English sentence (the command line, and what is written on GitHub) and a
+# code with its values, which a screen words in its own language (handover_screen.SAID). The kit holds no catalog.
+class Refused(ValueError):
+    """A refusal of the issue stage: str() is its English sentence; `parts` is [{"code", "values", "text"}] (handover_screen.SAID)."""
+
+    def __init__(self, code: str, text: str, **values):
+        super().__init__(text.format(**values))
+        self.parts = [{"code": code, "values": values, "text": str(self)}]
+
+
+class Said(str):
+    """A line of the issue stage for its reader: the English sentence as a str, and `parts` as `Refused` has them. `joined` puts
+    several lines into one, `sep` between them (their parts in order); None when there is none."""
+
+    def __new__(cls, code: str, text: str, **values):
+        said = super().__new__(cls, text.format(**values))
+        said.parts = [{"code": code, "values": values, "text": str(said)}]
+        return said
+
+    @classmethod
+    def joined(cls, *lines: "Said | None", sep: str = " ") -> "Said | None":
+        lines = [line for line in lines if line]
+        if not lines:
+            return None
+        said = str.__new__(cls, sep.join(lines))
+        said.parts = [part for line in lines for part in line.parts]
+        return said
+
+
+# Of an issue that holds more conversation than the intake reads of one (issue_intake.COMMENTS, PERMISSION_READS): the one sentence, on
+# the list and in a refusal.
+CROWDED = ("too much conversation to count the OKs and returns here: this issue is not published or merged; "
+           "for a person to look at on GitHub")
+SKIPPED = "not read here, {n} (too costly to read; for a person to look at on GitHub): {numbers}"
 PUBLISHED = "published, to merge when enough have given their OK (merge):"
 
 
-def list_lines(listed: list, cleanup: list = (), published: list = ()) -> list:
+def list_lines(listed: list, cleanup: list = (), published: list = (), skipped: list = ()) -> list:
     """The intake's list: a line an issue, proposals for one building together, an empty
     line between the groups. Then, under a heading of its own, what is published and waits for its
     merge (`published`), and what is still to clean up (`cleanup`): issues that are taken up or
-    closed, each with what there is to remove."""
+    closed, each with what there is to remove. Last, in one line, the issues that were not
+    read (`skipped`: (number, why) as issue_intake.intake_list gives them)."""
     lines, later = [], followed(listed)
     for group in grouped(listed):
         for got in group:
             newer = later.get(got["number"])
             notes = [got["why"]] * bool(got["why"]) + ["returned"] * got["returned"]
             notes += [f"its sender sent #{newer} after it"] * bool(newer)
+            notes += [CROWDED] * got["crowded"]
             notes += [f"{COMMENTS}, to delete with delete-comment: {got['foreign']}"] * bool(got["foreign"])
-            notes += [OVER] if got["over"] else [f"run: {stands(got)}"] * (got["cargo"] is not None)
+            notes += [OVER] if got["over"] else [f"run: {stands(got)}"] * (got["cargo"] is not None and not got["crowded"])      # crowded: the result was not read
             lines.append(_line(got, notes))
         lines.append("")
     for got in published:
@@ -123,7 +159,8 @@ def list_lines(listed: list, cleanup: list = (), published: list = ()) -> list:
         what = ("the issue, with delete: it was closed and never taken up, and its data stays in the edit history"
                 if got["abandoned"] and not got["defect"] else f"{COMMENTS}, with delete-comment: {got['foreign']}")
         lines += [CLEAN_UP] * (got is cleanup[0]) + [_line(got, ["to remove: " + what])] + [""] * (got is cleanup[-1])
-    return lines
+    numbers = sorted(number for number, _why in skipped)
+    return lines + [SKIPPED.format(n=len(numbers), numbers=", ".join(f"#{number}" for number in numbers))] * bool(numbers)
 
 
 def show_lines(got: dict, oks: list, out: str, report: "dict | None" = None) -> list:
@@ -143,7 +180,7 @@ def show_lines(got: dict, oks: list, out: str, report: "dict | None" = None) -> 
     lines += _quoted("description", said["text"].strip(), _saved(out, f"issue{got['number']}_description.txt", said["text"]))
     lines.append(f"bundle: {len(got['cargo'])} bytes, SHA-256 matches")
     lines += [f"{COMMENTS}, to delete with delete-comment: {got['foreign']}"] * bool(got["foreign"])
-    lines.append(RUN.format(stands=stands(got)))
+    lines += [CROWDED] if got["crowded"] else [RUN.format(stands=stands(got))]      # crowded: the result was not read, so nothing is said of the run
     lines += _quoted("     result", got["result"]["text"]) if got["result"] else []
     lines += [OWN_LOOK, *look(got["number"], report, out)] if report else []
     return lines + [f"OKs so far: {oks or 'none'}", f"reviewed id: {got['head']}"]

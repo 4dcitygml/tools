@@ -24,7 +24,7 @@ from test_handover import ABOUT, blob, built  # noqa: E402
 def listed(number: int, about: "dict | None" = None, **more) -> dict:
     """An issue as the intake's list holds it."""
     return {"number": number, "kind": "proposal", "why": "", "author": "ann", "returned": False, "foreign": [], "abandoned": False, "head": "", "cargo": None,
-            "closed": False, "defect": False, "result": None, "over": False, "words": fmt.words("Update", "", "", about and (about.get("tile", ""), about.get("gid", ""))), **more}
+            "closed": False, "defect": False, "result": None, "over": False, "crowded": False, "words": fmt.words("Update", "", "", about and (about.get("tile", ""), about.get("gid", ""))), **more}
 
 
 def test_a_senders_words_cannot_pass_for_the_tools_own():
@@ -52,8 +52,8 @@ def test_proposals_for_one_building_stand_together_and_the_others_alone():
 
 def test_what_is_still_to_clean_up_stands_under_a_heading_of_its_own():
     waiting = [listed(7), listed(5, {})]
-    left = [listed(6, foreign=[1004, 1009], words=fmt.words("Taken\nup", "", "")), listed(3, abandoned=True, foreign=[1001]),
-            listed(2, kind="off-format", why="no mark", abandoned=True)]
+    left = [listed(6, foreign=[1004, 1009], words=fmt.words("Taken\nup", "", "")), listed(3, abandoned=True, closed=True, foreign=[1001]),
+            listed(2, kind="off-format", why="no mark", abandoned=True, closed=True)]
     lines = showing.list_lines(waiting, left)
     assert lines[:4] == showing.list_lines(waiting) and lines[4] == showing.CLEAN_UP and lines[-1] == "" and len(lines) == 9
     assert lines[5].startswith("#6 ") and lines[5].endswith("Taken?up (to remove: comment(s) with image data that is not the proposal's, or with a history too long to read, with delete-comment: [1004, 1009])")
@@ -204,8 +204,9 @@ def test_the_words_that_become_the_pull_request_stand_behind_a_bar(tmp_path):
 
 def test_how_the_run_stands_is_said_for_each_proposal_and_its_text_stands_behind_a_bar(tmp_path):
     from interfaces import handover_run
+    from workflow import issue_run
     head, main = "a" * 40, "b" * 40
-    result = lambda found: handover_run.read(handover_run.comment(head, main, found))      # noqa: E731
+    result = lambda found: handover_run.read(handover_run.comment(head, main, found, issue_run._of_a_proposal))      # noqa: E731
     failed = result([("CityGML format", True, ["data/t.gml: not well-formed\x1b[2K"]), ("Minimal diff", False, ["churn"])])
     proposal = lambda number, **more: {**listed(number, {"tile": "T", "gid": str(number)}), "head": head, "cargo": b"1", **more}      # noqa: E731
     lines = showing.list_lines([proposal(9), proposal(8, result=result([])), proposal(7, result=failed), proposal(6, result=result(None)),
@@ -224,6 +225,14 @@ def test_how_the_run_stands_is_said_for_each_proposal_and_its_text_stands_behind
     passed = showing.show_lines(proposal(8, result=result([])), ["city-reviewer"], str(tmp_path))
     assert passed[-4:] == ["the run on the issue (the gate): success", "     result | " + handover_run.SAYS[handover_run.SUCCESS],
                            "OKs so far: ['city-reviewer']", "reviewed id: " + head]
+
+
+def test_a_crowded_proposal_is_shown_with_its_sentence_and_nothing_of_a_run_that_was_not_read(tmp_path):
+    crowded = {**listed(9, {"tile": "T", "gid": "9"}, crowded=True), "head": "a" * 40, "cargo": b"1", "texts": []}
+    (line, _gap) = showing.list_lines([crowded])
+    assert line.endswith(f"({showing.CROWDED})"), "the list's line of a crowded proposal says more than the crowded sentence"
+    shown = showing.show_lines(crowded, [], str(tmp_path))
+    assert showing.CROWDED in shown and not any("the run on the issue" in text for text in shown), "a crowded proposal is shown with a line on its run"
 
 
 def test_an_issue_the_run_closed_for_a_defect_is_not_one_to_delete_for_its_data():

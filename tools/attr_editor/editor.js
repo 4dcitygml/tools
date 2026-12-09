@@ -8,7 +8,7 @@
 
 const place = { tile: '', bid: '' };   // the building the page is opened on
 
-// The address keeps naming the building (and a tone label, and the copy the next send takes the place of), so a
+// The address keeps naming the building (and a tone label, and the copy the page is opened on), so a
 // reload comes back to them
 function updateUrl() {
   const q = new URLSearchParams({ tile: place.tile, bid: place.bid });
@@ -34,8 +34,8 @@ function headerLinks() {
   }
 }
 
-// The copy the next send takes the place of (the draft's 3.16): the copy the page was opened on (`&copy=<commit>`),
-// else the last send that did not end as received; a received send leaves none. The page sends it as `earlier`.
+// The copy the page is opened on (`&copy=<commit>`), else the copy of the last send the checks stopped, so
+// that a reload opens on it; a send that was handed over leaves none. A send names no copy: what it replaces is found on GitHub.
 let earlier = new URLSearchParams(location.search).get('copy') || '';
 function earlierAfter(e) { if (e && e.data && e.data.copy) earlier = e.data.copy; }
 
@@ -61,7 +61,7 @@ async function openFromUrl() {
       tile = copy.tile;       // a copy opens on its own building: another tile or building in the address is not used with it
       bid = copy.building;
     } catch (e) {
-      earlier = '';   // nothing to take the place of
+      earlier = '';   // nothing to open on
       copyNote([e.message]);
     }
   }
@@ -104,24 +104,14 @@ function confirmRow([k, v], th = '<th>', td = '<td>') {
   return v === undefined ? `<tr><td colspan="2">${k}</td></tr>` : `<tr>${th}${k}</th>${td}${v}</td></tr>`;
 }
 
-// While a send runs (one request, two minutes and more: the kit waits before the data goes in)
+// While the send's request runs: the proposal is made and checked on this computer (seconds); the sending itself follows it
 function sendingHtml() {
   return '<span class="spinner"></span> ' +
     t('common.send_sending');
 }
 
-// While a send runs, nothing looks like cancelling it or can start another (it goes on whatever the page shows, and
-// its return clears the edits): Cancel is gone, the dialog's fields and all behind the dialog take no input, and
-// leaving or reloading the tab asks first. The pages call it with false as soon as the send has ended either way.
-function whileSending(on) {
-  $('btnCancel').style.display = on ? 'none' : '';
-  for (const id of ['prReason', 'ccAgree']) if ($(id)) $(id).disabled = on;
-  for (const el of document.body.children) if (el.id !== 'modalBack') el.inert = on;
-  window.onbeforeunload = on ? e => { e.preventDefault(); e.returnValue = ''; } : null;
-}
-
-// A send whose request ended without any answer (the computer slept, the connection broke) may still have gone:
-// api() puts `data` on every error the server answered, so one without it had no answer. The pages then leave
+// A send whose request ended without any answer (the computer slept, the connection broke) may still have been handed
+// over: api() puts `data` on every error the server answered, so one without it had no answer. The pages then leave
 // sending again to a newly opened dialog.
 function unanswered(e) {
   if (!('data' in e)) {
@@ -131,15 +121,11 @@ function unanswered(e) {
   throw e;
 }
 
-// What the page says once a send is received (POST /api/send/attr or /api/send/tex): its number and the address on GitHub. A send that
-// did not end as received is an error with a sentence of its own (the page keeps the work: earlierAfter)
+// What the page says once its send is handed over (POST /api/send/attr or /api/send/tex): the hub sends the proposal in the
+// background, and "My proposals" there says how it stands. A send the checks stopped is an error with a sentence of its own
+// (the page keeps the work: earlierAfter)
 function sentHtml(res) {
   earlier = '';
-  const head = res.arrived
-    ? t('common.send_arrived', {n: res.arrived})
-    : t('common.send_received', {n: res.receipt});
-  return `<b>${head}</b>` +
-    `<br><a href="${esc(res.issueUrl)}" target="_blank" rel="noopener">${t('common.sent_view_github')}</a>` +
-    (res.earlierNote ? '<br>' + esc(res.earlierNote) : '') +
+  return `<b>${t('common.send_handed_over')}</b>` +
     (res.checks ? '<br>' + esc(res.checks) : '');   // the checks' notes (#106), composed by the server
 }

@@ -3,7 +3,7 @@
 """Windows commands a person types read the same in cmd.exe and in PowerShell (the city's Start menu entry runs
 hand_over_command, not the shown command: tests/test_shortcuts.py),
 and the shipped Windows scripts are ASCII (Windows PowerShell 5.1 reads a BOM-less .ps1 in the ANSI
-code page: on a Windows whose ANSI code page is not UTF-8, a UTF-8 "..." character printed as mojibake). Read-only: no command runs."""
+code page: on a Windows whose ANSI code page is not UTF-8, a UTF-8 "..." character printed as mojibake). Read-only: no command runs but `git ls-files`."""
 from __future__ import annotations
 
 import re
@@ -11,6 +11,7 @@ import unittest
 from pathlib import PureWindowsPath
 from unittest.mock import patch
 
+from tests.repos import git
 from tests.support import REPO_ROOT, load_app
 
 sc = load_app("shortcuts_windows_commands", "tools/shortcuts.py")
@@ -110,8 +111,8 @@ class TestFetchModeFailure(unittest.TestCase):
 
 class TestWindowsScriptsAreAscii(unittest.TestCase):
     def test_no_byte_outside_ascii(self):
-        scripts = sorted(p for suffix in ("*.ps1", "*.cmd", "*.bat") for p in REPO_ROOT.rglob(suffix)
-                         if ".git" not in p.relative_to(REPO_ROOT).parts)
+        # the repository's own files only: a local copy git does not track is not shipped
+        scripts = sorted(REPO_ROOT / rel for rel in git(REPO_ROOT, "ls-files", "--", "*.ps1", "*.cmd", "*.bat").splitlines())
         self.assertIn(REPO_ROOT / "install" / "release" / "citygml.ps1", scripts)
         for path in scripts:
             for number, line in enumerate(path.read_bytes().splitlines(), 1):

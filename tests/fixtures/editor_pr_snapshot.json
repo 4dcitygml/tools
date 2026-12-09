@@ -4,18 +4,16 @@
       "branch",
       "buildingID",
       "commit",
-      "issueUrl",
-      "ok",
-      "receipt"
+      "ok"
     ],
     "branch": "edit/bldg-1-<time>",
-    "commitMessage": "Update attributes (Storeys Above Ground): 3\n\n- Storeys Above Ground: 3\n- Source (Storeys Above Ground): 801\n\nChecked \"現地調査\" and corrected \"Storeys Above Ground\" to \"3\".\n\n現地調査票で地上階数を確認しました。\n\nBuilding: bldg-1\nRights-Text: 2026-11-29\nCreated-By: citygml-attr-editor",
+    "commitMessage": "Update attributes (Storeys Above Ground): 3\n\n- Storeys Above Ground: 3\n- Source (Storeys Above Ground): 801\n\nChecked \"現地調査\" and corrected \"Storeys Above Ground\" to \"3\".\n\nThe storeys were confirmed on the field survey form.\n\nBuilding: bldg-1\nRights-Text: 2026-11-29\nCreated-By: citygml-attr-editor",
     "changedFiles": [
       "city/udx/bldg/53394611_bldg_6697_op.gml"
     ],
     "issue": {
       "title": "Update building info: Storeys Above Ground",
-      "text": "## Target building\n\n- Building ID: bldg-1\n- Internal data ID: `gml-bldg-1`\n\n## Details\n\n| Item | Before | After | Confirmed source |\n|---|---|---|---|\n| Storeys Above Ground | 2 | 3 | 現地調査 (801) |\n\n## Reason and supporting evidence <!--sec:reason-->\n\nChecked \"現地調査\" and corrected \"Storeys Above Ground\" to \"3\".\n\n現地調査票で地上階数を確認しました。\n",
+      "text": "## Target building\n\n- Building ID: bldg-1\n- Internal data ID: `gml-bldg-1`\n\n## Details\n\n| Item | Before | After | Confirmed source |\n|---|---|---|---|\n| Storeys Above Ground | 2 | 3 | 現地調査 (801) |\n\n## Reason and supporting evidence <!--sec:reason-->\n\nChecked \"現地調査\" and corrected \"Storeys Above Ground\" to \"3\".\n\nThe storeys were confirmed on the field survey form.\n",
       "about": {
         "tile": "53394611",
         "gid": "gml-bldg-1"
@@ -28,9 +26,7 @@
       "branch",
       "buildingID",
       "commit",
-      "issueUrl",
       "ok",
-      "receipt",
       "removed",
       "replaced"
     ],

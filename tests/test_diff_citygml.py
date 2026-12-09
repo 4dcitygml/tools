@@ -249,11 +249,11 @@ class TestAttributeExtraction(_TmpMixin):
         self.assertEqual(attrs["/thematicSrcDesc[1]"], "023")
 
     def test_name_attribute_disambiguates(self) -> None:
-        extra = ('<gen:stringAttribute name="用途"><gen:value>402</gen:value></gen:stringAttribute>'
-                 '<gen:stringAttribute name="構造"><gen:value>1</gen:value></gen:stringAttribute>')
+        extra = ('<gen:stringAttribute name="Nutzung"><gen:value>402</gen:value></gen:stringAttribute>'
+                 '<gen:stringAttribute name="Bauweise"><gen:value>1</gen:value></gen:stringAttribute>')
         attrs = _extract_attributes(self.parse_building(_building("b", extra=extra)))
-        self.assertEqual(attrs["/stringAttribute[@name=用途]/value"], "402")
-        self.assertEqual(attrs["/stringAttribute[@name=構造]/value"], "1")
+        self.assertEqual(attrs["/stringAttribute[@name=Nutzung]/value"], "402")
+        self.assertEqual(attrs["/stringAttribute[@name=Bauweise]/value"], "1")
 
 
 class TestSources(unittest.TestCase):

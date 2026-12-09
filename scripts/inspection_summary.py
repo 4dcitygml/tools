@@ -30,6 +30,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts import city_declaration  # noqa: E402
 from scripts import gate_result, md_report  # noqa: E402
+from tools.i18n import i18n_loader  # noqa: E402
 
 
 def _contract():
@@ -41,16 +42,21 @@ def _contract():
     return module
 
 
-def ci_catalog(city: Path) -> dict:
-    """The ci catalog of the city's language; English (the defaults in the code) on any problem."""
-    try:
-        lang = city_declaration.read(city).language
-        if lang == "en":
-            return {}
-        data = json.loads((REPO_ROOT / "tools/i18n/catalogs/ci" / f"{lang}.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:  # noqa: BLE001 - fail open to English
-        return {}
+def ci_texts(city: Path):
+    """T(key): the text of a ci catalog key in the city's language, laid over English as the
+    screens' texts are (i18n_loader.load_catalog). The catalogs are the one home of every text,
+    English included. The one fallback: a catalog that cannot be read never stops a city's run -
+    an unreadable language gives English, unreadable English gives the key itself. {staff} names the staff of the
+    city's `operator` (the declaration's, in the language of the text)."""
+    catalog: dict = {}
+    declaration = city_declaration.read(city)
+    for lang in dict.fromkeys((declaration.language, "en")):
+        try:
+            catalog = i18n_loader.load_catalog("ci", lang, declaration.operator(lang))
+            break
+        except (OSError, ValueError):
+            continue
+    return lambda key: catalog.get(key, key)
 
 
 def rows(runner_temp: Path, T) -> list[dict]:
@@ -59,7 +65,7 @@ def rows(runner_temp: Path, T) -> list[dict]:
     out = []
     for row in gate_result.ROWS:
         entry = gate_result.read(runner_temp, row.key)
-        out.append({"key": row.key, "label": T(row.label_key, row.label),
+        out.append({"key": row.key, "label": T(row.label_key),
                     "status": entry["status"] if entry else "pending",
                     "severity": row.severity, "ran": bool(entry and entry.get("ran"))})
     return out
@@ -67,25 +73,23 @@ def rows(runner_temp: Path, T) -> list[dict]:
 
 def inspection_comment(checks: list[dict], T) -> str:
     # the signs stay code-side (the hub and older clients match on them), the words localize
-    labels = {"pass": "✅ " + T("ci.label_pass", "Pass"),
-              "warn": "⚠️ " + T("ci.label_warn", "Warning (does not block)"),
-              "fail": "❌ " + T("ci.label_fail", 'Needs a fix'),
-              "error": "⚙️ " + T("ci.label_error", "System error (not your data)"),
-              "na": "− " + T("ci.label_na", "Not applicable"),
-              "pending": "… " + T("ci.label_pending", "Checking")}
+    labels = {"pass": "✅ " + T("ci.label_pass"),
+              "warn": "⚠️ " + T("ci.label_warn"),
+              "fail": "❌ " + T("ci.label_fail"),
+              "error": "⚙️ " + T("ci.label_error"),
+              "na": "− " + T("ci.label_na"),
+              "pending": "… " + T("ci.label_pending")}
     # the heading carries the sign of the worst row (D-a8: it showed the pass sign whatever the rows said)
     worst = next((s for s in ("error", "fail", "pending", "warn") if any(c["status"] == s for c in checks)), "pass")
     lines = [
         "<!-- citygml-automatic-inspection -->",
-        "## " + labels[worst].split(" ", 1)[0] + " " + T("ci.inspection_heading", 'Automated check results'),
+        "## " + labels[worst].split(" ", 1)[0] + " " + T("ci.inspection_heading"),
         "",
-        "| " + T("ci.col_check", "Check") + " | " + T("ci.col_result", "Result") + " |",
+        "| " + T("ci.col_check") + " | " + T("ci.col_result") + " |",
         "|---|---|",
     ]
     lines += [f"| {c['label']} | {labels[c['status']]} |" for c in checks]
-    lines += ["", "<sub>" + T("ci.inspection_footnote",
-                              "Pass is green, not applicable is gray,"
-                              " and unresolved is red.") + "</sub>"]
+    lines += ["", "<sub>" + T("ci.inspection_footnote") + "</sub>"]
     return "\n".join(lines) + "\n"
 
 
@@ -96,26 +100,17 @@ def resubmission_comment(checks: list[dict], runner_temp: Path, T) -> str:
     if system:
         # D16: a gate that could not judge says nothing about the data
         lines += [
-            "## ⚙️ " + T("ci.error_heading", "Some checks could not run"),
-            "", T("ci.error_body", "This is not a problem with the data: a check could not run. "
-                                   "The city's people look into the check itself."),
-            "",
+            "## ⚙️ " + T("ci.error_heading"), "", T("ci.error_body"), "",
         ]
         lines += [f"- ⚙️ {c['label']}" for c in system]
     elif incomplete:
         lines += [
-            "## " + T("ci.incomplete_heading", 'Automated checks are incomplete'),
-            "", T("ci.incomplete_body", "Some checks did not finish. The pull request is analysed again when it is "
-                                        "changed; until then nothing is decided on the data."),
-            "",
+            "## " + T("ci.incomplete_heading"), "", T("ci.incomplete_body"), "",
         ]
         lines += [f"- {c['label']}" for c in incomplete]
     elif failed:
         lines += [
-            "## 💬 " + T("ci.resubmit_heading", "Items to confirm from the automated checks"),
-            "",
-            T("ci.resubmit_intro", 'The proposal has been received. The checks found the following items.'),
-            "",
+            "## 💬 " + T("ci.resubmit_heading"), "", T("ci.resubmit_intro"), "",
         ]
         lines += [f"- ❌ {c['label']}" for c in failed]
         try:
@@ -124,24 +119,14 @@ def resubmission_comment(checks: list[dict], runner_temp: Path, T) -> str:
             repo_scope = {}
         if repo_scope.get("ok") is False and repo_scope.get("rejected"):
             # A11: name the files a city repository does not accept and say where they belong
-            lines += ["", "### " + T("ci.repo_scope_heading", "Files this city repository does not accept"), "",
-                      T("ci.repo_scope_intro",
-                        "A city repository holds data, documents and configuration. Tools, scripts and other code belong in 4dcitygml/tools — please propose them there. The tools version is the `tools` key of 4dcitygml.json; workflow files change only with the label the city's people apply."), ""]
+            lines += ["", "### " + T("ci.repo_scope_heading"), "", T("ci.repo_scope_intro"), ""]
             lines += [f"- {md_report.code(r['path'])} — {md_report.inert(r.get('note') or r.get('category'))}" for r in repo_scope["rejected"]]
-            lines += ["", T("ci.repo_scope_label_note",
-                            "The city's people can accept a CI maintenance change by applying the `tooling` label; the report records that.")]
-        lines += ["", T("ci.resubmit_outro", "Change the pull request to put these right; it is analysed again"
-                                             " when the change is pushed.")]
+            lines += ["", T("ci.repo_scope_label_note")]
+        lines += ["", T("ci.resubmit_outro")]
     else:
-        lines += [
-            "## ✅ " + T("ci.resolved_heading", "Automated checks complete"),
-            "",
-            T("ci.resolved_body", "No items need to be sent again. The city's people look at it next."),
-        ]
+        lines += ["## ✅ " + T("ci.resolved_heading"), "", T("ci.resolved_body")]
     if warned:
-        lines += ["", "### ⚠️ " + T("ci.warnings_heading", "Warnings (no action required)"), "",
-                  T("ci.warnings_body", "These checks noted something worth a look; they do not block the proposal. "
-                                        "Details are in their own comments.")]
+        lines += ["", "### ⚠️ " + T("ci.warnings_heading"), "", T("ci.warnings_body")]
         lines += [f"- ⚠️ {c['label']}" for c in warned]
     return "\n".join(lines) + "\n"
 
@@ -150,12 +135,7 @@ def main(argv: list[str], env=os.environ, city: Path = Path(".")) -> int:
     event = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
     pr = event.get("pull_request", {})   # the PR the gates judged (scripts/pr_event.py, D23)
     runner_temp = gate_result.run_folder(env)
-    catalog = ci_catalog(city)
-
-    def T(key: str, default: str) -> str:
-        value = catalog.get(key)
-        return value if isinstance(value, str) and value else default
-
+    T = ci_texts(city)
     checks = rows(runner_temp, T)
     status = {c["key"]: c["status"] for c in checks}
     out = city / "out"

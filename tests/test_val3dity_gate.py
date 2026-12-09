@@ -106,7 +106,8 @@ class TestEachCallStandsAlone(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, patch.object(g, "_target_crs", return_value=None), \
                 patch.object(g.subprocess, "run", side_effect=run):
             self.assertEqual(g._validate_ids(GML, {"b"}, Path(td), "EPSG:6677"), {"b": {"valid": False, "codes": ["203"]}})
-            self.assertIsNone(g._validate_ids(GML, {"b"}, Path(td), "EPSG:6677"))
+            with self.assertRaises(g.Unjudged):   # no report: not judged, never the previous call's report
+                g._validate_ids(GML, {"b"}, Path(td), "EPSG:6677")
 
     def test_an_undecidable_base_skips_the_file(self):
         from unittest.mock import patch
@@ -118,6 +119,172 @@ class TestEachCallStandsAlone(unittest.TestCase):
                 patch.object(g, "_validate_ids", side_effect=[{"b": V(False, ["203"])}, None]):
             result = g.gate_ci(Path("."), "base", "head", ["t.gml"])
         self.assertEqual((result["regressions"], result["skipped"]), ([], 1))
+
+def _run_with(returncodes, report=None, convert=True):
+    """A stand-in for subprocess.run: citygml-tools (writes subset.json when `convert`) and val3dity (writes `report` text when given)."""
+    def run(cmd, **_kw):
+        if "to-cityjson" in cmd:
+            if convert:
+                out = Path(next(a for a in cmd if a.startswith("--output=")).split("=", 1)[1])
+                (out / "subset.json").write_text("{}")
+            return type("R", (), {"returncode": returncodes})()
+        if report is not None:
+            Path(cmd[cmd.index("--report") + 1]).write_text(report)
+        return type("R", (), {"returncode": 0})()
+    return run
+
+
+class TestWhatCouldNotBeJudgedIsNoPass(unittest.TestCase):
+    """A building that val3dity could not judge is not a pass: it raises Unjudged (the gate exits 2, the row is
+    an error). Nothing to judge (no such building in the data) stays a skip."""
+
+    def _validate(self, run, **kw):
+        import tempfile
+        from unittest.mock import patch
+        from scripts import val3dity_gate as g
+        with tempfile.TemporaryDirectory() as td, patch.object(g, "_target_crs", return_value=None), \
+                patch.object(g.subprocess, "run", side_effect=run):
+            return g._validate_ids(GML, kw.get("ids", {"b"}), Path(td), "EPSG:32631")   # a CRS given: none is looked up
+
+    def test_a_converter_that_fails_is_unjudged(self):
+        from scripts import val3dity_gate as g
+        with self.assertRaisesRegex(g.Unjudged, "citygml-tools could not convert it .exit 1"):
+            self._validate(_run_with(1, convert=False))
+
+    def test_a_converter_that_writes_nothing_is_unjudged(self):
+        from scripts import val3dity_gate as g
+        with self.assertRaises(g.Unjudged):
+            self._validate(_run_with(0, convert=False))
+
+    def test_a_val3dity_that_writes_no_report_is_unjudged(self):
+        from scripts import val3dity_gate as g
+        with self.assertRaisesRegex(g.Unjudged, "wrote no report"):
+            self._validate(_run_with(0))
+
+    def test_a_report_that_cannot_be_read_is_unjudged(self):
+        from scripts import val3dity_gate as g
+        with self.assertRaisesRegex(g.Unjudged, "cannot be read"):
+            self._validate(_run_with(0, report="{not json"))
+
+    def test_a_report_that_is_no_object_is_unjudged(self):
+        from scripts import val3dity_gate as g
+        with self.assertRaisesRegex(g.Unjudged, "cannot be read .it is not a JSON object"):
+            self._validate(_run_with(0, report="[]"))
+
+    def test_data_without_a_known_crs_is_unjudged_and_says_where_the_city_declares_it(self):
+        import tempfile
+        from unittest.mock import patch
+        from scripts import val3dity_gate as g
+        with tempfile.TemporaryDirectory() as td, patch.object(g, "_file_crs", return_value=None):
+            with self.assertRaises(g.Unjudged) as raised:
+                g._validate_ids(GML, {"b"}, Path(td), None, None)
+        self.assertEqual(str(raised.exception),
+                         "no coordinate reference system is known: the city's declaration names none and the file names "
+                         'none that is known. The city declares it as "crs" in its 4dcitygml.json')
+
+    def test_a_declared_crs_is_enough_when_the_file_names_none(self):
+        import tempfile
+        from unittest.mock import patch
+        from scripts import val3dity_gate as g
+        report = '{"features": [{"id": "b", "validity": true, "errors": []}]}'
+        with tempfile.TemporaryDirectory() as td, patch.object(g, "_file_crs", return_value=None), \
+                patch.object(g, "_target_crs", return_value=None), \
+                patch.object(g.subprocess, "run", side_effect=_run_with(0, report=report)):
+            self.assertEqual(g._validate_ids(GML, {"b"}, Path(td), None, "EPSG:32631"), {"b": {"valid": True, "codes": []}})
+
+    def test_no_such_building_in_the_data_stays_a_skip(self):
+        self.assertIsNone(self._validate(_run_with(0), ids={"not-there"}))
+
+    def test_a_judged_building_is_not_unjudged(self):
+        report = '{"features": [{"id": "b", "validity": true, "errors": []}]}'
+        self.assertEqual(self._validate(_run_with(0, report=report)), {"b": {"valid": True, "codes": []}})
+
+    def _ci(self, head_result):
+        from unittest.mock import patch
+        from scripts import val3dity_gate as g
+        maps = {b"base": {}, b"head": {"b": ({"/h": "2"}, "g")}}
+        with patch("scripts.repo_git.blob", side_effect=lambda repo, sha, rel: sha.encode()), \
+                patch.object(g, "buildings_at", side_effect=lambda repo, sha, rel: maps[sha.encode()]), \
+                patch.object(g, "_city_crs", return_value=None), \
+                patch.object(g, "_validate_ids", side_effect=head_result):
+            return g.gate_ci(Path("."), "base", "head", ["t.gml", "u.gml"])
+
+    def test_gate_ci_collects_every_file_it_could_not_judge_and_goes_on(self):
+        from scripts import val3dity_gate as g
+        result = self._ci([g.Unjudged("val3dity wrote no report"), {"b": V(False, ["203"])}])
+        self.assertEqual(result["unjudged"], [{"file": "t.gml", "ids": ["b"], "why": "val3dity wrote no report"}])
+        self.assertEqual((result["skipped"], result["checked"], [r["file"] for r in result["regressions"]]), (0, 1, ["u.gml"]))
+
+    def test_gate_ci_counts_nothing_to_judge_as_skipped_only(self):
+        result = self._ci([None, None])
+        self.assertEqual((result["skipped"], result["unjudged"]), (2, []))
+
+    def test_the_line_names_the_buildings_and_why(self):
+        from scripts.val3dity_gate import unjudged_line
+        self.assertEqual(unjudged_line("t.gml", ["b1", "b2"], "val3dity wrote no report"),
+                         "The geometry check could not judge t.gml (b1, b2): val3dity wrote no report")
+        self.assertEqual(unjudged_line("t.gml", [f"b{i}" for i in range(7)], "x"),
+                         "The geometry check could not judge t.gml (b0, b1, b2, b3, b4 and 2 more): x")
+
+
+class TestTheExitCode(unittest.TestCase):
+    """main: 2 (the row's error) when something could not be judged, in CI and on local files; a clean or skipped run stays 0."""
+
+    def _main(self, argv, **patches):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        from scripts import val3dity_gate as g
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(g, "_tools_available", return_value=None))
+            for name, value in patches.items():
+                stack.enter_context(patch.object(g, name, **value))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = g.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    CI = ["--file-list", "list.txt", "--base-sha", "b", "--head-sha", "h", "--enforce"]
+
+    def test_ci_with_an_unjudged_file_exits_2_and_says_why_as_an_annotation(self):
+        result = {"regressions": [], "checked": 0, "skipped": 0,
+                  "unjudged": [{"file": "t.gml", "ids": ["b1"], "why": "val3dity wrote no report"}]}
+        code, out, err = self._main(self.CI, changed_list={"return_value": ["t.gml"]}, gate_ci={"return_value": result})
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, "::error::The geometry check could not judge t.gml (b1): val3dity wrote no report\n")
+
+    def test_ci_exits_2_also_without_enforce(self):
+        result = {"regressions": [], "checked": 0, "skipped": 0, "unjudged": [{"file": "t.gml", "ids": ["b1"], "why": "x"}]}
+        code, _, _ = self._main(self.CI[:-1], changed_list={"return_value": ["t.gml"]}, gate_ci={"return_value": result})
+        self.assertEqual(code, 2)
+
+    def test_ci_with_only_skips_still_exits_0(self):
+        result = {"regressions": [], "checked": 0, "skipped": 1, "unjudged": []}
+        code, out, err = self._main(self.CI, changed_list={"return_value": ["t.gml"]}, gate_ci={"return_value": result})
+        self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_local_file_that_could_not_be_judged_exits_2(self):
+        import tempfile
+        from scripts import val3dity_gate as g
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "t.gml"
+            f.write_bytes(GML)
+            code, out, _ = self._main([str(f)], _city_crs={"return_value": None}, load_buildings={"return_value": {"b": 1}},
+                                      _validate_ids={"side_effect": g.Unjudged("val3dity wrote no report")})
+        self.assertEqual(code, 2)
+        self.assertIn(f"The geometry check could not judge {f} (b): val3dity wrote no report", out)
+
+    def test_local_file_with_no_building_to_judge_is_a_skip_and_exits_0(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "t.gml"
+            f.write_bytes(GML)
+            code, out, _ = self._main([str(f)], _city_crs={"return_value": None}, load_buildings={"return_value": {}},
+                                      _validate_ids={"return_value": None})
+        self.assertEqual(code, 0)
+        self.assertIn(f"{f}: Skipped (no building to judge)", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from scripts import pr_markers, pr_reason
-from tests.support import REPO_ROOT
+from tests.support import REPO_ROOT, catalog_file
 
 
 class TestPrReason(unittest.TestCase):
@@ -23,13 +23,15 @@ class TestPrReason(unittest.TestCase):
 
     def test_a_heading_without_the_anchor_is_no_reason(self):
         # the eight headings of earlier templates are not read any more (BC2)
-        for heading in ("Reason and supporting evidence", "Summary of changes", "編集理由・根拠資料", "変更の概要", "Begründung und Belege"):
+        ja = catalog_file("attr_editor", "ja")   # a Japanese city's headings, as its catalog writes them
+        for heading in ("Reason and supporting evidence", "Summary of changes", ja["editor.reason_label"], ja["proposal.heading_details"],
+                        "Begründung und Belege"):
             self.assertEqual(pr_reason.section(f"## {heading}\n\nBauakte 2026, Blatt 3\n"), "", heading)
             self.assertFalse(pr_reason.acceptable(f"## {heading}\n\nBauakte 2026, Blatt 3\n"), heading)
 
     def test_only_an_empty_section_is_no_reason(self):
         # nothing else is judged: a word that looks like a placeholder, or two letters, is a reason (BC1)
-        for text in ("TODO", "ok", "(please fill in)", "未記入", "2026 field survey sheet"):
+        for text in ("TODO", "ok", "(please fill in)", "(bitte ausfüllen)", "2026 field survey sheet"):
             self.assertTrue(pr_reason.filled(text), text)
         for text in ("", "   ", "\n", "<!-- a hint the proposer left in -->"):
             self.assertFalse(pr_reason.filled(text), text)

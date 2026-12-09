@@ -230,8 +230,7 @@ def register(clone_root) -> "Path | None":
         return None
     cfg = runtime.city_meta(clone_root)
     name, lang = cfg.get("name"), runtime.norm_lang(cfg.get("lang"))
-    display = str((name.get(lang) or name.get("en") or next(iter(name.values()), city)) if isinstance(name, dict)
-                  else (name or city.split("/")[-1]))
+    display = str(runtime.city_declaration.localized(name, lang) or (city if isinstance(name, dict) else city.split("/")[-1]))
     folder = app_folder()
     if (folder / (safe_name(display) + (".lnk" if runtime.WINDOWS else ".app"))).exists():
         return None

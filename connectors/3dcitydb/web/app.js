@@ -139,9 +139,7 @@ el('createPr').addEventListener('click', async () => {
     sent.add(id);
     const link = data.url ? ` <a href="${esc(data.url)}" target="_blank" rel="noopener">${esc(data.url)}</a>` : '';
     const number = data.receipt ? ` (No. ${esc(data.receipt)})` : '';
-    el('prResult').innerHTML = data.unknown
-      ? `<p>The connection was lost while sending. Your proposal may have arrived${number}. Please do not send it again; check its state in the hub.${link}</p>`
-      : `<p class="ok">Your proposal has been received${number}. It will be published after the city's staff have looked at it.${link}</p>`;
+    el('prResult').innerHTML = `<p class="ok">Your proposal has been received${number}. It will be published after the city's staff have looked at it.${link}</p>`;
     if (data.checks) el('prResult').innerHTML += `<p class="checks">${esc(data.checks)}</p>`;   // the checks' notes (#106)
   } catch (error) {
     el('prResult').innerHTML = '';

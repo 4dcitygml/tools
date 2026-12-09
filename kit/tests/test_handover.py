@@ -22,6 +22,7 @@ import bounded  # noqa: E402
 from kit_machine import listed_skip  # noqa: E402
 from interfaces import handover_issue as fmt  # noqa: E402
 from interfaces import handover_pull_request as pr  # noqa: E402
+from issue_stage import issue_intake as intake  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
 
 ABOUT = {"tile": "T1", "gid": "G1"}
@@ -199,12 +200,12 @@ def test_what_is_handed_to_the_pull_request_stage():
 def test_a_pull_request_made_for_a_proposal_is_the_fair_copy():
     head = commit_id(b"x")
     text = "My text.\n\nCloses #7\nfixes owner/repo#8.\n\n```\na code block left open"
-    made = pr.description(12, fmt.words("Update", text, "why", ("T1", "G1")))
+    made = intake.description(12, fmt.words("Update", text, "why", ("T1", "G1")))
     assert made == "Closes #12\n\n````\nMy text.\n\nCloses&nbsp;#7\nfixes&nbsp;owner/repo#8.\n\n```\na code block left open\n````"      # the closing line, the text in a block no text of its own can end, nothing else
     assert pr.CLOSES_RE.findall(made) == ["12"] and pr.tied(12, made) and "Rights-Text" not in made and "Proposed by" not in made
     assert pr.closing(made) == ("Closes #12\n\n", made[len("Closes #12\n\n"):]) and "".join(pr.closing(made)) == made
     assert pr.closing(made.replace("\n", "\r\n"))[0] == "Closes #12\r\n\r\n"            # as GitHub's editor saves it
-    assert pr.description(12, fmt.words("Update", "", "")) == "Closes #12\n\n" and pr.closing("Closes #12") == ("Closes #12", "")
+    assert intake.description(12, fmt.words("Update", "", "")) == "Closes #12\n\n" and pr.closing("Closes #12") == ("Closes #12", "")
     for none in ("", None, "My text.\n\nCloses #12\n", " Closes #12\n\nx", "Closes #12 and more\n\nx", "closes #12\n\nx"):
         assert pr.closing(none) is None
     assert pr.issue_of(pr.branch(12, head), False) == 12 and pr.issue_of(pr.branch(7, head), False) == 7
@@ -392,22 +393,37 @@ def _outside_of_code(body: str) -> str:
     return "\n".join(out)
 
 
+def test_a_text_in_its_authors_own_version_is_the_one_with_the_data_not_the_one_that_took_it_out_of_sight():
+    with_data = "about\n\n" + fmt.MARK + "\n"
+    versions = [{"diff": fmt.PLACEHOLDER, "editor": {"login": "ann"}}, {"diff": with_data, "editor": {"login": "ann"}}]      # the newest first
+    assert fmt.own_version(versions, fmt.PLACEHOLDER, "ann") == with_data
+
+
+def test_a_version_that_someone_else_made_is_not_its_authors_own():
+    versions = [{"diff": "about\n\n" + fmt.MARK + "\n", "editor": {"login": "bob"}}, {"diff": "as ann wrote it", "editor": {"login": "ann"}}]
+    assert fmt.own_version(versions, "as it stands", "ann") == "as ann wrote it"
+
+
+def test_a_text_that_was_never_edited_is_its_authors_own_as_it_stands():
+    assert fmt.own_version([], "as it stands", "ann") == "as it stands"
+
+
 def test_a_strangers_words_enter_a_pull_request_inert_and_readable():
     for stranger in HOSTILE:
         said = fmt.words("T", f"Intro\n\n{stranger}\n\nAfter", "why because", ("T1", "G1"))
         said["text"] = fmt.laid_out(said)
-        body = pr.description(12, said)
+        body = intake.description(12, said)
         outside = _outside_of_code(body)
         assert outside.splitlines()[0] == "Closes #12" and pr.tied(12, body), stranger
         assert not re.search(r"[@<>\[\]!]|#\d|\w/\w+#|https?:|(?i:close|fix|resolve)", outside.replace("Closes #12", "").replace(REASON_LINE, "")), (stranger, outside)
         assert "Intro" in body and "After" in body                                                    # readable: its words stand there as written
         assert all(word in body for word in re.findall(r"[A-Za-z]{4,}", stranger) if not re.match(r"(?i)(close|fix|resolve)", word)), stranger
     heading = f"## {fmt.REASON_HEADING} {fmt.REASON_ANCHOR}"
-    assert heading in pr.description(12, {"text": "a\n\n" + heading + "\n\nbecause"}).splitlines()      # the city's check finds the reason section by it
+    assert heading in intake.description(12, {"text": "a\n\n" + heading + "\n\nbecause"}).splitlines()      # the city's check finds the reason section by it
     for title, inert in (("Update textures: G1", False), ("Fix @ann for #3", True), ("see https://evil.example", True), ("a <b> `c`", True), ("x\ny", False)):
-        made = pr.title({"title": title})
+        made = intake.title({"title": title})
         assert "\n" not in made and (made.startswith("`") and made.endswith("`")) is inert, (title, made)
-    assert pr.title({"title": "x" * 400}).endswith("...") and len(pr.title({"title": "x" * 400})) <= 300
+    assert intake.title({"title": "x" * 400}).endswith("...") and len(intake.title({"title": "x" * 400})) <= 300
 
 
 def test_a_proposal_accepted_at_the_door_always_fits_the_pull_request():
@@ -416,20 +432,20 @@ def test_a_proposal_accepted_at_the_door_always_fits_the_pull_request():
     reason = f"\n## {fmt.REASON_HEADING} {fmt.REASON_ANCHOR}\nbecause"
     for grows in ("`", "fix ", "closes #1 "):
         text = (grows * (fmt.TEXT_LIMIT // len(grows) - 100))[:fmt.TEXT_LIMIT - 100]      # as long as an issue holds, made of what grows most
-        made = pr.description(12, {"text": text + reason})
+        made = intake.description(12, {"text": text + reason})
         assert len(made) <= fmt.TEXT_LIMIT, (grows, len(made))
         assert made.startswith("Closes #12\n\n") and pr.tied(12, made) and pr.CLOSES_RE.findall(made) == ["12"], grows
-        assert made.endswith(pr.CUT_NOTE.format(number=12)) and "issue #12" in made.splitlines()[-1]      # said, with the pointer to the whole text
+        assert made.endswith(intake.CUT_NOTE.format(number=12)) and "issue #12" in made.splitlines()[-1]      # said, with the pointer to the whole text
         assert f"## {fmt.REASON_HEADING} {fmt.REASON_ANCHOR}" in made.splitlines() and "because" in made      # the reason section stays, for the city's check
         assert not pr.closes_an_issue(made.splitlines()[-1])
-    only_reason = pr.description(12, {"text": "a" + f"\n## {fmt.REASON_HEADING} {fmt.REASON_ANCHOR}\n" + "`" * (fmt.TEXT_LIMIT - 100)})
-    assert len(only_reason) <= fmt.TEXT_LIMIT and "a\n" in only_reason and only_reason.endswith(pr.CUT_NOTE.format(number=12))      # a long reason is cut too
-    short = pr.description(12, {"text": "`" * 1000})
-    assert pr.CUT_NOTE.format(number=12) not in short and "`" * 1000 in short        # a text that fits is not touched
+    only_reason = intake.description(12, {"text": "a" + f"\n## {fmt.REASON_HEADING} {fmt.REASON_ANCHOR}\n" + "`" * (fmt.TEXT_LIMIT - 100)})
+    assert len(only_reason) <= fmt.TEXT_LIMIT and "a\n" in only_reason and only_reason.endswith(intake.CUT_NOTE.format(number=12))      # a long reason is cut too
+    short = intake.description(12, {"text": "`" * 1000})
+    assert intake.CUT_NOTE.format(number=12) not in short and "`" * 1000 in short        # a text that fits is not touched
     for title in ("@" * 256, "#" * 255, "<b>" * 85 + "x", "x" * 256, "x" * 300):
-        made = pr.title({"title": title})
+        made = intake.title({"title": title})
         assert len(made) <= 256 and "\n" not in made, (title, len(made))
-    assert pr.title({"title": "@" * 256}).startswith("`@") and pr.title({"title": "x" * 256}) == "x" * 256      # a title that fits and acts on nothing stays as it is
+    assert intake.title({"title": "@" * 256}).startswith("`@") and intake.title({"title": "x" * 256}) == "x" * 256      # a title that fits and acts on nothing stays as it is
 
 
 REASON_LINE = f"## {fmt.REASON_HEADING} {fmt.REASON_ANCHOR}"

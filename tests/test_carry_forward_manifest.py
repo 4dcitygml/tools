@@ -101,7 +101,7 @@ class CarryForwardTest(unittest.TestCase):
 
 
     def test_exact_crosswalk_maps_the_code_instead_of_carrying_it(self) -> None:
-        # 3.0 thematicSrcDesc "1" (都市計画基礎調査) is exact -> 3.1 "201"; "6" (写真判読) -> "802".
+        # 3.0 thematicSrcDesc "1" (urban planning basic survey) is exact -> 3.1 "201"; "6" (photo interpretation) -> "802".
         # base 6, current 1 (our change), official 802 (= old 6 mapped) -> reapply as 201 without codeSpace
         base = gml(NS30, [("13101-bldg-1", q30("2", "6"))])
         current = gml(NS30, [("13101-bldg-1", q30("2", "1"))])

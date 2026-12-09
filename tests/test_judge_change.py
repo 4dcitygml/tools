@@ -299,6 +299,17 @@ class TestTheRunOnTheIssueJudgesEveryRow(_CityWithAToolchain):
                 self.assertEqual((run["topology"]["status"], run["topology"]["messages"]), ("error", [judge_change.COULD_NOT_RUN]))
                 self.assertIn(run["topology"], judge_change.blocking(list(run.values())))
 
+    def test_a_topology_check_that_could_not_judge_a_building_is_no_pass_and_says_why(self):
+        # val3dity runs and writes no report: the building was not judged, which the row's findings say
+        silent = Path(self.temp.name) / "silent"
+        silent.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+        silent.chmod(0o755)
+        head = self.commit({"data/tile.gml": GML.format(n=3, m=5)}, MESSAGE)
+        _here, run = self.both(head, toolchain={**self.toolchain, "VAL3DITY_CMD": str(silent)})
+        self.assertEqual((run["topology"]["status"], judge_change.findings(run["topology"])),
+                         ("error", ["The geometry check could not judge data/tile.gml (b1): val3dity wrote no report"]))
+        self.assertIn(run["topology"], judge_change.blocking(list(run.values())))
+
     def test_a_bulk_change_is_not_reproduced_on_an_issue(self):
         # one rule for every place: no manifest named, no reproduction (above); a commit that names one is a bulk change,
         # which only a pull request the city opens reproduces
@@ -310,6 +321,19 @@ class TestTheRunOnTheIssueJudgesEveryRow(_CityWithAToolchain):
         self.assertEqual(run["reproduction"]["messages"], ["A bulk change with a provenance manifest is reproduced on a pull request "
                                                            "the city opens; it cannot be judged on an issue."])
         self.assertIn(run["reproduction"], judge_change.blocking(list(run.values())))
+
+
+class TestACityThatNamesNoCrs(_CityWithAToolchain):
+    """Neither the declaration nor the files name a CRS: the topology row cannot judge, and its findings say who puts that right."""
+    DECLARATION = _City.DECLARATION
+
+    def test_the_row_is_an_error_whose_findings_name_the_declaration(self):
+        head = self.commit({"data/tile.gml": GML.format(n=3, m=5)}, MESSAGE)
+        _here, run = self.both(head)
+        self.assertEqual((run["topology"]["status"], judge_change.findings(run["topology"])),
+                         ("error", ["The geometry check could not judge data/tile.gml (b1): no coordinate reference system is known: "
+                                    "the city's declaration names none and the file names none that is known. "
+                                    'The city declares it as "crs" in its 4dcitygml.json']))
 
 
 class TestAPullRequestOpenedByHandKeepsItsAnalysis(_CityWithAToolchain):

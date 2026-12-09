@@ -8,6 +8,7 @@
    "tests/test_editor_push_paths.py"
   ],
   [
+   "kit/tests/test_folder_rule.py",
    "kit/tests/test_issue_receiving_git.py",
    "kit/tests/test_issue_screen.py",
    "tests/test_build_common_tools.py",
@@ -116,6 +117,7 @@
    "tests/test_export_citygml3.py",
    "tests/test_hub_multicity.py",
    "tests/test_hub_older.py",
+   "tests/test_hub_sender.py",
    "tests/test_identity_manifest.py",
    "tests/test_lod0_semantic_manifest.py",
    "tests/test_pr_reason.py",

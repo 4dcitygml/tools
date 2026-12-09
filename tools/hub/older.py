@@ -59,7 +59,7 @@ def processes(run=_run) -> "list | None":
         return None
     found = []
     for line in listing.splitlines():
-        pid, ppid, command = (line.split(None, 2) + ["", ""])[:3]
+        pid, ppid, command = (line.split(None, 2) + ["", "", ""])[:3]   # a blank line: no fields, left out
         if not (pid.isdigit() and ppid.isdigit()):
             continue
         if runtime.WINDOWS:

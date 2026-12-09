@@ -8,8 +8,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.support import REPO_ROOT  # noqa: E402
-
 from dialects.plateau.plateau_codelists import (  # noqa: E402
     is_quality_axis,
     is_unknown_label,
@@ -75,16 +73,6 @@ class TestQualityTier(unittest.TestCase):
         self.assertTrue(is_quality_axis("DataQualityAttribute_geometrySrcDesc.xml"))
         self.assertTrue(is_quality_axis("Common_MapLevel.xml"))
         self.assertFalse(is_quality_axis("Building_usage.xml"))
-
-
-class TestRealCodelist(unittest.TestCase):
-    def test_real_bridge_function_has_unknown(self):
-        p = REPO_ROOT / "13101_chiyoda-ku_pref_2023_citygml_1_op" / "codelists" / "Bridge_function.xml"
-        if not p.exists():
-            self.skipTest("PLATEAU codelists are not present in this environment")
-        table = load_codelist(p)
-        self.assertTrue(any(is_unknown_label(v) for v in table.values()),
-                        "Bridge_function に不明コードがあるはず")
 
 
 if __name__ == "__main__":

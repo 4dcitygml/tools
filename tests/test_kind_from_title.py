@@ -20,12 +20,13 @@ from tests.support import REPO_ROOT
 from scripts import pr_markers, pr_reason  # noqa: E402
 
 from interfaces import handover_pull_request, handover_run  # noqa: E402  (the kit, on the hub's path)
+from issue_stage import issue_intake  # noqa: E402
 
 INTAKE = handover_pull_request.branch(12, "abcdef1234" + "0" * 30)
 
 
 class TestTheClosingLineHidesNothing(unittest.TestCase):
-    """The text handover_pull_request.description makes: the closing line, then the proposer's
+    """The text issue_intake.description makes: the closing line, then the proposer's
     text as the editors wrote it (tests/fixtures/editor_pr_snapshot.json)."""
 
     def bodies(self):
@@ -35,7 +36,7 @@ class TestTheClosingLineHidesNothing(unittest.TestCase):
             # a PLATEAU building ID, so the city's pack finds it in free text as the hub does
             text = issue["text"].replace("bldg-1", "13101-bldg-1")
             said = {"text": text}
-            yield cls, issue["title"], text, handover_pull_request.description(12, said)
+            yield cls, issue["title"], text, issue_intake.description(12, said)
 
     def test_the_closing_line_comes_first(self):
         for _cls, _title, _text, body in self.bodies():

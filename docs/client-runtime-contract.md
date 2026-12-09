@@ -46,8 +46,8 @@ versions left (sections 3 and 4).
 Every client scrubs the shell's git overrides from its own environment at start
 (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `EMAIL`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_SSH*`,
 `GIT_PROXY_COMMAND`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG*`) and sets
-`GIT_TERMINAL_PROMPT=0`, so a commit or push can only use the clone's config and
-the account's store. Proposals are opened with the account's token or on GitHub's
+`GIT_TERMINAL_PROMPT=0`, so a commit or push can only use the clone's config,
+the account's store and the identity the client gives the commit command. Proposals are opened with the account's token or on GitHub's
 own screen — never through the GitHub CLI.
 
 Test hooks (never set by launchers in normal use): `CITYGML_TOOLS_DIR`,
@@ -92,7 +92,8 @@ Shared settings file (`~/.citygml_attr_editor.json`):
   the entry with the newest `last_used`; `lang` is the UI language.
 - `cities[<owner/repo>].login` is the GitHub account that city uses (hub-v1.3):
   its token comes from `~/.citygml/auth/<login>.json` (no fork: proposals go to the city itself),
-  and its noreply address is written into the clone's **local** git config. A
+  and its name and noreply address are given to the one git command that writes a
+  commit (never written into the clone's git config). A
   client never reads the computer's global git identity, credential helpers or
   the GitHub CLI on its own; `login` is set only by an explicit choice on the
   account screen and is never inherited by another city. A `login` without an

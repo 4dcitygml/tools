@@ -189,11 +189,11 @@ class TestPrBranchBase(_SyncFixture):
         self.addCleanup(kit.__exit__, None, None, None)
         self.payload = {
             "tile": "53394611", "gid": "gml-bldg-1",
-            "reason": "現地調査票で地上階数を確認しました。",
+            "reason": "Checked the storeys on the field survey sheet for Grünfläche 4.",
             "changes": [{
                 "key": "storeysAboveGround#0",
                 "tag": "storeysAboveGround", "index": 0, "old": "2", "new": "3",
-                "label": "地上階数",
+                "label": "Floors above ground",
             }],
             "sourceSelections": [{"key": "storeysAboveGround#0", "code": "801"}],
         }
@@ -201,7 +201,7 @@ class TestPrBranchBase(_SyncFixture):
     def test_branch_cut_from_fresh_upstream_main(self):
         new = advance_upstream(self.up)  # unrelated upstream progress
         result = self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual(result["receipt"], 1)
+        self.assertTrue(result["ok"])
         # The commit's parent is the just-fetched upstream main, not the stale local HEAD
         self.assertEqual(git(self.clone, "rev-parse", f"{result['branch']}~1"), new)
 

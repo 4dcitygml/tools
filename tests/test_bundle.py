@@ -102,7 +102,7 @@ class TestManifest(unittest.TestCase):
         archive_names = {arc for _, arc, _ in build_bundle.manifest(REPO_ROOT, "macos")}
         for page in (REPO_ROOT / "tools" / "hub").glob("*.html"):
             self.assertIn(f"{build_bundle.LIB}/{page.name}", archive_names)
-        for rel in ("hub.py", "city_screen.py", "session.py", "older.py", "preset.json", "runtime.py", "common.js", "accounts.py",
+        for rel in ("hub.py", "city_screen.py", "session.py", "older.py", "sender.py", "preset.json", "runtime.py", "common.js", "accounts.py",
                     "git_sync.py", "shortcuts.py", "scripts/__init__.py", "scripts/pr_markers.py",
                     "scripts/pr_reason.py", "scripts/building_identity.py", "scripts/citygml_dialect.py", "scripts/citygml_faces.py",
                     "scripts/codelists.py", "scripts/safe_xml.py", "scripts/citygml_xml.py", "scripts/city_declaration.py",

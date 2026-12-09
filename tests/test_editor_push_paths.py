@@ -8,6 +8,8 @@ kit, interface A, as an issue); git runs for real.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import threading
 import unittest
@@ -29,9 +31,9 @@ CODELIST_411 = ('<gml:Dictionary xmlns:gml="http://www.opengis.net/gml"><gml:dic
 
 PAYLOAD = {
     "tile": "53394611", "gid": "gml-bldg-1",
-    "reason": "現地調査票で地上階数を確認しました。",
+    "reason": "The storeys were confirmed on the field survey form.",
     "changes": [{"key": "storeysAboveGround#0", "tag": "storeysAboveGround", "index": 0,
-                 "old": "2", "new": "3", "label": "地上階数"}],
+                 "old": "2", "new": "3", "label": "Floors above ground"}],
     "sourceSelections": [{"key": "storeysAboveGround#0", "code": "801"}],
 }
 
@@ -77,6 +79,19 @@ class _PushFixture(fx._SyncFixture):
     def issues_by(self) -> list:
         """Who created each issue, in order."""
         return [node["user"]["login"] for node in self.hub.nodes.values()]
+
+    def deliver(self, result: dict, repo=None) -> bool:
+        """What the hub's sender does next with the order a send made (Repo.send_order of that order): whether the
+        order is none any more. An editor's own request sends nothing."""
+        repo = repo or self.repo
+        orders = [order for order in repo.orders() if order["commit"] == result["commit"]]
+        self.assertEqual(len(orders), 1, f"the send left no order for its commit {result['commit']}: {repo.orders()}")
+        return repo.send_order(orders[0])
+
+    def receipt(self, result: dict, repo=None) -> int:
+        """The number GitHub gave the proposal of a send, once its order was sent."""
+        self.assertTrue(self.deliver(result, repo), "the order's send left the order")
+        return max(self.hub.nodes)      # the issue made last
 
 
 class TestPushWithoutAccount(_PushFixture):
@@ -178,13 +193,13 @@ class TestOtherChanges(_PushFixture):
         self.commit("4dcitygml.json", (self.clone / "4dcitygml.json").read_text(encoding="utf-8")
                     .replace('"data_dirs": ["city"]', '"data_dirs": ["city", "more"]'))
         self.commit("more/b.gml")
-        self.commit("city/udx/bldg/建物.gml")
+        self.commit("city/udx/bldg/Grünfläche.gml")
         self.commit("docs/note.txt")
-        for rel in ("more/b.gml", "city/udx/bldg/建物.gml", "docs/note.txt"):
+        for rel in ("more/b.gml", "city/udx/bldg/Grünfläche.gml", "docs/note.txt"):
             (self.clone / rel).write_text("changed", encoding="utf-8")
         (self.clone / "more/new.gml").write_text("untracked", encoding="utf-8")
         self.assertEqual(sorted(attr.Repo(self.clone)._other_data_changes(self.TARGET)),
-                         ["city/udx/bldg/建物.gml", "more/b.gml"])
+                         ["city/udx/bldg/Grünfläche.gml", "more/b.gml"])
 
 
 class TestTheShownId(_PushFixture):
@@ -285,12 +300,12 @@ class TestTheReasonOfAnAttributeProposal(_PushFixture):
 
     def section(self, result: dict) -> str:
         from scripts import pr_reason
-        return pr_reason.section(fmt.human_part(self.hub.nodes[result["receipt"]]["versions"][0][1]))
+        return pr_reason.section(fmt.human_part(self.hub.nodes[self.receipt(result)]["versions"][0][1]))
 
     def test_the_reason_is_written_from_the_source_and_the_notes_come_under_it(self):
         result = self.repo.send(attr.ATTRIBUTE, {**self.payload, "reason": "Survey sheet no. 4"})
         self.assertEqual(self.section(result), self.SENTENCE + "\n\nSurvey sheet no. 4")
-        message = git(self.clone, "log", "-1", "--format=%B", result["branch"])
+        message = git(self.clone, "log", "-1", "--format=%B", result["commit"])
         self.assertIn(self.SENTENCE + "\n\nSurvey sheet no. 4\n\nBuilding:", message)       # the commit carries them as well
         # no value from before the edit is in the message (the data may hold an @name or "fix #3",
         # which the city's gate refuses in a message); the subject names the item and its new value
@@ -333,7 +348,7 @@ class TestTheReasonOfAnAttributeProposal(_PushFixture):
         self.assertEqual(next(item for item in repo.pretest(empty)["checks"] if item["key"] == "reason")["status"], "fail")
         result = repo.send(attr.ATTRIBUTE, payload)
         self.assertEqual(self.section(result), PAYLOAD["reason"])                              # no sentence: nothing was chosen
-        text = fmt.human_part(self.hub.nodes[result["receipt"]]["versions"][0][1])
+        text = fmt.human_part(self.hub.nodes[1]["versions"][0][1])
         self.assertIn("| Item | Before | After |\n", text)                                      # and no column for a source
         self.assertNotIn("Checked", text)
 
@@ -350,13 +365,13 @@ class TestPushWithAccount(_PushFixture):
         self.assertEqual((info["account"], info["upstream"]), ("alice", runtime.upstream_nwo(self.clone)))
         self.assertEqual(info["identity"], {"name": "alice", "email": "1+alice@users.noreply.github.com"})
         result = self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual((result["receipt"], result["issueUrl"]), (1, f"https://github.com/{SAMPLE_CITY}/issues/1"), result)
+        self.assertEqual(result["commit"], git(self.clone, "rev-parse", f"refs/heads/{result['branch']}"))   # the order to send it
+        self.assertEqual(self.receipt(result), 1)
         # the commit carries the account's identity, not the computer's
-        author = git(self.clone, "log", "-1", "--format=%an <%ae>", result["branch"])
+        author = git(self.clone, "log", "-1", "--format=%an <%ae>", result["commit"])
         self.assertEqual(author, "alice <1+alice@users.noreply.github.com>")
-        # the proposal was sent with the account's token, and the issue carries that commit
+        # the proposal was sent with the account's token
         self.assertEqual(self.issues_by(), ["alice"])
-        self.assertEqual(result["commit"], git(self.clone, "rev-parse", result["branch"]))
 
     def test_the_version_recorded_is_the_one_the_citys_policy_names(self):
         # one owner: the date in the policy's text (the tools keep no constant); a city that dates its policy anew is recorded anew
@@ -388,9 +403,12 @@ class TestPushWithAccount(_PushFixture):
             return made
         with patch.object(self.repo, "_write_commit", commit_then_rebind):
             result = self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual(result["receipt"], 1)
-        self.assertEqual(self.issues_by(), ["alice"])                # sent as the account that committed
+        self.assertEqual(git(self.clone, "log", "-1", "--format=%ae", result["commit"]), "1+alice@users.noreply.github.com")
         self.assertEqual(self.repo.login, "bob")                      # after the send: the new binding
+        self.assertEqual(self.repo.orders(), [])                      # the commit is alice's: it is no order of bob's, and nothing is sent as bob
+        self.acc.bind_city_login(SAMPLE_CITY, "alice")
+        self.assertEqual(self.receipt(result), 1)
+        self.assertEqual(self.issues_by(), ["alice"])                # sent as the account that committed
 
     def test_overlapping_sends_keep_their_own_account(self):
         # B04: the account was pinned on the shared Repo before the send lock was taken; a second
@@ -429,8 +447,9 @@ class TestPushWithAccount(_PushFixture):
             release.set()
             first.join(30)
             second.join(30)
-        self.assertEqual(results["first"]["receipt"], 1, results["first"])
-        self.assertEqual(self.issues_by(), ["alice", "bob"])       # the first entirely as alice
+        self.assertNotIsInstance(results["first"], Exception, results["first"])
+        self.assertEqual(git(self.clone, "log", "-1", "--format=%ae %ce", results["first"]["commit"]),
+                         "1+alice@users.noreply.github.com 1+alice@users.noreply.github.com")       # the first entirely as alice
         # the second reads bob under the lock, and its commit is given bob's noreply address: one account for
         # the commit and the send (nothing is read from the clone's config for it)
         self.assertNotIsInstance(results["second"], Exception, results["second"])
@@ -526,7 +545,7 @@ class TestPushWithAccount(_PushFixture):
         git(self.clone, "remote", "remove", "origin")
         self.assertEqual(self.repo.submission_info()["blocked"], "")
         result = self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual(result["issueUrl"], f"https://github.com/{SAMPLE_CITY}/issues/1", result)
+        self.assertEqual(self.receipt(result), 1)
 
     def test_city_binding_beats_the_launch_environment(self):
         import json as _json
@@ -541,7 +560,8 @@ class TestPushWithAccount(_PushFixture):
 
 class TestSendThroughTheKit(_PushFixture):
     """Step 3 of #85: after the commit, the kit sends the proposal to the city as an issue that
-    carries the commit as a git bundle (interface A); the page is told the receipt."""
+    carries the commit as a git bundle (interface A). The editor's request hands the order over and returns;
+    the order's send (Repo.send_order, repeated by the hub's sender) is what reaches GitHub."""
 
     RUN = "city/udx/bldg/53394611_bldg_6697_op.gml"
 
@@ -565,17 +585,21 @@ class TestSendThroughTheKit(_PushFixture):
 
     def test_a_send_is_received_with_its_number_and_the_clone_is_as_before(self):
         result = self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual({k: result[k] for k in ("ok", "receipt", "issueUrl")},
-                         {"ok": True, "receipt": 1, "issueUrl": f"https://github.com/{SAMPLE_CITY}/issues/1"})
-        self.assertNotIn("unknown", result)
+        self.assertEqual((result["ok"], self.hub.nodes, self.hub.writes), (True, {}, 0))   # the request returns before anything is sent
+        self.assertNotIn("receipt", result)
         self.assertNotIn("checks", result)                            # the city's checks had nothing to note (#106)
+        self.assertEqual(self.receipt(result), 1)
         self.assertEqual(self.hub.waits, [120])                       # the kit's wait, not slept here
         issue = self.hub.nodes[1]
         self.assertEqual(issue["title"], "Update building info: Storeys Above Ground")
-        self.assertIn("現地調査票で地上階数を確認しました。", fmt.human_part(issue["body"]))
+        self.assertIn("The storeys were confirmed on the field survey form.", fmt.human_part(issue["body"]))
         self.assertIn(result["commit"].encode(), self.sent_bundle())
         self.as_before()
-        self.assertIn(result["branch"], git(self.clone, "branch", "--list", result["branch"]))   # the proposal stays
+        # fulfilled: the branch orders nothing any more, and its commit is kept for the copy to open again
+        self.assertEqual(git(self.clone, "branch", "--list", result["branch"]), "")
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/citygml/copies/{result['branch']}"), result["commit"])
+        self.assertEqual(self.repo.orders(), [])
+        self.assertEqual(self.repo.reopen(attr.ATTRIBUTE, result["commit"])["reason"], self.payload["reason"])
 
     def test_the_bundle_holds_the_edit_alone_though_origin_main_is_stale(self):
         # origin/main may be days old (the sync moves main, not origin/main); the bundle starts after the city's
@@ -584,12 +608,15 @@ class TestSendThroughTheKit(_PushFixture):
         stale = git(self.clone, "rev-parse", "origin/main")
         self.assertNotEqual(stale, new)
         result = self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.receipt(result)
         header = self.sent_bundle().split(b"\n\n", 1)[0].decode()
         self.assertEqual([line.split()[0] for line in header.splitlines() if line.startswith("-")], [f"-{new}"])
-        self.assertEqual(git(self.clone, "rev-parse", f"{result['branch']}~1"), new)
-        self.assertEqual(git(self.clone, "rev-list", "--count", f"{new}..{result['branch']}"), "1")
+        self.assertEqual(git(self.clone, "rev-parse", f"{result['commit']}~1"), new)
+        self.assertEqual(git(self.clone, "rev-list", "--count", f"{new}..{result['commit']}"), "1")
 
-    def test_a_proposal_too_large_is_refused_before_anything_is_written(self):
+    def too_large(self):
+        """A texture send whose image git cannot make smaller and that does not fit a proposal: (the texture editor's
+        Repo, what its request raised)."""
         from tests.support import load_app
         tex = load_app("tex_too_large", "tools/tex_editor/app.py")
         repo = tex.TexRepo(self.clone)
@@ -597,7 +624,7 @@ class TestSendThroughTheKit(_PushFixture):
         image = "53394611_bldg_6697_appearance/tex_large.jpg"
         gml = self.clone / self.RUN
 
-        def apply_textures(self, code, gid, images):   # an image that git cannot make smaller
+        def apply_textures(self, code, gid, images):
             gml.write_text(in_building(gml.read_text(encoding="utf-8"), "<!-- textured -->"), encoding="utf-8")
             (self.bldg_dir / image).parent.mkdir(parents=True, exist_ok=True)
             (self.bldg_dir / image).write_bytes(JPEG + os.urandom(600_000 - len(JPEG)))
@@ -605,11 +632,25 @@ class TestSendThroughTheKit(_PushFixture):
         with patch.object(tex.TexRepo, "_fresh_base", lambda _repo, rel, head=self.head: head), \
                 patch.object(tex.TexRepo, "apply_textures", apply_textures), self.assertRaises(RuntimeError) as ctx:
             repo.send(tex.TEXTURE, {"tile": "53394611", "gid": "gml-bldg-1", "images": [], "faceCount": 1,
-                            "consentCC0": True, "reason": "Photographed from the street on 2026-09-01."})
-        self.assertRegex(str(ctx.exception), r"^This proposal is too large to send \(6\d\d KB; at most 48\d KB can be sent\)\.$")
-        self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))   # nothing was written to GitHub
+                                    "consentCC0": True, "reason": "Photographed from the street on 2026-09-01."})
+        return repo, ctx.exception
+
+    def test_a_proposal_too_large_is_told_in_the_editors_request(self):
+        _repo, told = self.too_large()
+        self.assertRegex(str(told), r"^This proposal is too large to send \(6\d\d KB; at most 48\d KB can be sent\)\.$")
+
+    def test_a_proposal_too_large_names_its_copy_so_that_the_page_keeps_the_work(self):
+        _repo, told = self.too_large()
+        self.assertEqual(getattr(told, "commit", None), git(self.clone, "for-each-ref", "--format=%(objectname)", "refs/citygml/copies/"))
+
+    def test_a_proposal_too_large_is_no_order(self):
+        repo, _told = self.too_large()
+        self.assertEqual((git(self.clone, "branch", "--list", "tex/*"), repo.orders()), ("", []))
+
+    def test_a_proposal_too_large_writes_nothing_to_github_and_leaves_the_clone_as_before(self):
+        self.too_large()
+        self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))
         self.as_before()
-        self.assertEqual(len(git(self.clone, "branch", "--list", "tex/*").splitlines()), 1)   # the branch stays: it is the copy's commit
 
     def test_a_new_texture_at_the_bytes_named_for_it_is_sent(self):
         # #89: the budget the page is given for a new texture's image (image_room) holds in a real bundle:
@@ -635,46 +676,165 @@ class TestSendThroughTheKit(_PushFixture):
         with patch.object(tex.TexRepo, "_fresh_base", lambda _repo, rel, head=self.head: head), \
                 patch.object(tex.TexRepo, "apply_textures", apply_textures):
             result = repo.send(tex.TEXTURE, {"tile": "53394611", "gid": "gml-bldg-1", "images": [], "faceCount": faces,
-                                     "consentCC0": True, "reason": "道路から撮影し、現地で壁の色を確かめました。" * 50})
-        self.assertEqual(result["receipt"], 1)
+                                     "consentCC0": True, "reason": "ḞḯḗḹḓṡṻṝṽḗẏḞḯḗḹḓṡṻṝṽḗẏ" * 50})   # 1100 letters of three bytes each
+        self.assertEqual(self.receipt(result, repo), 1)
         first = self.hub.nodes[1]["versions"][1][1]
         self.assertLessEqual(len(first[:first.index(fmt.DATA_MARK)].encode()), tex._HEAD_ROOM)   # the head allowed for
         cargo = self.sent_bundle()
         self.assertLessEqual(len(cargo) - tex.image_room(faces), tex._BUNDLE_FRAME + tex._DELTA_PER_FACE * faces)
 
-    def test_a_lost_connection_after_the_issue_exists_says_what_is_known_and_that_it_can_be_sent_again(self):
+    # ---- one order for one tile and building ----
+    def changed(self, new: str) -> dict:
+        """A send about the fixture's building with a value of its own: the editor's result."""
+        return self.repo.send(attr.ATTRIBUTE, {**self.payload, "changes": [{**PAYLOAD["changes"][0], "new": new}]})
+
+    def ordered(self) -> list:
+        """The commits of the clone's orders, oldest first."""
+        return [order["commit"] for order in self.repo.orders()]
+
+    def test_a_newer_order_about_the_same_tile_and_building_ends_the_older_one(self):
+        older, newer = self.changed("3"), self.changed("4")
+        self.assertEqual(self.ordered(), [newer["commit"]])
+        self.assertEqual(git(self.clone, "for-each-ref", "--format=%(refname)", "refs/heads/edit"), f"refs/heads/{newer['branch']}")
+        self.assertEqual(self.receipt(newer), 1)
+        self.assertEqual(len(self.hub.nodes), 1)                       # the older one was never sent
+
+    def test_the_older_order_that_ended_keeps_its_commit_and_its_copy_opens_again(self):
+        older = self.changed("3")
+        self.changed("4")
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/citygml/copies/{older['branch']}"), older["commit"])
+        self.assertEqual(self.repo.reopen(attr.ATTRIBUTE, older["commit"])["reason"], self.payload["reason"])
+
+    def test_a_newer_order_leaves_an_order_about_another_building(self):
+        older = self.changed("3")
+        copy_store.update(SAMPLE_CITY, older["commit"], building="another-building")     # as an order about another building of the tile
+        newer = self.changed("4")
+        self.assertEqual(self.ordered(), [older["commit"], newer["commit"]])
+
+    def test_an_older_order_that_a_newer_one_follows_is_ended_and_not_sent_when_its_turn_comes(self):
+        older, newer = self.changed("3"), self.changed("4")
+        git(self.clone, "update-ref", f"refs/heads/{older['branch']}", older["commit"])      # an order the editor did not end
+        first, _second = self.repo.orders()
+        self.assertEqual((first["commit"], self.ordered()), (older["commit"], [older["commit"], newer["commit"]]))
+        self.assertIs(self.repo.send_order(first), True)
+        self.assertEqual((self.hub.nodes, self.ordered()), ({}, [newer["commit"]]))
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/citygml/copies/{older['branch']}"), older["commit"])
+
+    def test_an_order_that_ended_after_the_orders_were_read_is_not_sent(self):
+        self.changed("3")
+        (read,) = self.repo.orders()                                   # the sender read the orders, and the editor made a newer one meanwhile
+        newer = self.changed("4")
+        self.assertIs(self.repo.send_order(read), True)
+        self.assertEqual((self.hub.nodes, self.ordered()), ({}, [newer["commit"]]))
+
+    def test_an_edit_made_earlier_whose_checks_end_later_leaves_the_order_to_the_edit_made_later(self):
+        real, later = self.repo.judge, []
+
+        def judge(*commit):      # while the first edit is judged, outside the lock, a second request about the building runs to its end (another tab)
+            if not later:
+                later.append(None)
+                later[0] = self.changed("4")
+            return real(*commit)
+        self.repo.judge = judge
+        earlier = self.changed("3")
+        self.assertEqual(self.ordered(), [later[0]["commit"]], "the edit made earlier took the order from the edit made later")
+        self.assertEqual(git(self.clone, "for-each-ref", "--format=%(refname)", "refs/heads/edit"), f"refs/heads/{later[0]['branch']}")
+        self.assertIs(earlier["ok"], True)                              # it answers as an order that a later one ended
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/citygml/copies/{earlier['branch']}"), earlier["commit"])      # its copy opens again
+        self.assertEqual(self.receipt(later[0]), 1)
+        self.assertIn(later[0]["commit"].encode(), self.sent_bundle())
+
+    def test_an_order_the_editor_ended_while_it_was_sent_is_none_and_its_send_is_not_called_unsent(self):
+        self.changed("3")
+        (read,) = self.repo.orders()
+        real, newer = self.repo.kit_send, []
+
+        def kit_send(request, token, say):      # the send reaches GitHub, and before it is back the editor makes a newer order about the building
+            real(request, token, say)
+            newer.append(self.changed("4"))
+        self.repo.kit_send = kit_send
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertIs(self.repo.send_order(read), True)
+        self.assertNotIn("not sent", said.getvalue())
+        self.assertEqual((len(self.hub.nodes), self.ordered()), (1, [newer[0]["commit"]]))
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/citygml/copies/{read['branch']}"), read["commit"])
+
+    # ---- a copy from before is no order ----
+    OLD_BRANCH = "edit/bldg-1-20261001-101010"
+
+    def a_send_of_before(self, **more) -> None:
+        """A branch and its copy as hub 3.2.1 left them after a send: the branch stayed under refs/heads/, and the copy
+        held the clone, the branch and the receipt and none of the proposal's words (`more`: fields added to it)."""
+        git(self.clone, "update-ref", f"refs/heads/{self.OLD_BRANCH}", self.head)
+        copy_store.update(SAMPLE_CITY, self.head, version=1, kind="attribute", time="2026-10-01T10:10:10+00:00", clone=str(self.clone), login="alice",
+                          tile="53394611", building="gml-bldg-1", branch=self.OLD_BRANCH, base=self.head, receipt=12, earlier=None,
+                          input=dict(self.payload), images=[], removed=[], replaced=[], **more)
+
+    def test_a_branch_whose_copy_holds_none_of_the_proposals_words_is_no_order(self):
+        self.a_send_of_before()
+        self.assertEqual(self.repo.orders(), [])
+
+    def test_a_copy_that_lacks_one_of_the_proposals_words_is_no_order(self):
+        words = {"title": "Update building info", "text": "One value.\n", "reason": "Seen on site."}
+        for missing in attr.WORDS:
+            with self.subTest(missing=missing):
+                self.a_send_of_before(**{word: None if word == missing else said for word, said in words.items()})
+                self.assertEqual(self.repo.orders(), [])
+        self.a_send_of_before(**words)                                  # with all three it is one
+        self.assertEqual(self.ordered(), [self.head])
+
+    def test_the_branch_of_a_send_of_before_is_left_alone_by_a_new_send_about_its_building(self):
+        self.a_send_of_before()
+        result = self.changed("3")
+        self.assertEqual(self.ordered(), [result["commit"]])
+        self.assertEqual(self.receipt(result), 1)
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/heads/{self.OLD_BRANCH}"), self.head)
+        self.assertEqual(git(self.clone, "for-each-ref", "refs/citygml/copies/" + self.OLD_BRANCH), "")
+
+    def broken(self) -> dict:
+        """A send whose order GitHub does not take: the editor's result."""
+        result = self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.assertFalse(self.deliver(result), "the order's send did not leave the order")
+        return result
+
+    def the_one_order(self) -> str:
+        (order,) = self.repo.orders()
+        return order["commit"]
+
+    def test_a_connection_lost_after_the_issue_was_made_leaves_the_order(self):
         self.hub.writes_left = 1                                       # the issue is created, then the line breaks
-        with self.assertRaises(attr.SendError) as ctx:
-            self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual(str(ctx.exception), "The connection was lost while sending. Your proposal may have arrived (No. 1). "
-                                             "Your edits remain on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: "
-                                             "sending again makes a new proposal, and No. 1 may stay open.")
-        self.as_before()
-        self.assertEqual(len(git(self.clone, "branch", "--list", "edit/*").splitlines()), 1)   # it may have arrived: kept
-        copy = copy_store.read(SAMPLE_CITY)[ctx.exception.commit]
-        self.assertEqual(copy["receipt"], 1)                                                        # the issue exists: the copy says so
+        result = self.broken()
+        self.assertEqual(self.the_one_order(), result["commit"])
 
-    def test_no_answer_to_the_creating_request_says_it_may_have_arrived_without_a_number(self):
+    def test_no_answer_from_github_leaves_the_order(self):
         self.hub.down = True                                           # the line breaks before GitHub answers
-        with self.assertRaises(attr.SendError) as ctx:
-            self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertEqual(str(ctx.exception), "The connection was lost while sending. Your proposal may have arrived. Your edits remain "
-                                             "on this screen. Wait a few minutes and look under \"My proposals\" in the hub before you send it again: sending "
-                                             "again makes a new proposal.")
-        self.as_before()
-        self.assertIsNone(copy_store.read(SAMPLE_CITY)[ctx.exception.commit]["receipt"])
+        result = self.broken()
+        self.assertEqual(self.the_one_order(), result["commit"])
 
-    def test_a_failed_send_leaves_the_users_tree_and_branch_as_before(self):
-        self.hub.users.pop("tok-a")                                    # GitHub refuses: nothing was sent
-        with self.assertRaises(RuntimeError) as ctx:
-            self.repo.send(attr.ATTRIBUTE, self.payload)
-        self.assertIn("Could not send to GitHub; nothing was sent. Your edits remain on this screen.", str(ctx.exception))
-        self.assertNotIn("internet connection", str(ctx.exception))      # a refusal is not a connection fault (BC20)
-        self.assertIn("Bad credentials", str(ctx.exception))
+    def test_a_send_that_broke_keeps_its_branch_the_order_to_send_its_commit(self):
+        self.hub.writes_left = 1
+        result = self.broken()
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/heads/{result['branch']}"), result["commit"])
+
+    def test_an_order_github_did_not_take_is_sent_when_its_send_is_repeated(self):
+        self.hub.writes_left = 1
+        result = self.broken()
+        self.hub.writes_left, self.hub.down = None, False
+        self.assertIsInstance(self.receipt(result), int)
+        self.assertEqual((self.repo.orders(), git(self.clone, "branch", "--list", "edit/*")), ([], ""))
+
+    def test_a_send_that_broke_leaves_the_clone_as_before(self):
+        self.hub.writes_left = 1
+        self.broken()
         self.as_before()
-        self.assertEqual(len(git(self.clone, "branch", "--list", "edit/*").splitlines()), 1)   # the branch stays: it is the copy's commit
+
+    def test_an_account_github_refuses_leaves_the_order_and_the_users_tree_and_branch_as_before(self):
+        self.hub.users.pop("tok-a")                                    # GitHub refuses the account
+        result = self.broken()
+        self.as_before()
+        self.assertEqual(self.the_one_order(), result["commit"])       # the branch stays: it is the order to send its commit
         self.assertEqual(self.hub.nodes, {})
-        self.assertEqual(ctx.exception.commit, git(self.clone, "rev-parse", git(self.clone, "branch", "--list", "edit/*").strip()))
 
     def test_a_check_that_fails_stops_the_send_with_nothing_written_to_github(self):
         # #106: the city's checks judge the commit before the kit sends it; a row the pull request would fail
@@ -698,7 +858,7 @@ class TestSendThroughTheKit(_PushFixture):
         self.assertTrue(any("not well-formed" in line for line in said), said)      # and its finding
         self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))              # nothing was written to GitHub
         self.as_before()
-        self.assertEqual(len(git(self.clone, "branch", "--list", "tex/*").splitlines()), 1)   # the branch stays: it is the copy's commit
+        self.assertEqual(git(self.clone, "branch", "--list", "tex/*"), "")   # a commit that will not be sent keeps no branch
         self.assertEqual(git(self.clone, "worktree", "list").count("\n"), 0)       # the judged tree is gone
 
     def test_checks_that_cannot_run_send_nothing(self):
@@ -711,15 +871,40 @@ class TestSendThroughTheKit(_PushFixture):
                                              "OSError: no room left")      # the error's own text, no "try again" (it need not help)
         self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0))
         self.as_before()
-        self.assertEqual(len(git(self.clone, "branch", "--list", "edit/*").splitlines()), 1)
+        self.assertEqual(git(self.clone, "branch", "--list", "edit/*"), "")   # not judged, not sent: no branch orders a send
+
+    @staticmethod
+    def no_answer(*_args, **_kw):
+        """Git itself does not work (the kit's GitFault): no finding on the proposal."""
+        from shared.git_client import GitFault
+        raise GitFault("git bundle: no answer in time")
+
+    def test_a_fault_of_git_at_the_question_before_the_order_is_told_as_not_run_and_makes_no_order(self):
+        # the kit could not say whether it would refuse the proposal: that is no refusal, and no order is made on a guess
+        with patch.object(attr.propose, "make_bundle", self.no_answer), self.assertRaises(attr.SendError) as ctx:
+            self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.assertEqual(str(ctx.exception), "Your proposal was not sent: the check before sending could not be run on this computer.\n"
+                                             "GitFault: git bundle: no answer in time")
+        self.assertEqual((self.hub.nodes, self.hub.writes, self.repo.orders()), ({}, 0, []))
+        self.assertEqual(git(self.clone, "branch", "--list", "edit/*"), "")
+        self.assertEqual(self.repo.reopen(attr.ATTRIBUTE, ctx.exception.commit)["reason"], self.payload["reason"])      # the copy opens again
+
+    def test_a_fault_of_git_while_the_order_is_sent_keeps_the_order_and_prints_no_refusal(self):
+        # the kit answered every ValueError as a refusal: the order ended, and the person was told nothing
+        result = self.repo.send(attr.ATTRIBUTE, self.payload)
+        printed = io.StringIO()
+        with patch.object(attr.propose, "make_bundle", self.no_answer), contextlib.redirect_stdout(printed):
+            self.assertIs(self.deliver(result), False)
+        self.assertEqual((printed.getvalue(), self.hub.nodes, self.the_one_order()), ("", {}, result["commit"]))
+        self.assertEqual(self.receipt(result), 1)                           # git works again: the same order is sent
 
     def test_a_check_with_a_note_is_shown_and_the_send_goes_on(self):
         # #106: an advisory row (here: 250 storeys, above what the plausibility check expects) does not stop the send
         payload = {**self.payload, "changes": [{**self.payload["changes"][0], "new": "250"}]}
         result = self.repo.send(attr.ATTRIBUTE, payload)
-        self.assertEqual(result["receipt"], 1)
         said = result["checks"].splitlines()
-        self.assertEqual(said[0], "Sent. The check before sending noted the following; it does not hold your proposal up:")
+        self.assertEqual(self.receipt(result), 1)
+        self.assertEqual(said[0], "The check before sending noted the following; it does not hold your proposal up:")
         self.assertIn("• Attribute value plausibility", said)
         self.as_before()
 
@@ -737,15 +922,16 @@ class TestSendThroughTheKit(_PushFixture):
                 patch.object(tex.TexRepo, "apply_textures", apply_textures):
             result = repo.send(tex.TEXTURE, {"tile": "53394611", "gid": "gml-bldg-1", "images": [], "faceCount": 1,
                                      "consentCC0": True, "reason": "Photographed from the street on 2026-09-01."})
-        meta = fmt.parse([self.hub.nodes[result["receipt"]]["versions"][1][1]])["meta"]
+        meta = fmt.parse([self.hub.nodes[self.receipt(result, repo)]["versions"][1][1]])["meta"]
         self.assertEqual((set(meta), meta["about"]), ({"encoding", "about", "head", "sha256", "parts"}, {"tile": "53394611", "gid": "gml-bldg-1"}))   # no `consent`
-        self.assertEqual(git(self.clone, "log", "-1", "--format=%(trailers:key=Rights-Text,valueonly)", result["branch"]).strip(), "2026-11-29")
+        self.assertEqual(git(self.clone, "log", "-1", "--format=%(trailers:key=Rights-Text,valueonly)", result["commit"]).strip(), "2026-11-29")
         self.assertIn("Data Contribution Policy](../blob/main/docs/data-contribution-policy.md) 2026-11-29)", self.hub.nodes[1]["body"])
 
 
 class TestTheSendKeepsWhatItNeeds(_PushFixture):
     """R1 and the copy of a send (the proposer-flow request, batches 1 and 2): whatever raises from the edit on leaves the tree as it was;
-    the copy is written right after the commit, gets the receipt when the issue exists and is never deleted; the branch stays."""
+    the copy is written right after the commit, once, with the words of the send, and is never deleted; nothing in it says how the
+    send stands. A kept branch is the order to send its commit."""
     RUN = "city/udx/bldg/53394611_bldg_6697_op.gml"
 
     def setUp(self):
@@ -771,40 +957,58 @@ class TestTheSendKeepsWhatItNeeds(_PushFixture):
         self.assertEqual(git(self.clone, "status", "--porcelain"), "")
         self.assertEqual((copy_store.read(SAMPLE_CITY), self.hub.nodes), ({}, {}))     # nothing was committed: no copy, nothing sent
 
-    def test_the_copy_is_written_before_the_send_and_holds_the_editors_input(self):
+    def test_the_copy_is_written_once_and_before_anything_is_sent(self):
         written = []
         real = copy_store.update
 
         def watching(city, commit, **fields):
-            written.append((commit, sorted(fields), len(self.hub.nodes)))   # how many issues exist at that moment
+            written.append((commit, len(self.hub.nodes)))                   # how many issues exist at that moment
             return real(city, commit, **fields)
-        payload = {**self.payload, "images": ["not kept"], "earlier": ""}
         with patch.object(copy_store, "update", watching):
-            result = self.repo.send(attr.ATTRIBUTE, payload)
-        self.assertEqual(written[0][2], 0)                                  # the first write came before any issue existed
-        self.assertEqual([w[0] for w in written], [result["commit"]] * 2)  # the second adds the receipt
-        commit, copy = self.the_one_copy()
-        self.assertEqual(commit, result["commit"])
-        self.assertEqual({k: copy[k] for k in ("version", "kind", "login", "tile", "building", "branch", "receipt", "earlier")},
-                         {"version": 1, "kind": "attribute", "login": "alice", "tile": "53394611", "building": "gml-bldg-1",
-                          "branch": result["branch"], "receipt": 1, "earlier": None})
-        self.assertEqual(copy["clone"], str(self.clone.resolve()))
-        self.assertEqual(copy["base"], self.head)
-        self.assertRegex(copy["time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")                  # UTC
-        self.assertEqual(copy["input"], {k: v for k, v in self.payload.items()})     # the input as the page gave it, without images and `earlier`
+            result = self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.assertEqual(written, [(result["commit"], 0)])
 
-    def test_a_send_names_the_copy_it_takes_the_place_of(self):
-        first = self.repo.send(attr.ATTRIBUTE, {**self.payload})
-        # a proposal received names nothing; one the page opened on a copy (or sends again after a send that failed) names it
+    def test_the_copy_holds_the_editors_input_without_the_images(self):
+        self.repo.send(attr.ATTRIBUTE, {**self.payload, "images": ["not kept"]})
+        self.assertEqual(self.the_one_copy()[1]["input"], dict(self.payload))
+
+    def test_the_copy_holds_no_word_on_how_the_send_stands(self):
+        self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.assertEqual(sorted(self.the_one_copy()[1]), sorted([
+            "version", "kind", "time", "login", "input", "images", "removed", "replaced",        # what the editor opens on again
+            "base", "tile", "building", "title", "text", "reason"]))                              # the proposal of interface A, less what the ref says (the clone, the branch)
+
+    def test_the_copy_names_the_account_and_the_base_of_its_commit(self):
+        self.repo.send(attr.ATTRIBUTE, self.payload)
+        commit, copy = self.the_one_copy()
+        self.assertEqual({k: copy[k] for k in ("version", "kind", "login", "tile", "building", "base")},
+                         {"version": 1, "kind": "attribute", "login": "alice", "tile": "53394611", "building": "gml-bldg-1", "base": self.head})
+
+    def test_the_order_is_said_by_the_ref_alone_whatever_an_older_copy_says_of_the_clone_and_the_branch(self):
+        result = self.repo.send(attr.ATTRIBUTE, self.payload)
+        copy_store.update(SAMPLE_CITY, result["commit"], clone="/another/place", branch="edit/another-name")      # a copy of before held both
+        self.assertEqual([(order["commit"], order["branch"]) for order in self.repo.orders()], [(result["commit"], result["branch"])])
+        self.assertEqual(self.receipt(result), 1)                       # sent from this clone and the ref's branch
+
+    def test_the_copys_time_is_utc(self):
+        self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.assertRegex(self.the_one_copy()[1]["time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+
+    def test_the_copy_holds_the_title_github_got(self):
+        self.receipt(self.repo.send(attr.ATTRIBUTE, self.payload))
+        copy = self.the_one_copy()[1]
+        self.assertEqual(copy["title"], self.hub.nodes[1]["title"])
+
+    def test_the_same_send_is_repeated_from_the_copy_and_the_kept_branch_alone(self):
+        result = self.repo.send(attr.ATTRIBUTE, self.payload)
         self.hub.down = True
-        with self.assertRaises(attr.SendError) as ctx:
-            # another value: the same edit in the same second would be, to git, the first send's commit, and the copies are kept by commit
-            self.repo.send(attr.ATTRIBUTE, {**self.payload, "changes": [{**PAYLOAD["changes"][0], "new": "4"}], "earlier": first["commit"]})
+        self.assertFalse(self.deliver(result))
         self.hub.down = False
-        copies = copy_store.read(SAMPLE_CITY)
-        self.assertEqual(copies[first["commit"]]["earlier"], None)
-        self.assertEqual(copies[ctx.exception.commit]["earlier"], first["commit"])
-        self.assertEqual(len(copies), 2)                                    # copies are never deleted
+        commit, copy = self.the_one_copy()
+        replies = []
+        self.repo.kit_send({"op": "send", "id": "again", "repository": SAMPLE_CITY,
+                            "proposal": self.repo._proposal(copy, result["branch"])}, "tok-a", replies.append)
+        self.assertEqual({k: replies[-1].get(k) for k in ("kind", "receipt", "commit")}, {"kind": "sent", "receipt": 1, "commit": commit})
 
     def test_sends_for_one_building_in_one_second_each_get_a_branch_of_their_own(self):
         class Still(attr.datetime):   # the clock of the branch's name stands still
@@ -815,11 +1019,11 @@ class TestTheSendKeepsWhatItNeeds(_PushFixture):
             sent = [self.repo.send(attr.ATTRIBUTE, {**self.payload, "changes": [{**PAYLOAD["changes"][0], "new": new}]}) for new in ("3", "4", "5")]
         name = "edit/bldg-1-20261129-154921"                                 # the first keeps the name a send has always had
         self.assertEqual([one["branch"] for one in sent], [name, name + "-2", name + "-3"])
-        copies = copy_store.read(SAMPLE_CITY)
-        for one in sent:                                                    # each branch holds its own send, and its copy names it
-            self.assertEqual(git(self.clone, "rev-parse", one["branch"]), one["commit"])
-            self.assertEqual(copies[one["commit"]]["branch"], one["branch"])
-        self.assertEqual([one["receipt"] for one in sent], [1, 2, 3])
+        for one in sent[:-1]:                                               # each newer send ended the order before it: the commit is kept under its own name, for its copy
+            self.assertEqual(git(self.clone, "rev-parse", f"refs/citygml/copies/{one['branch']}"), one["commit"])
+        self.assertEqual({order["commit"]: order["branch"] for order in self.repo.orders()}, {sent[-1]["commit"]: sent[-1]["branch"]})
+        self.assertEqual(git(self.clone, "rev-parse", sent[-1]["branch"]), sent[-1]["commit"])
+        self.assertEqual(self.receipt(sent[-1]), 1)
 
     def test_a_copy_that_cannot_be_written_is_told_and_nothing_is_sent(self):
         def full(*_a, **_k):
@@ -833,19 +1037,57 @@ class TestTheSendKeepsWhatItNeeds(_PushFixture):
         self.assertEqual(git(self.clone, "status", "--porcelain"), "")
         self.assertEqual(git(self.clone, "rev-parse", "--abbrev-ref", "HEAD"), "main")
 
-    def test_a_checks_stop_leaves_a_copy_and_names_it(self):
+    def stopped_by_the_checks(self) -> str:
+        """A send the checks could not judge: the commit of its copy, as the error names it."""
         def broken(*_a, **_k):
             raise OSError("no room left")
         with patch.object(attr.judge_change, "judge_commit", broken), self.assertRaises(attr.SendError) as ctx:
             self.repo.send(attr.ATTRIBUTE, self.payload)
-        commit, copy = self.the_one_copy()
-        self.assertEqual((commit, copy["receipt"]), (ctx.exception.commit, None))
-        self.assertEqual(git(self.clone, "rev-parse", copy["branch"]), commit)           # the branch holds the commit
+        return ctx.exception.commit
 
-    def test_the_server_names_the_copy_in_the_answer_to_a_send_that_did_not_end_as_received(self):
-        self.hub.down = True
-        sent = post_send(self.repo, self.payload)
+    def test_a_checks_stop_leaves_a_copy_and_names_it(self):
+        self.assertEqual(self.stopped_by_the_checks(), self.the_one_copy()[0])
+
+    def test_a_checks_stop_writes_no_mark_into_the_copy(self):
+        self.stopped_by_the_checks()
+        self.assertEqual({"stopped", "not_sent", "receipt"} & set(self.the_one_copy()[1]), set())
+
+    def test_while_the_checks_judge_a_commit_it_has_no_branch_and_its_copys_ref_keeps_it(self):
+        seen = []
+
+        def judging(_root, commit, *_a, **_k):
+            seen.append((git(self.clone, "branch", "--list", "edit/*"),
+                         git(self.clone, "for-each-ref", "--format=%(objectname)", "refs/citygml/copies/") == commit))
+            return []
+        with patch.object(attr.judge_change, "judge_commit", judging):
+            self.repo.send(attr.ATTRIBUTE, self.payload)
+        self.assertEqual(seen, [("", True)])
+
+    def test_a_checks_stop_keeps_no_branch_since_a_kept_branch_is_the_order_to_send(self):
+        self.stopped_by_the_checks()
+        self.assertEqual(git(self.clone, "branch", "--list", "edit/*"), "")
+
+    def test_the_editor_still_opens_on_the_copy_of_a_send_the_checks_stopped(self):
+        commit = self.stopped_by_the_checks()
+        self.assertEqual(self.repo.reopen(attr.ATTRIBUTE, commit)["reason"], self.payload["reason"])
+
+    def test_the_commit_of_a_send_the_checks_stopped_is_kept_for_its_copy_and_orders_nothing(self):
+        commit = self.stopped_by_the_checks()
+        self.assertEqual(git(self.clone, "for-each-ref", "--format=%(objectname)", "refs/citygml/copies/"), commit)
+        self.assertEqual(self.repo.orders(), [])
+
+    def test_the_server_names_the_copy_in_the_answer_to_a_send_the_checks_stopped(self):
+        def broken(*_a, **_k):
+            raise OSError("no room left")
+        with patch.object(attr.judge_change, "judge_commit", broken):
+            sent = post_send(self.repo, self.payload)
         self.assertEqual((sent["status"], sent["obj"]["ok"], sent["obj"]["copy"]), (400, False, next(iter(copy_store.read(SAMPLE_CITY)))))
+
+    def test_the_server_answers_a_send_at_once_and_github_has_nothing_yet(self):
+        self.hub.down = True                                           # the request does not reach GitHub at all
+        sent = post_send(self.repo, self.payload)
+        self.assertEqual((sent["status"], sent["obj"]["ok"], sent["obj"]["commit"]), (200, True, next(iter(copy_store.read(SAMPLE_CITY)))))
+        self.assertEqual(self.hub.nodes, {})
 
     def test_the_editor_opens_on_a_copy_and_leaves_out_and_names_a_value_that_no_longer_matches(self):
         result = self.repo.send(attr.ATTRIBUTE, {**self.payload, "reason": "my notes"})
@@ -858,7 +1100,7 @@ class TestTheSendKeepsWhatItNeeds(_PushFixture):
         gml.write_text(gml.read_text(encoding="utf-8").replace(">2</bldg:storeysAboveGround>", ">5</bldg:storeysAboveGround>"), encoding="utf-8")
         again = attr.Repo(self.clone).reopen(attr.ATTRIBUTE, result["commit"])
         self.assertEqual((again["changes"], again["sourceSelections"]), ([], []))
-        self.assertEqual(again["left"], [{"label": "地上階数", "old": "2", "new": "3", "now": "5"}])   # named, not put back
+        self.assertEqual(again["left"], [{"label": "Floors above ground", "old": "2", "new": "3", "now": "5"}])   # named, not put back
         self.assertEqual(git(self.clone, "status", "--porcelain"), f"M {self.RUN}")                  # opening wrote nothing: only the change made above
 
     def test_only_a_copy_kept_on_this_computer_by_this_editor_opens(self):
@@ -975,9 +1217,8 @@ class TestASendLeavesNothingBehind(_SendFixture):
         def watching(repo, *args, **kwargs):
             seen.append((git(self.clone, "rev-parse", "--abbrev-ref", "HEAD"), git(self.clone, "diff", "--cached", "--name-status")))
             return real(repo, *args, **kwargs)
-        with patch.object(attr.Repo, "_write_commit", watching), \
-                patch.object(attr.Repo, "kit_send", lambda *a: self.fail("sent")), self.assertRaises(Exception):
-            self.send(self.edit(replace=True))
+        with patch.object(attr.Repo, "_write_commit", watching), patch.object(attr.Repo, "kit_send", lambda *a: self.fail("sent")):
+            self.send(self.edit(replace=True))      # the request makes the commit and its order and returns: it sends nothing
         self.assertEqual(seen, [("main", "")])
 
     def test_the_commit_holds_the_edit_alone_on_the_fetched_base(self):
@@ -989,9 +1230,9 @@ class TestASendLeavesNothingBehind(_SendFixture):
         self.assertEqual(git(self.clone, "log", "-1", "--format=%an <%ae>", result["branch"]), "alice <1+alice@users.noreply.github.com>")
 
     def test_the_message_reaches_git_as_utf8_bytes_with_lf_line_ends_whatever_the_computer_uses(self):
-        # text mode without an encoding writes in the computer's own encoding and line ends (cp932 or cp1252 and CRLF on
+        # text mode without an encoding writes in the computer's own encoding and line ends (cp1252 and CRLF on
         # Windows); this computer's happen to be UTF-8 and LF, so what the child is given is looked at as well
-        message = ("Update attributes (地上階数): 2 → 3\n\n- 用途: 住宅 → 店舗\n\n"
+        message = ("Update attributes (Grünfläche): 2 → 3\n\n- Ærø: Wohnhaus → Laden\n\n"
                    "Building: {bid}\n{rights}")
         given, real = [], attr.subprocess.run
 
@@ -1058,7 +1299,7 @@ class TestWordsTheCityRefusesAreRefusedAtOnce(_PushFixture):
     def test_a_value_with_an_at_name_is_refused_naming_its_label(self):
         change = {**PAYLOAD["changes"][0], "new": "Bar @Station"}
         said = self.refused({**self.payload, "changes": [change]})
-        self.assertIn("地上階数", said)
+        self.assertIn("Floors above ground", said)
         self.assertIn("@", said)
 
     def test_ordinary_words_are_not_in_the_way(self):
@@ -1074,182 +1315,83 @@ class TestWordsTheCityRefusesAreRefusedAtOnce(_PushFixture):
         self.assertIn("reason", str(ctx.exception).lower())
 
 
-class TestTheEarlierSendIsLookedAtFirst(_PushFixture):
-    """#122 step 3b, the editors' side: the request names the earlier copy (its commit, receipt and time), the kit's answers
-    `arrived`, `closed` and `not_closed` are handled, a send the checks stopped says so in its copy, and an unknown outcome
-    does not invite a blind second send."""
+class TestTheKitsAnswerToASend(_PushFixture):
+    """The editors' side of interface A: the request is the operation, an id, the city and the proposal, nothing else;
+    `sent` fulfils the order; an error of GitHub's keeps the order (the send is repeated); a refusal of the kit's or a
+    request it calls invalid, which the editor's request should have told, drops it with one printed line."""
+
+    SENT = {"kind": "sent", "receipt": 7, "commit": "c" * 40}
 
     def setUp(self):
         super().setUp()
-        # the checks before a send pass without being run: what they judge is held by the classes above; here the time
-        # went into a worktree and the city's checks for each of the 2-4 sends of a test (8-21 s)
+        # the checks before a send pass without being run: what they judge is held by the classes above
         judged = patch.object(attr.judge_change, "judge_commit", lambda *_a, **_k: [])
         judged.start()
         self.addCleanup(judged.stop)
         ready_to_send(self.repo)
-        self.first = self.repo.send(attr.ATTRIBUTE, {**self.payload})
         self.requests = []
+        self.printed = io.StringIO()
 
-    def sending(self, *replies):
-        """The kit answers with `replies` (dicts of a reply) and the request it was given is kept."""
+    def send(self, *replies) -> tuple:
+        """One send whose order the kit answers with `replies`: (the editor's result, how the order's send ended);
+        the request the kit was given is kept, and what the order's send printed (`printed`; the editor's request
+        before it prints lines of its own, of the fetch)."""
         def kit_send(repo, request, token, say):
             self.requests.append(request)
             for reply in replies:
                 say({"id": request["id"], **reply})
-        return patch.object(attr.Repo, "kit_send", kit_send)
+        with patch.object(attr.Repo, "kit_send", kit_send):
+            result = self.repo.send(attr.ATTRIBUTE, dict(self.payload))
+            self.assertEqual(self.requests, [])                           # the editor's request asks nothing of the kit
+            with contextlib.redirect_stdout(self.printed):
+                return result, self.deliver(result)
 
-    def second(self, **more):
-        value = {"changes": [{**PAYLOAD["changes"][0], "old": "2", "new": "4"}]}
-        return self.repo.send(attr.ATTRIBUTE, {**self.payload, **value, "earlier": self.first["commit"], **more})
+    def failing(self, code: str, message: str) -> tuple:
+        return self.send({"kind": "error", "code": code, "message": message})
 
-    def test_the_request_carries_the_earlier_copys_commit_receipt_and_time(self):
-        copy = copy_store.read(SAMPLE_CITY)[self.first["commit"]]
-        with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40}):
-            self.second()
-        asked = self.requests[0]
-        self.assertEqual({k: asked.get(k) for k in ("earlier", "earlier_receipt", "earlier_time")},
-                         {"earlier": self.first["commit"], "earlier_receipt": 1, "earlier_time": copy["time"]})
+    def branches(self) -> str:
+        return git(self.clone, "branch", "--list", "edit/*")
 
-    def test_an_earlier_send_without_a_receipt_is_named_by_commit_and_time_alone(self):
-        copy_store.update(SAMPLE_CITY, self.first["commit"], receipt=None)
-        with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40}):
-            self.second()
-        self.assertNotIn("earlier_receipt", self.requests[0])
-        self.assertIn("earlier_time", self.requests[0])
+    def test_the_request_holds_the_operation_an_id_the_city_and_the_proposal_only(self):
+        self.send(self.SENT)
+        self.assertEqual(sorted(self.requests[0]), ["id", "op", "proposal", "repository"])
 
-    def test_a_name_that_is_no_copy_of_this_city_is_not_sent_and_not_kept(self):
-        for bad in ("nonsense", "f" * 40, "--option"):
-            with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40}):
-                result = self.second(earlier=bad)
-            self.assertNotIn("earlier", self.requests[-1], bad)
-            self.assertIsNone(copy_store.read(SAMPLE_CITY)[result["commit"]]["earlier"], bad)
+    def test_the_proposal_handed_to_the_kit_is_what_the_copy_holds(self):
+        result, _ended = self.send(self.SENT)
+        copy = copy_store.read(SAMPLE_CITY)[result["commit"]]
+        self.assertEqual(self.requests[0]["proposal"],
+                         {"clone": str(self.clone.resolve()), "branch": result["branch"],      # as the ref says them
+                          **{k: copy[k] for k in ("base", "tile", "building", "title", "text", "reason")}})
 
-    def test_a_copy_of_another_building_tile_or_editor_is_not_sent_and_not_kept(self):
-        # the page was opened on a copy and the person went on to another building: that send is a new proposal
-        for new, other in (("4", {"building": "gml-bldg-2"}), ("5", {"tile": "53394612"}), ("6", {"kind": "texture"})):
-            was = copy_store.read(SAMPLE_CITY)[self.first["commit"]]
-            copy_store.update(SAMPLE_CITY, self.first["commit"], **other)
-            with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40}):
-                result = self.second(changes=[{**PAYLOAD["changes"][0], "new": new}])
-            self.assertNotIn("earlier", self.requests[-1], other)
-            self.assertIsNone(copy_store.read(SAMPLE_CITY)[result["commit"]]["earlier"], other)
-            copy_store.update(SAMPLE_CITY, self.first["commit"], **{k: was[k] for k in other})
+    def test_sent_answers_that_the_order_is_none_any_more(self):
+        self.assertIs(self.send(self.SENT)[1], True)
 
-    def test_sends_of_which_nothing_was_sent_are_followed_back_to_the_send_that_has_a_receipt(self):
-        def broken(*_a, **_k):
-            raise OSError("no room left")
+    def test_sent_fulfils_the_order(self):
+        self.send(self.SENT)
+        self.assertEqual((self.branches(), self.repo.orders()), ("", []))
 
-        def value(new):
-            return [{**PAYLOAD["changes"][0], "new": new}]
-        with patch.object(attr.judge_change, "judge_commit", broken), self.assertRaises(attr.SendError) as stopped:
-            self.second()                                                   # the checks stopped it
-        with self.sending({"kind": "error", "code": attr.handover_app.GITHUB, "message": "no line"}), self.assertRaises(attr.SendError) as failed:
-            self.second(changes=value("5"), earlier=stopped.exception.commit)   # GitHub was not reached
-        with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40, "closed": 1}):
-            result = self.second(changes=value("6"), earlier=failed.exception.commit)
-        copies = copy_store.read(SAMPLE_CITY)
-        self.assertEqual({k: self.requests[-1].get(k) for k in ("earlier", "earlier_receipt", "earlier_time")},
-                         {"earlier": self.first["commit"], "earlier_receipt": 1, "earlier_time": copies[self.first["commit"]]["time"]})
-        self.assertIn("No. 1", result["earlierNote"])
-        self.assertEqual(copies[result["commit"]]["earlier"], failed.exception.commit)   # the copy keeps the name the page gave
-        # the way back does not cross to a copy of another building
-        copy_store.update(SAMPLE_CITY, self.first["commit"], building="gml-bldg-2")
-        with self.sending({"kind": "sent", "receipt": 3, "commit": "d" * 40}):
-            self.second(changes=value("7"), earlier=failed.exception.commit)
-        self.assertEqual((self.requests[-1]["earlier"], self.requests[-1].get("earlier_receipt")), (stopped.exception.commit, None))
+    def test_an_error_of_githubs_keeps_the_branch(self):
+        result, _ended = self.failing(attr.handover_app.GITHUB, "no line")
+        self.assertEqual(git(self.clone, "rev-parse", f"refs/heads/{result['branch']}"), result["commit"])
 
-    def test_a_send_that_may_have_arrived_is_named_itself(self):
-        with self.sending({"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "line broke"}), self.assertRaises(attr.SendError) as unsure:
-            self.second()
-        with self.sending({"kind": "sent", "receipt": 3, "commit": "c" * 40}):
-            self.second(changes=[{**PAYLOAD["changes"][0], "new": "5"}], earlier=unsure.exception.commit)
-        self.assertEqual((self.requests[-1]["earlier"], self.requests[-1].get("earlier_receipt")), (unsure.exception.commit, None))
+    def test_an_error_of_githubs_answers_that_the_order_stays(self):
+        self.assertIs(self.failing(attr.handover_app.GITHUB, "no line")[1], False)
 
-    def test_an_earlier_send_that_had_arrived_is_told_and_nothing_second_is_recorded(self):
-        copy_store.update(SAMPLE_CITY, self.first["commit"], receipt=None)
-        with self.sending({"kind": "sent", "receipt": 1, "commit": self.first["commit"], "arrived": 1}):
-            result = self.second()
-        self.assertEqual(result["arrived"], 1)
-        copies = copy_store.read(SAMPLE_CITY)
-        self.assertEqual(copies[self.first["commit"]]["receipt"], 1)          # the number belongs to the earlier copy
-        self.assertEqual(copies[result["commit"]]["receipt"], 1)              # the same number, never a second issue
-        self.assertEqual(len(self.hub.nodes), 1)
+    def test_a_refusal_of_the_kits_keeps_no_branch(self):
+        self.failing(attr.handover_app.REFUSED, "no commit to send")
+        self.assertEqual(self.branches(), "")
 
-    def test_the_earlier_issue_that_was_closed_or_not_is_said(self):
-        with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40, "closed": 1}):
-            self.assertIn("No. 1", self.second()["earlierNote"])
-        with self.sending({"kind": "sent", "receipt": 3, "commit": "d" * 40, "not_closed": "it is already merged"}):
-            note = self.repo.send(attr.ATTRIBUTE, {**self.payload, "changes": [{**PAYLOAD["changes"][0], "old": "2", "new": "5"}],
-                                        "earlier": self.first["commit"]})["earlierNote"]
-        self.assertIn("it is already merged", note)
+    def test_a_refusal_of_the_kits_prints_one_line_in_the_kits_words(self):
+        self.failing(attr.handover_app.REFUSED, "no commit to send")
+        self.assertEqual(self.printed.getvalue().splitlines(), ["  a proposal was not sent: the kit refuses it (no commit to send)"])
 
-    def test_a_notice_about_an_earlier_issue_never_prints_a_number_it_does_not_have(self):
-        # the earlier copy had no receipt: the kit found its issue by search and could not close it, and its reply names that issue
-        copy_store.update(SAMPLE_CITY, self.first["commit"], receipt=None)
-        with self.sending({"kind": "sent", "receipt": 3, "commit": "d" * 40, "earlier_receipt": 1, "not_closed": "it is already merged"}):
-            result = self.second()
-        self.assertIn("No. 1", result["earlierNote"])
-        with self.sending({"kind": "sent", "receipt": 4, "commit": "e" * 40, "not_closed": "it is already merged"}):    # no number at all: no note
-            result = self.repo.send(attr.ATTRIBUTE, {**self.payload, "changes": [{**PAYLOAD["changes"][0], "old": "2", "new": "5"}], "earlier": self.first["commit"]})
-        self.assertNotIn("earlierNote", result)
+    def test_a_request_the_kit_calls_invalid_keeps_no_branch(self):
+        self.failing(attr.handover_app.INVALID, "no such field")
+        self.assertEqual(self.branches(), "")
 
-    def test_a_send_the_checks_stopped_says_so_in_its_copy(self):
-        def broken(*_a, **_k):
-            raise OSError("no room left")
-        with patch.object(attr.judge_change, "judge_commit", broken), self.assertRaises(attr.SendError) as ctx:
-            self.repo.send(attr.ATTRIBUTE, {**self.payload, "changes": [{**PAYLOAD["changes"][0], "old": "2", "new": "6"}]})
-        self.assertTrue(copy_store.read(SAMPLE_CITY)[ctx.exception.commit]["stopped"])
-        self.assertNotIn("stopped", copy_store.read(SAMPLE_CITY)[self.first["commit"]])
-
-    def look_failed(self, **more):
-        """B names A and the kit's look fails: its error carries A's number (`earlier_receipt`) and says nothing was sent now."""
-        reply = {"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "It could not be found out whether the earlier send arrived (bad gateway). Nothing was sent now.", **more}
-        with self.sending({"kind": "progress", "stage": "bundle", "receipt": None}, reply), self.assertRaises(attr.SendError) as failed:
-            self.second()
-        return failed.exception
-
-    def test_a_look_that_failed_records_no_receipt_and_is_marked_as_nothing_sent(self):
-        failed = self.look_failed(receipt=1)                                  # 1 is the earlier copy's issue
-        copy = copy_store.read(SAMPLE_CITY)[failed.commit]
-        self.assertIsNone(copy["receipt"])
-        self.assertTrue(copy["not_sent"])
-        self.assertEqual(str(failed), "Nothing was sent this time: this computer could not find out whether your earlier proposal (No. 1) arrived. "
-                                      "Your edits remain on this screen. Look under \"My proposals\" in the hub, or send again anyway: "
-                                      "sending again makes a new proposal.")
-
-    def test_a_send_after_a_failed_look_names_the_send_before_it_with_its_receipt(self):
-        failed = self.look_failed(receipt=1)
-        self.assertIn("(No. 1)", str(failed))
-        with self.sending({"kind": "sent", "receipt": 2, "commit": "c" * 40, "closed": 1}):
-            self.second(changes=[{**PAYLOAD["changes"][0], "new": "5"}], earlier=failed.commit)
-        self.assertEqual({k: self.requests[-1].get(k) for k in ("earlier", "earlier_receipt")},
-                         {"earlier": self.first["commit"], "earlier_receipt": 1})
-
-    def test_an_unknown_outcome_with_an_issue_of_its_own_keeps_that_issue(self):
-        with self.sending({"kind": "progress", "stage": "waiting", "receipt": 2}, {"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "x", "receipt": 2}), \
-                self.assertRaises(attr.SendError) as ctx:
-            self.second()
-        self.assertIn("(No. 2)", str(ctx.exception))
-        self.assertEqual(copy_store.read(SAMPLE_CITY)[ctx.exception.commit]["receipt"], 2)
-        self.assertNotIn("not_sent", copy_store.read(SAMPLE_CITY)[ctx.exception.commit])
-
-    def test_an_unknown_outcome_whose_issue_only_the_error_names_keeps_that_issue(self):
-        with self.sending({"kind": "progress", "stage": "bundle", "receipt": None}, {"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "x", "receipt": 2}), \
-                self.assertRaises(attr.SendError) as ctx:
-            self.second()
-        self.assertIn("(No. 2)", str(ctx.exception))
-        self.assertEqual(copy_store.read(SAMPLE_CITY)[ctx.exception.commit]["receipt"], 2)
-        self.assertNotIn("not_sent", copy_store.read(SAMPLE_CITY)[ctx.exception.commit])
-
-    def test_an_unknown_outcome_does_not_invite_a_blind_second_send(self):
-        with self.sending({"kind": "error", "code": attr.handover_app.UNKNOWN, "message": "line broke"}), \
-                self.assertRaises(attr.SendError) as ctx:
-            self.second()
-        said = str(ctx.exception)
-        self.assertIn("may have arrived", said)
-        self.assertIn("makes a new proposal", said)
-        self.assertNotIn("first looks", said)
-        self.assertNotIn("you can send it again", said)
+    def test_the_copy_of_a_refused_commit_still_opens(self):
+        result, _ended = self.failing(attr.handover_app.REFUSED, "no commit to send")
+        self.assertEqual(self.repo.reopen(attr.ATTRIBUTE, result["commit"])["reason"], self.payload["reason"])
 
 
 class TestSmallThingsOfTheEditorsFiles(_PushFixture):
@@ -1401,11 +1543,11 @@ class TestAReplacementRemovesTheImageItReplaces(_PushFixture):
         old_path = f"city/udx/bldg/{self.old}"
         self.assertEqual(self.changes(result), sorted([f"A\tcity/udx/bldg/{new}", f"D\t{old_path}", f"M\t{self.RUN}"]))
         self.assertEqual(result["removed"], [self.old])
-        self.assertEqual(git(self.clone, "show", f"{result['branch']}:{self.RUN}").count(new), 1)
+        self.assertEqual(git(self.clone, "show", f"{result['commit']}:{self.RUN}").count(new), 1)
         self.assertEqual(git(self.clone, "status", "--porcelain", "--untracked-files=no"), "")     # the clone is as it was
         self.assertTrue((self.clone / old_path).is_file())                                         # and holds the old image again
-        self.assertIn(f"`{self.old}` is removed in this proposal", fmt.human_part(self.hub.nodes[result["receipt"]]["versions"][0][1]))
-        self.assertEqual(git(self.clone, "log", "-1", "--format=%an", result["branch"]), "alice")
+        self.assertIn(f"`{self.old}` is removed in this proposal", fmt.human_part(self.hub.nodes[self.receipt(result)]["versions"][0][1]))
+        self.assertEqual(git(self.clone, "log", "-1", "--format=%an", result["commit"]), "alice")
 
     def test_an_image_another_gml_still_names_stays(self):
         other = self.clone / "city/udx/bldg/other.gml"
@@ -1437,6 +1579,14 @@ class TestAReplacementRemovesTheImageItReplaces(_PushFixture):
         with self.assertRaises(copy_store.NoCopy) as ctx:                                  # the commit can no longer be read
             self.repo.reopen(self.tex.TEXTURE, result["commit"])
         self.assertIn("can no longer be read on this computer", str(ctx.exception))
+
+    def test_a_texture_copy_still_opens_with_its_images_once_its_order_is_fulfilled(self):
+        result = self.send()
+        self.receipt(result)
+        self.assertEqual(git(self.clone, "branch", "--list", "tex/*"), "")                         # the ref has left refs/heads/
+        copy = self.repo.reopen(self.tex.TEXTURE, result["commit"])
+        self.assertEqual(copy["images"], [{"orig": self.old, "path": f"city/udx/bldg/{result['added'][0]}"}])
+        self.assertEqual(copy_store.image(self.repo.root, result["commit"], copy["images"][0]["path"]), self.grant._JPEG_1PX + b"other")
 
     def test_a_path_is_given_to_git_with_forward_slashes_on_any_system(self):
         # `git show <commit>:<path>` takes forward slashes only; on Windows a path made with relative_to has backslashes
@@ -1523,7 +1673,7 @@ class TestACityThatHasNotMoved(_PushFixture):
             with self.subTest(min_hub=min_hub), patch.object(attr, "datetime", Clock):
                 self.declare(min_hub)
                 self.assertEqual(self.repo.submission_info()["blocked"], "")
-                self.assertEqual(self.repo.send(attr.ATTRIBUTE, dict(self.payload))["receipt"], number)
+                self.assertEqual(self.receipt(self.repo.send(attr.ATTRIBUTE, dict(self.payload))), number)
 
 
 class TestEditorsAreStartedWithAClone(unittest.TestCase):

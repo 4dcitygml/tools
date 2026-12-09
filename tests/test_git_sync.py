@@ -134,30 +134,117 @@ class TestTheFetchedCommit(TestSyncMain):
 
 
 class TestCloneProgress(unittest.TestCase):
-    """#58: the setup screen said "several GB" before anything was asked; it shows what git has
-    received instead, from git's own transfer line (its words may be translated, the numbers not)."""
+    """The setup screen shows what was measured: the bytes that arrived (the destination's .git/objects), then the
+    bytes written (the working folder) beside git's own count of files; a sign of work that moves only when a poll
+    found growth, and after STALL seconds without any, that the screen waits. Sizes and the clock are injected."""
 
-    GIT_TALK = ("import sys; w = sys.stdout.write; "
+    # a stand-in for git: its last argument is the destination, as in `git clone ... <url> <dest>`
+    GIT_TALK = ("import sys, pathlib; w = sys.stdout.write; dest = pathlib.Path(sys.argv[-1]); "
+                "(dest / '.git' / 'objects').mkdir(parents=True); "
                 "w('Cloning into x...\\n'); "
-                "w('remote: Enumerating objects: 1000, done.\\n'); "
-                "w('Receiving objects:  10% (100/1000), 1.20 MiB | 1.00 MiB/s\\r'); "
+                "w('Receiving objects:  10% (100/1000)\\r'); "
                 "w('Empfange Objekte:  45% (450/1000), 12.30 MiB | 2.00 MiB/s\\r'); "
-                "w('Resolving deltas:  50% (5/10)\\n')")
+                "w('Resolving deltas: 100% (5/5), done.\\n'); ")
+    GIT_WRITES = "(dest / 'a.gml').write_text('x'); w('Aktualisiere Dateien:  40% (2/5)\\r')"
 
-    def test_the_received_amount_is_gits_own(self):
-        job = gs.CloneJob(lambda event, **p: event, lambda: [sys.executable, "-c", self.GIT_TALK], lambda: True)
+    def polled(self, sizes, clock):
+        """A clone job that runs (no git started), its destination and the sizes it is given, one per measure."""
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        asked = []
+
+        def size(root, skip=()):
+            asked.append((Path(root).relative_to(t.name).as_posix(), skip))
+            return next(sizes)
+        job = gs.CloneJob(lambda event, **p: event, lambda: [], lambda: True, clock=clock, size=size)
+        job.dest, job.running = str(Path(t.name) / "dest"), True
+        (Path(job.dest) / ".git" / "objects").mkdir(parents=True)
+        return job, asked
+
+    def ran(self, talk):
+        """The clone job after the stand-in for git said `talk` and ended."""
+        job = gs.CloneJob(lambda event, **p: event, lambda: [sys.executable, "-c", talk], lambda: True)
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        before = set(threading.enumerate())
+        job.start("file:///nowhere", str(Path(t.name) / "dest"))
+        for clone in [c for c in threading.enumerate() if c not in before and c.name == "citygml-clone"]:
+            clone.join(30)                                 # the clone's own thread ends: no polling, no pause
+            self.assertFalse(clone.is_alive(), "the clone thread did not end within 30 s")
+        return job
+
+    def test_a_folders_size_is_its_files_without_the_skipped_folders(self):
         with tempfile.TemporaryDirectory() as t:
-            before = set(threading.enumerate())
-            job.start("file:///nowhere", str(Path(t) / "dest"))
-            for clone in [c for c in threading.enumerate() if c not in before and c.name == "citygml-clone"]:
-                clone.join(30)                                 # the clone's own thread ends: no polling, no pause
-                self.assertFalse(clone.is_alive(), "the clone thread did not end within 30 s")
-            state = job.state()
-        self.assertTrue(state["done"], state)
-        self.assertEqual(state["progress"], {"percent": 45, "received": "12.30 MiB"})
-        self.assertNotIn("size_note", state["log"])   # no size claimed in advance
-        self.assertEqual(state["log"][0], "start")
+            root = Path(t)
+            (root / ".git" / "objects" / "pack").mkdir(parents=True)
+            (root / ".git" / "objects" / "pack" / "tmp_pack_1").write_bytes(b"p" * 700)
+            (root / "udx" / "bldg").mkdir(parents=True)
+            (root / "udx" / "bldg" / "a.gml").write_bytes(b"g" * 50)
+            (root / "4dcitygml.json").write_bytes(b"{}")
+            self.assertEqual(gs.folder_size(root / ".git" / "objects"), 700)
+            self.assertEqual(gs.folder_size(root, skip=(".git",)), 52)
+            self.assertEqual(gs.folder_size(root / "not there"), 0)
 
+    def test_receiving_shows_the_objects_size_and_the_sign_moves_only_with_growth(self):
+        now = [0.0]
+        job, asked = self.polled(iter([0, 100, 100, 250]), lambda: now[0])
+        got = [job.state()["progress"] for _ in range(4)]
+        self.assertEqual(asked, [("dest/.git/objects", ())] * 4)
+        self.assertEqual([(p["step"], p["bytes"], p["ticks"]) for p in got], [(1, 0, 0), (1, 100, 1), (1, 100, 1), (1, 250, 2)])
+        self.assertEqual([(p["waiting"], p["files"]) for p in got], [(False, None)] * 4)
+
+    def test_after_the_stall_time_without_growth_the_screen_is_told_it_waits_until_data_arrives_again(self):
+        now = [0.0]
+        job, _ = self.polled(iter([100, 100, 100, 101]), lambda: now[0])
+        waits = []
+        for at in (1.0, gs.STALL + 0.5, gs.STALL + 1.0, gs.STALL + 3.0):   # growth at 1.0, none until STALL + 3.0
+            now[0] = at
+            waits.append(job.state()["progress"]["waiting"])
+        self.assertEqual(waits, [False, False, True, False])
+
+    def test_writing_shows_the_working_folders_size_and_is_itself_a_step_forward(self):
+        now = [0.0]
+        job, asked = self.polled(iter([900, 40, 40, 40]), lambda: now[0])
+        first = job.state()["progress"]
+        (Path(job.dest) / "a.gml").write_text("x")           # git began to write the files
+        second, third = job.state()["progress"], job.state()["progress"]
+        self.assertEqual([(p["step"], p["bytes"], p["ticks"]) for p in (first, second, third)], [(1, 900, 1), (2, 40, 2), (2, 40, 2)])
+        job.files = {"percent": 40, "done": 2, "total": 5}   # git's count went on although the bytes did not
+        fourth = job.state()["progress"]
+        self.assertEqual(asked, [("dest/.git/objects", ())] + [("dest", (".git",))] * 3)
+        self.assertEqual(fourth, {"step": 2, "bytes": 40, "ticks": 3, "waiting": False,
+                                                   "files": {"percent": 40, "done": 2, "total": 5}})
+
+    def test_a_slow_walk_of_the_working_folder_is_not_repeated_at_once(self):
+        now, walks = [0.0], []
+
+        def slow(root, skip=()):
+            walks.append(now[0])
+            now[0] += 2.0                                    # one walk takes 2 s
+            return 10 * len(walks)
+        job = gs.CloneJob(lambda event, **p: event, lambda: [], lambda: True, clock=lambda: now[0], size=slow)
+        with tempfile.TemporaryDirectory() as t:
+            job.dest, job.running = t, True
+            (Path(t) / "a.gml").write_text("x")
+            sizes = []
+            for at in (0.0, 4.0, 9.0, 10.0, 13.0):           # the walk at 0 took 2 s: the next one is due at 10
+                now[0] = at
+                sizes.append(job.state()["progress"]["bytes"])
+        self.assertEqual((walks, sizes), ([0.0, 10.0], [10, 10, 10, 20, 20]))
+        self.assertEqual(gs.WALK_MAX_PAUSE, 10)
+
+    def test_gits_ratio_counts_only_while_files_are_written(self):
+        # "Receiving objects" and "Resolving deltas" carry a ratio too (git translates the words): none of them is the
+        # files' ratio, which is the one git prints once the working folder holds a file
+        self.assertIsNone(self.ran(self.GIT_TALK).files)
+        job = self.ran(self.GIT_TALK + self.GIT_WRITES)
+        self.assertEqual(job.files, {"percent": 40, "done": 2, "total": 5})
+        state = job.state()
+        self.assertEqual((state["done"], state["progress"], state["log"][0]), (True, {"step": 3}, "start"))
+
+    def test_nothing_is_shown_before_a_clone_started(self):
+        job = gs.CloneJob(lambda event, **p: event, lambda: [], lambda: True)
+        self.assertIsNone(job.state()["progress"])
 
 class TestTheCloneTakesTheLatestFiles(unittest.TestCase):
     """A city's clone takes every commit but only main's latest files; bringing it up to date later brings the new

@@ -17,6 +17,7 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.p
 
 from interfaces import handover_pull_request as pr  # noqa: E402
 from interfaces import handover_reply, handover_run, handover_screen  # noqa: E402
+from workflow import issue_run  # noqa: E402
 from issue_stage import issue_intake, issue_receiving as receiving  # noqa: E402
 from issue_stage import issue_screen as screen  # noqa: E402
 from intake_world import REPO, Intake  # noqa: E402
@@ -33,31 +34,74 @@ def look_at(monkeypatch, **found) -> None:
     monkeypatch.setattr(receiving, "declared", lambda _clone, reviewers: reviewers("{}") if reviewers else None)
 
 
-def test_the_list_holds_what_waits_for_the_city_and_only_the_published_copies_that_are_stuck(monkeypatch):
+def test_each_open_proposal_is_on_the_page_of_its_step_and_every_one_is_on_the_record(monkeypatch):
     look_at(monkeypatch)
     w = Intake()
-    one, two = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2", title="Two\x1b[2K")
-    w.take(w.reviewer, two)
-    w.reviewer.comment(REPO, one, w.ok(one))                  # one OK of two: still waiting
-    lists = lambda: screen.lists(w.reviewer, REPO, "clone", lambda _declaration: 3)      # noqa: E731
-    got = lists()
-    assert [row["number"] for row in got["waiting"]] == [one] and got["stuck"] == []        # GitHub merges `two` by itself: nothing to do with it
-    first = got["waiting"][0]
+    w.reviewers = 1                                                                 # one OK publishes here; the pages are those of a city of two
+    names = ("none", "one", "cut", "pending", "passed", "conflict", "failed", "over", "returned", "left")
+    n = {name: w.post(w.ann, blob(4000, name), gid=f"G-{name}", title="One\x1b[2K" if name == "none" else None) for name in names}
+    w.reviewer.comment(REPO, n["one"], w.ok(n["one"]))                              # one OK of two
+    for who in (w.reviewer, w.second):                                              # every OK given, and the pull request never made
+        who.comment(REPO, n["cut"], w.ok(n["cut"]))
+    pull = {name: w.take(w.reviewer, n[name])["pull"] for name in ("pending", "passed", "conflict", "failed", "over", "left")}
+    w.hub.check_run(pull["passed"], "success")
+    w.hub.nodes[pull["conflict"]].update(check="success", conflicting=True)
+    w.hub.check_run(pull["failed"], "failure")
+    w.hub.close_pull(pull["over"], merged=False)                                     # closed without a merge, its issue stays open
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{n['left']}", {"state": "closed"})      # its copy left open on a closed issue
+    issue_intake.return_proposal(w.reviewer, REPO, n["returned"], ["quality"])
+    open_pulls = w.reviewer.rest("GET", f"/repos/{REPO}/pulls?state=open&per_page=50")
+    got = screen.lists(w.reviewer, REPO, "clone", lambda _declaration: 2, open_pulls)
+    json.dumps(got)                                                                  # plain data
+    numbered = lambda rows: [row["number"] for row in rows]                          # noqa: E731
+    assert [numbered(page) for page in got["person"]] == [[n["none"]], [n["cut"], n["one"]]]      # person n: n-1 OKs given; every OK given: the last page
+    assert [(row["looked"], row["needed"], row["unfinished"]) for row in got["person"][1]] == [(2, 2, True), (1, 2, False)]
+    first = got["person"][0][0]
     assert set(first) == set(screen.ROW) == set(handover_screen.ROW)
-    assert (first["run"], first["looked"], first["needed"], first["tile"], first["gid"], first["kind"], first["author"]) == ("success", 1, 3, "T1", "G1", "proposal", "ann")
-    pull = issue_intake.load(w.reviewer, REPO, two)["pull"]["number"]
-    w.hub.check_run(pull, "failure")
-    (stuck,) = lists()["stuck"]
-    assert (stuck["number"], stuck["title"], stuck["stuck"], stuck["mergeable"]) == (two, "Two?[2K", "check-failed", False)      # nothing in a title moves a cursor
-    w.hub.nodes[pull].update(check="success", conflicting=True)
-    assert [(row["stuck"], row["mergeable"]) for row in lists()["stuck"]] == [("conflict", False)]
-    w.hub.nodes[pull].update(conflicting=False, auto=None)
-    assert [(row["stuck"], row["mergeable"]) for row in lists()["stuck"]] == [("auto-merge-off", True)]
-    json.dumps(got)                                                                # plain data
-    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{one}", {"state": "closed"})
-    w.bob.comment(REPO, one, "![x](https://example.invalid/x.jpg)")                  # something to clean up on a closed issue
-    assert lists()["waiting"] == []
-    assert issue_intake.intake_list(w.admin, REPO)[1] and issue_intake.intake_list(w.admin, REPO, closed=False)[1] == []      # the screen does not read what is closed
+    assert (first["title"], first["run"], first["tile"], first["gid"], first["kind"], first["author"], first["check"]) == ("One?[2K", "success", "T1", "G-none", "proposal", "ann", "")
+    assert [(row["number"], row["check"], row["conflict"], row["mergeable"]) for row in got["final"]] == [
+        (n["failed"], "failed", False, False), (n["conflict"], "passed", True, False), (n["passed"], "passed", False, True),
+        (n["pending"], "pending", False, False)]          # every open copy: a failed check or a conflict is closed there, a pending one waits
+    assert got["maintenance"] == [{"number": n["failed"], "pull": pull["failed"], "case": "check-failed", "does": "close"},
+                                  {"number": n["over"], "pull": pull["over"], "case": "over", "does": "close"},
+                                  {"number": n["left"], "pull": pull["left"], "case": "left-open", "does": "let-go"}]
+    assert set(handover_screen.MAINTENANCE) == {"left-open", "check-failed", "over", "returned"} and set(got) == set(handover_screen.PAGES)
+    assert numbered(got["record"]) == sorted(n.values(), reverse=True) and got["cursor"] is None and got["skipped"] == []
+    record = {row["number"]: row for row in got["record"]}
+    assert {name: (record[n[name]]["progress"], record[n[name]]["open"]) for name in names} == {
+        "none": ("passed", True), "one": ("passed", True), "cut": ("passed", True), "pending": ("running", True), "passed": ("passed", True),
+        "conflict": ("passed", True), "failed": ("to-fix", True), "over": ("passed", True), "returned": ("passed", True), "left": ("running", False)}
+    assert got["open"] == len(names) - 1                                             # the open proposals: all but the closed one
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{n['none']}", {"state": "closed"})
+    w.bob.comment(REPO, n["none"], "![x](https://example.invalid/x.jpg)")             # something to clean up on a closed issue
+    assert numbered(screen.lists(w.reviewer, REPO, "clone", lambda _declaration: 2)["person"][0]) == []
+    assert issue_intake.intake_list(w.admin, REPO)[1] and issue_intake.intake_list(w.admin, REPO, closed=False)[1] == []      # the screen does not read what is closed for the steps
+
+
+def test_a_city_of_one_person_has_one_page_for_its_people_and_a_cut_publication_is_on_it(monkeypatch):
+    look_at(monkeypatch)
+    w = Intake()
+    first, second = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")
+    w.reviewer.comment(REPO, second, w.ok(second))                                 # its one OK given and no pull request: the publication was cut
+    got = screen.lists(w.reviewer, REPO, "clone", lambda _declaration: 1)
+    assert [[(row["number"], row["looked"], row["unfinished"]) for row in page] for page in got["person"]] == [[(second, 1, True), (first, 0, False)]]
+    assert (got["final"], got["maintenance"], got["open"]) == ([], [], 2)
+
+
+def test_the_record_is_read_fifty_issues_at_a_time_with_a_cursor_and_the_open_proposals_are_counted(monkeypatch):
+    look_at(monkeypatch)
+    w = Intake()
+    oldest = w.post(w.ann, blob(4000))
+    for count in range(50):                                                         # issues that are no proposal: no row, on no page
+        w.bob.rest("POST", f"/repos/{REPO}/issues", {"title": f"Question {count}", "body": "A question."})
+    newest = w.post(w.ann, blob(4000, "b"), gid="G2")
+    w.ann.rest("PATCH", f"/repos/{REPO}/issues/{oldest}", {"state": "closed"})
+    assert "issues(first:50," in issue_intake.LIST_Q
+    first = screen.lists(w.reviewer, REPO, "clone")
+    assert [(row["number"], row["open"]) for row in first["record"]] == [(newest, True)] and first["cursor"]
+    assert (first["open"], first["skipped"]) == (1, [])
+    later = screen.lists(w.reviewer, REPO, "clone", cursor=first["cursor"])
+    assert [(row["number"], row["open"]) for row in later["record"]] == [(oldest, False)] and later["cursor"] is None and later["open"] == 1
 
 
 def test_one_proposal_is_handed_in_parts_the_head_from_github_alone_then_what_its_commit_brings(monkeypatch):
@@ -121,7 +165,7 @@ def test_what_was_received_for_a_commit_is_kept_once_and_dropped_when_the_propos
     screen.act(w.reviewer, REPO, str(tmp_path), number, "ok", answers=answers, reviewed=HEAD, needed=2, kept=kept)      # the OK is written, nothing is published
     assert screen.find(kept, number)
     published = act(w.second, number, "ok", answers=answers, reviewed=HEAD)                               # the last OK publishes: the state changed, the entry goes
-    assert published["merge"] in ("auto", "merged", "waits")                                             # said as data: a screen words it from this
+    assert published["outcome"] == "published"                                                           # said as data: a screen words it from this
     assert screen.find(kept, number) is None
     act(w.reviewer, other, "return", answers={"target": "no"})
     assert screen.find(kept, other) is None
@@ -181,7 +225,8 @@ def test_the_actions_are_the_commands_the_command_line_has(monkeypatch, tmp_path
     pull = next(n["number"] for n in w.hub.nodes.values() if n["pull"])
     w.hub.nodes[pull]["check"] = "success"
     assert act(w.admin, number, "merge")["text"] == f"pull request #{pull} merged; the merge commit names those who looked: @city-reviewer, @city-second"
-    assert act(w.reviewer, other, "return", reasons=["quality"]) == {"text": f"issue #{other} returned", "note": None}
+    assert act(w.reviewer, other, "return", reasons=["quality"]) == {"text": f"issue #{other} returned", "note": None, "outcome": "return",
+                                                                     "said": [{"code": "returned", "values": {"number": other}, "text": f"issue #{other} returned"}]}
     with pytest.raises(ValueError, match="the action delete is not known"):          # the admin's commands are not the screen's
         act(w.admin, other, "delete")
     assert set(handover_screen.ACTIONS) == {"ok", "merge", "return", "close", "dismiss"}
@@ -223,7 +268,7 @@ def test_each_point_is_a_question_with_two_answers_and_the_kit_mirrors_it(monkey
     assert okay(w.reviewer).startswith("your OK is written")
     with pytest.raises(ValueError, match="you have given your OK for this commit already"):                       # a second OK of the same person is no OK
         okay(w.reviewer)
-    assert okay(w.second).endswith("published; GitHub merges it by itself once its check has passed")             # the last OK: nobody decides after it
+    assert okay(w.second).endswith(screen.PUBLISHED)                                                          # the last OK publishes; the merge is a person's
 
 
 def test_a_proposal_that_is_on_no_list_any_more_is_not_shown_and_nothing_can_be_done_with_it(monkeypatch, tmp_path):
@@ -236,23 +281,43 @@ def test_a_proposal_that_is_on_no_list_any_more_is_not_shown_and_nothing_can_be_
     for number in (published, merged):
         for who in (w.reviewer, w.second):
             screen.act(who, REPO, str(tmp_path), number, "ok", reviewed=heads[number])
-    pull = lambda number: issue_intake.load(w.reviewer, REPO, number)["pull"]["number"]
+    pull = lambda number: issue_intake.load(w.reviewer, REPO, number)["pull"]["number"]      # noqa: E731
     w.hub.check_run(pull(merged), "success")
+    screen.act(w.admin, REPO, str(tmp_path), merged, "merge")                       # taken in by a person
     w.bob.rest("PATCH", f"/repos/{REPO}/issues/{closed}", {"state": "closed"})
     screen.act(w.reviewer, REPO, str(tmp_path), returned, "return", reasons=["quality"])
-    assert returned not in [r["number"] for r in screen.lists(w.reviewer, REPO, "clone")["waiting"]]
-    for number, fate in ((published, "merging"), (merged, "taken-in"), (closed, "closed"), (returned, "returned")):
+    pages = screen.lists(w.reviewer, REPO, "clone")
+    assert returned not in [row["number"] for page in (*pages["person"], pages["final"]) for row in page]
+    assert screen.head(w.reviewer, REPO, published)["check"] == "pending"          # its check runs: on the final look, waiting
+    assert published in [row["number"] for row in pages["final"]]
+    for number, fate in ((merged, "taken-in"), (closed, "closed"), (returned, "returned")):
         with pytest.raises(screen.Gone) as gone:
             screen.head(w.reviewer, REPO, number)
         assert gone.value.fate == fate and screen.FATES[fate] in str(gone.value)
         for action, more in (("ok", {"reviewed": heads[number]}), ("return", {"reasons": ["quality"]}), ("merge", {}), ("close", {})):
             with pytest.raises(ValueError):                                      # the kit refuses what is sent for it, as ever
                 screen.act(w.reviewer, REPO, str(tmp_path), number, action, **more)
-    w.hub.check_run(pull(published), "failure")                                  # stuck: back on the list, shown with its page
-    assert screen.head(w.reviewer, REPO, published)["stuck"] == "check-failed"
+    w.hub.check_run(pull(published), "failure")                                  # its check failed: a case of the maintenance walk, shown with its page
+    assert screen.head(w.reviewer, REPO, published)["check"] == "failed"
     for part in (screen.content, screen.sources):                                  # the other parts refuse what is on no list as the head does
         with pytest.raises(screen.Gone):
             part(w.reviewer, REPO, "clone", returned)
+
+
+def test_every_code_the_issue_stage_gives_is_laid_down_and_carried_with_its_english():
+    import re
+    from issue_stage import issue_showing
+    kit = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    source = "".join(open(os.path.join(kit, "issue_stage", name), encoding="utf-8").read() for name in ("issue_intake.py", "issue_screen.py", "issue_receiving.py"))
+    given = set(re.findall(r'(?:Refused|Said|NotReady)\("([a-z-]+)"', source)) | set(issue_intake._NOT_PASSED_CODE.values())
+    given |= {"too-much"} | {"gone-" + fate for fate in screen.FATES} | {"not-shown-" + what for what in ("return", "line")}
+    assert given - {"not-shown-", "gone-"} == set(handover_screen.SAID)
+    refused = issue_showing.Refused("is-closed", issue_intake._IS_CLOSED, number=7)
+    assert isinstance(refused, ValueError) and refused.parts == [{"code": "is-closed", "values": {"number": 7}, "text": str(refused)}] and "#7" in str(refused)
+    note = issue_showing.Said.joined(issue_showing.Said("not-shown-return", issue_intake._NOT_SHOWN, what="return"), None,
+                                     issue_showing.Said("branch-stays", "branch {branch}", branch="b"))
+    assert note.endswith(" branch b") and [part["code"] for part in note.parts] == ["not-shown-return", "branch-stays"]
+    assert issue_showing.Said.joined(None) is None
 
 
 def test_a_refusal_is_told_in_one_harmless_line_with_the_findings_of_the_checks_under_it():
@@ -266,10 +331,10 @@ def test_a_row_that_a_later_send_of_its_sender_follows_is_a_notice_with_one_acti
     look_at(monkeypatch)
     w = Intake(run=False)
     first = w.post(w.ann, blob(4000))
-    w.client("bot-token").comment(REPO, first, handover_run.comment(HEAD, "b" * 40, None))      # its checks did not finish
+    w.client("bot-token").comment(REPO, first, handover_run.comment(HEAD, "b" * 40, None, issue_run._of_a_proposal))      # its checks did not finish
     other = w.post(w.bob, blob(4000, "b"), gid="G2")
     second = w.post(w.ann, blob(4000, "again"))                                                  # the same sender sends the same building again
-    rows = {row["number"]: row for row in screen.lists(w.reviewer, REPO, "clone")["waiting"]}
+    rows = {row["number"]: row for row in screen.lists(w.reviewer, REPO, "clone")["record"]}
     assert (rows[first]["later"], rows[first]["state"]) == (second, "stalled") and rows[second]["later"] == 0 == rows[other]["later"]
     with pytest.raises(ValueError, match="not one that a later send"):                          # refused for anything else
         screen.act(w.reviewer, REPO, "clone", second, "dismiss")
@@ -278,7 +343,7 @@ def test_a_row_that_a_later_send_of_its_sender_follows_is_a_notice_with_one_acti
     done = screen.act(w.reviewer, REPO, "clone", first, "dismiss")
     assert done["note"] is None and len(w.said(first)) == before                                 # no comment is written
     assert (w.hub.nodes[first]["state"], w.hub.nodes[first]["state_reason"]) == ("closed", "not_planned")
-    assert sorted(row["number"] for row in screen.lists(w.reviewer, REPO, "clone")["waiting"]) == sorted([second, other])      # it is off the list
+    assert sorted(row["number"] for row in screen.lists(w.reviewer, REPO, "clone")["record"] if row["open"]) == sorted([second, other])      # it is closed
     with pytest.raises(ValueError, match="is closed"):
         issue_intake.close_earlier(w.reviewer, REPO, first)
     intake_returned = w.post(w.bob, blob(4000, "c"), gid="G3")
@@ -286,6 +351,23 @@ def test_a_row_that_a_later_send_of_its_sender_follows_is_a_notice_with_one_acti
     issue_intake.return_proposal(w.reviewer, REPO, intake_returned, ["quality"])
     with pytest.raises(ValueError, match="returned: it has to be sent again"):
         screen.act(w.reviewer, REPO, "clone", intake_returned, "dismiss")
+
+
+def test_an_issue_that_is_not_whole_is_no_row_and_no_later_send_of_an_older_proposal(monkeypatch):
+    look_at(monkeypatch)
+    w = Intake()
+    first = w.post(w.ann, blob(4000))
+    w.cut(w.ann)                                                                 # the same sender, the same building, later, and not whole
+    assert [(row["number"], row["later"]) for row in screen.lists(w.reviewer, REPO, "clone")["record"]] == [(first, 0)]
+
+
+def test_a_proposal_is_not_dismissed_for_an_issue_that_is_not_whole(monkeypatch):
+    look_at(monkeypatch)
+    w = Intake()
+    first = w.post(w.ann, blob(4000))
+    w.cut(w.ann)
+    with pytest.raises(ValueError, match="not one that a later send"):
+        screen.act(w.reviewer, REPO, "clone", first, "dismiss")
 
 
 def test_a_publication_that_failed_after_the_ok_was_written_is_completed_by_the_same_person_pressing_again_and_by_anyone(monkeypatch, tmp_path):
@@ -321,7 +403,7 @@ def test_a_publication_that_failed_after_the_ok_was_written_is_completed_by_the_
         ok(w.reviewer, second)
     assert "pull request #" in ok(w.second, second)["text"] and len(lines(second)) == 1      # someone else looking later completes it, and adds no line either
     pull = next(n["number"] for n in w.hub.nodes.values() if n["pull"] and n["head"] == pr.branch(second, heads[second]))
-    assert w.hub.nodes[pull]["auto"]["body"] == "Reviewed-by: city-reviewer"
+    assert w.hub.nodes[pull]["state"] == "open" and not w.hub.nodes[pull]["merged"]            # published, not merged
     # a second OK of the same person is no OK: held by test_each_point_is_a_question_with_two_answers_and_the_kit_mirrors_it
 
 
@@ -342,3 +424,29 @@ def test_an_ok_on_the_screen_is_for_the_words_that_were_shown_and_says_whose_ok_
     screen.content(w.second, REPO, "clone", number, kept=kept)                    # shown again, with the new words
     said = ok(w.second, needed=2)["text"]
     assert "1 of 2 have looked: @city-second" in said and "changed since @city-reviewer gave an OK" in said
+
+
+def test_the_list_names_the_issues_that_could_not_be_read(monkeypatch):
+    look_at(monkeypatch)
+    w = Intake()
+    number, other = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")
+    w.hub.edit_page_size = 1                                                      # one version a page: a long history is many requests
+    note = w.ann.comment(REPO, number, "a note")                                  # the proposer's own comment, edited often
+    for n in range(8):
+        w.ann.rest("PATCH", f"/repos/{REPO}/issues/comments/{note['id']}", {"body": f"a note {n}"})
+    monkeypatch.setattr(issue_intake, "EDIT_REQUESTS", 3)
+    got = screen.lists(w.reviewer, REPO, "clone")
+    assert got["skipped"] == [number] and [row["number"] for row in got["person"][0]] == [other]
+
+
+def test_a_crowded_issue_is_on_no_page_and_its_number_is_named(monkeypatch):
+    look_at(monkeypatch)
+    w = Intake()
+    number, other = w.post(w.ann, blob(4000)), w.post(w.bob, blob(4000, "b"), gid="G2")      # each holds one comment: its run's result
+    monkeypatch.setattr(issue_intake, "COMMENTS", 1)
+    w.reviewer.comment(REPO, number, w.ok(number))                                # one comment more than is read of a conversation: an OK
+    got = screen.lists(w.reviewer, REPO, "clone")
+    assert got["skipped"] == [number] and [row["number"] for row in got["person"][0]] == [other]
+    assert [row["number"] for row in got["record"]] == [other] and got["open"] == 1
+
+

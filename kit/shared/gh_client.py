@@ -242,7 +242,7 @@ class GitHub:
 
 def of_the_city(gh: GitHub, repo: str, login: str) -> bool:
     """Whether an account may write to the city repository (GitHub's permission `admin` or `write`; its documented `maintain` is mapped
-    to `write`): the one test of who the city's people are, for the intake and for the proposer's list. An answer that cannot be had is
+    to `write`): the one test of who the city's staff are, for the intake and for the proposer's list. An answer that cannot be had is
     an error, never a "no": a return must not fall away because GitHub did not answer. 404: no such account on this repository."""
     try:
         return gh.rest("GET", f"/repos/{repo}/collaborators/{login}/permission").get("permission") in ("admin", "write")

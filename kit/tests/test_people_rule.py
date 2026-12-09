@@ -25,6 +25,7 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.p
 from interfaces import handover_issue as fmt  # noqa: E402
 from interfaces import handover_pull_request as pr  # noqa: E402
 from interfaces import handover_reply, handover_run  # noqa: E402
+from workflow import issue_run  # noqa: E402
 from issue_stage import issue_intake as intake  # noqa: E402
 from issue_stage import issue_receiving as receiving  # noqa: E402
 from shared.gh_client import GitHubError  # noqa: E402
@@ -355,19 +356,19 @@ def test_rule_8_nothing_is_published_without_the_runs_success_for_this_commit_by
         assert entered == []                                                        # and before the receiving is started
     stopped("has written no result for this commit yet")
     for stranger in (w.ann, w.bob, w.reviewer, w.admin, w.member):                  # a comment that only looks like the result
-        stranger.comment(REPO, number, handover_run.comment(head, MAIN, []))
+        stranger.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     asked[0] = len(w.said())
     stopped("has written no result for this commit yet")
-    bot.comment(REPO, number, handover_run.comment(commit_id(b"another"), MAIN, []))      # a success for another commit
+    bot.comment(REPO, number, handover_run.comment(commit_id(b"another"), MAIN, [], issue_run._of_a_proposal))      # a success for another commit
     stopped("has written no result for this commit yet")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))           # failure
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING, issue_run._of_a_proposal))           # failure
     stopped("found something to put right in this commit")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, None))               # error
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, None, issue_run._of_a_proposal))               # error
     stopped("could not finish judging this commit")
-    good = bot.comment(REPO, number, handover_run.comment(head, MAIN, []))
-    edit_comment(w.reviewer, good, handover_run.comment(head, "c" * 40, []))        # its text still reads as a success, but someone else edited it last
+    good = bot.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
+    edit_comment(w.reviewer, good, handover_run.comment(head, "c" * 40, [], issue_run._of_a_proposal))        # its text still reads as a success, but someone else edited it last
     stopped("could not finish judging this commit")                                 # the older result stands
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, []))                 # the bot's own, newest
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))                 # the bot's own, newest
     assert w.take(w.second, number)["looked"] == ["city-second"]                    # now an OK is given
 
 
@@ -377,10 +378,10 @@ def test_rule_8_nothing_is_published_without_the_runs_success_for_this_commit_by
 def test_rule_8_a_result_that_is_no_success_stops_the_merge_and_a_strangers_success_does_not_undo_it():
     w, number, pull, head = published()
     bot = w.client("bot-token")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING))           # the run found something after all
-    w.bob.comment(REPO, number, handover_run.comment(head, MAIN, []))               # a stranger writes a success
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, REFUSING, issue_run._of_a_proposal))           # the run found something after all
+    w.bob.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))               # a stranger writes a success
     refused(lambda: intake.merge(w.admin, REPO, number), "has not judged this commit and passed it")
-    bot.comment(REPO, number, handover_run.comment(head, MAIN, []))
+    bot.comment(REPO, number, handover_run.comment(head, MAIN, [], issue_run._of_a_proposal))
     assert intake.merge(w.admin, REPO, number)["pull"] == pull
 
 
@@ -518,9 +519,9 @@ def test_rule_10_the_merge_refuses_a_branch_that_is_not_the_proposals_intake_bra
 
 
 # ---- rule 11: who the merge names --------------------------------------------------------------------------------------------------------
-def a_crowd(by: str):
+def a_crowd():
     """A proposal whose OK lines are written by: an admin for words that change afterwards, the proposer (a person of the city), a stranger,
-    and then the two who count. Returns (world, issue, pull); the copy is merged `by` hand or by GitHub itself."""
+    and then the two who count. Returns (world, issue, pull); the copy is merged by hand, the one merge there is."""
     w = Intake()
     w.reviewers = 2
     mine = person(w, "p-proposer", role="write")
@@ -536,16 +537,8 @@ def a_crowd(by: str):
 
 
 def test_rule_11_the_merge_commit_names_exactly_the_people_whose_oks_counted_by_hand():
-    w, number, pull = a_crowd("hand")
+    w, number, pull = a_crowd()
     w.hub.nodes[pull]["check"] = "success"
-    w.hub.nodes[pull].pop("auto", None)
     done = intake.merge(w.admin, REPO, number)
     assert done["looked"] == ["city-reviewer", "city-second"]
     assert w.hub.nodes[pull]["merge"]["commit_message"] == "Reviewed-by: city-reviewer\nReviewed-by: city-second"
-
-
-def test_rule_11_the_merge_commit_names_exactly_the_people_whose_oks_counted_by_github_itself():
-    w, number, pull = a_crowd("auto")
-    assert w.hub.nodes[pull]["auto"]["body"] == "Reviewed-by: city-reviewer\nReviewed-by: city-second"
-    w.hub.check_run(pull, "success")
-    assert w.hub.nodes[pull]["merged"] and w.hub.nodes[pull]["merge"]["commit_message"] == "Reviewed-by: city-reviewer\nReviewed-by: city-second"

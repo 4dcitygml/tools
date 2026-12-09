@@ -54,8 +54,8 @@ class YearlyCityGMLMeshTest(unittest.TestCase):
     def test_id_change_with_same_lod0_uses_fingerprint(self):
         ring = [(35.70, 139.70), (35.70, 139.701), (35.701, 139.701), (35.701, 139.70), (35.70, 139.70)]
         old, new = self.load_pair(
-            citygml([("old-id", "13101", ring, "普通建物")]),
-            citygml([("new-id", "13101", ring, "普通建物")]),
+            citygml([("old-id", "13101", ring, "Gebäude (Holz)")]),
+            citygml([("new-id", "13101", ring, "Gebäude (Holz)")]),
         )
         result = compare(old, new, 0.5, 2.0)
         self.assertEqual(result["summary"]["matched_one_to_one"], 1)
@@ -66,8 +66,8 @@ class YearlyCityGMLMeshTest(unittest.TestCase):
     def test_attribute_change_with_same_id_is_counted(self):
         ring = [(35.70, 139.70), (35.70, 139.701), (35.701, 139.701), (35.701, 139.70), (35.70, 139.70)]
         old, new = self.load_pair(
-            citygml([("same-id", "13101", ring, "普通建物")]),
-            citygml([("same-id", "13101", ring, "堅ろう建物")]),
+            citygml([("same-id", "13101", ring, "Gebäude (Holz)")]),
+            citygml([("same-id", "13101", ring, "Gebäude (Stein)")]),
         )
         result = compare(old, new, 0.5, 2.0)
         self.assertEqual(result["summary"]["attributes_changed"], 1)
@@ -78,8 +78,8 @@ class YearlyCityGMLMeshTest(unittest.TestCase):
         west = [(35.70, 139.70), (35.70, 139.701), (35.701, 139.701), (35.701, 139.70), (35.70, 139.70)]
         east = [(35.70, 139.701), (35.70, 139.702), (35.701, 139.702), (35.701, 139.701), (35.70, 139.701)]
         old, new = self.load_pair(
-            citygml([("old", "13101", old_ring, "普通建物")]),
-            citygml([("west", "13101", west, "普通建物"), ("east", "13101", east, "普通建物")]),
+            citygml([("old", "13101", old_ring, "Gebäude (Holz)")]),
+            citygml([("west", "13101", west, "Gebäude (Holz)"), ("east", "13101", east, "Gebäude (Holz)")]),
         )
         result = compare(old, new, 0.5, 2.0)
         self.assertEqual(result["summary"]["split_candidates"], 1)

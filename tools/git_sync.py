@@ -23,6 +23,7 @@ Design (2026-09-06):
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import threading
@@ -176,35 +177,101 @@ def sync_main(root, url: str, store=None, log=None) -> dict:
         return {"state": "error", "head": None, "message": str(e)}
 
 
-# git's transfer line, "Receiving objects:  45% (450/1000), 12.30 MiB | 2.00 MiB/s" (the words are
-# translated by git; the numbers and the unit are not)
-TRANSFER = re.compile(r"(\d+)% \(\d+/\d+\), ([\d.]+ [KMGT]?i?B)")
+# git's ratio line, "Updating files:  45% (450/1000)" (the words are translated by git; the numbers are not)
+RATIO = re.compile(r"(\d+)% \((\d+)/(\d+)\)")
+STALL = 30           # [s] without growth before the screen says that it waits for an answer
+WALK_MAX_PAUSE = 10  # [s] the longest time the working folder goes unmeasured, however slow one walk of it was
+
+
+def folder_size(root, skip=()) -> int:
+    """The bytes of the files under `root`, folders named in `skip` left out. Each file is asked itself (os.stat): a
+    folder's list can show a file that is still being written at its old size. What disappears meanwhile counts nothing."""
+    total, folders = 0, [str(root)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name not in skip:
+                                folders.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += os.stat(entry.path).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total
 
 
 class CloneJob:
-    """`git clone` in the background with its progress for a polling screen (the setup
-    screens of the hub and the editors share this one implementation).
+    """`git clone` in the background with its progress for a polling screen.
 
     say(event, **params) turns the events "running", "no_git", "bad_url", "not_empty",
     "start", "done", "failed" into the app's own wording; net_args() gives the git arguments
-    for a network command (the city's account or anonymous). How much has arrived is git's own
-    count (`progress`), never an estimate made in advance."""
+    for a network command (the city's account or anonymous).
 
-    def __init__(self, say, net_args, git_available):
+    What the screen shows is measured at each status poll (state()), never estimated: step 1, receiving, by the size
+    of the destination's .git/objects (git streams each transfer into a temporary pack there, and prints nothing for
+    the file contents it fetches before the checkout); step 2, writing, by the size of the working folder beside git's
+    own count of the files written; step 3, the clone is there and the app opens it. `ticks` counts the polls that
+    found growth and `waiting` says that STALL seconds passed without any, so a sign of work on the screen moves
+    only when something arrived. clock() and size() are parameters for the tests."""
+
+    def __init__(self, say, net_args, git_available, clock=time.monotonic, size=folder_size):
         self._say, self._net_args, self._git_available = say, net_args, git_available
+        self._clock, self._size = clock, size
         self.lock = threading.Lock()
         self.running = False
         self.done = False
         self.error: "str | None" = None
         self.dest: "str | None" = None
         self.lines: list = []
-        self.progress: "dict | None" = None
+        self._fresh()
+
+    def _fresh(self) -> None:
+        """Nothing measured yet (a clone starts)."""
+        self.files: "dict | None" = None   # git's count of the files written: {"percent", "done", "total"}
+        self._writing = False
+        self._seen = (1, 0, 0)             # the last poll's step, bytes and files written
+        self._ticks = 0
+        self._grew_at = self._clock()
+        self._walk_due = self._grew_at
 
     def state(self) -> dict:
         with self.lock:
-            return {"ok": True, "gitAvailable": bool(self._git_available()), "running": self.running,
-                    "done": self.done, "error": self.error, "dest": self.dest, "log": self.lines[-8:],
-                    "progress": self.progress}
+            state = {"ok": True, "gitAvailable": bool(self._git_available()), "running": self.running,
+                     "done": self.done, "error": self.error, "dest": self.dest, "log": self.lines[-8:]}
+        state["progress"] = self._measure() if state["running"] else {"step": 3} if state["done"] else None
+        return state
+
+    def _in_write(self) -> bool:
+        """Whether git has begun to write the files: the destination holds something beside .git."""
+        if not self._writing:
+            try:
+                with os.scandir(self.dest) as entries:
+                    self._writing = any(entry.name != ".git" for entry in entries)
+            except OSError:
+                pass
+        return self._writing
+
+    def _measure(self) -> dict:
+        """One status poll while git runs: the step, its amount, and whether anything grew since the poll before."""
+        step = 2 if self._in_write() else 1
+        with self.lock:
+            now = self._clock()
+            amount, due = self._seen[1] if self._seen[0] == step else 0, step == 1 or now >= self._walk_due
+        if due:   # outside the lock: git's lines are read on while a large folder is walked
+            amount = self._size(Path(self.dest, ".git", "objects")) if step == 1 else self._size(self.dest, skip=(".git",))
+        with self.lock:
+            if due and step == 2:   # a walk that took long is not repeated at once: at most a tenth of the time goes to it
+                self._walk_due = now + min(10 * (self._clock() - now), WALK_MAX_PAUSE)
+            seen = (step, amount, self.files["done"] if self.files else 0)
+            if seen > self._seen:
+                self._ticks, self._grew_at = self._ticks + 1, now
+            self._seen = seen
+            return {"step": step, "bytes": amount, "ticks": self._ticks, "waiting": now - self._grew_at >= STALL,
+                    "files": self.files if step == 2 else None}
 
     def start(self, url: str, dest: str) -> None:
         with self.lock:
@@ -218,9 +285,10 @@ class CloneJob:
             dest_path = Path(dest).expanduser()
             if dest_path.exists() and any(dest_path.iterdir()):
                 raise ValueError(self._say("not_empty", dest=dest_path))
-            self.running, self.done, self.error, self.progress = True, False, None, None
+            self.running, self.done, self.error = True, False, None
             self.dest = str(dest_path)
             self.lines = [self._say("start", url=url)]
+            self._fresh()
         threading.Thread(target=self._run, args=(url, str(dest_path)), name="citygml-clone", daemon=True).start()
 
     def _run(self, url: str, dest: str) -> None:
@@ -235,10 +303,12 @@ class CloneJob:
             for raw in proc.stdout:
                 seg = raw.rstrip("\r\n").split("\r")[-1].strip()   # git progress arrives \r-separated
                 if seg:
-                    received = TRANSFER.search(seg)
+                    ratio = RATIO.search(seg)
+                    # a ratio while files are written is git's "Updating files"; before, it counts objects and deltas
+                    files = ratio and self._in_write() and dict(zip(("percent", "done", "total"), map(int, ratio.groups())))
                     with self.lock:
-                        if received:
-                            self.progress = {"percent": int(received[1]), "received": received[2]}
+                        if files:
+                            self.files = files
                         if self.lines and self.lines[-1].split(":")[0] == seg.split(":")[0]:
                             self.lines[-1] = seg   # overwrite same-kind progress lines
                         else:

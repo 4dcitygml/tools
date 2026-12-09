@@ -175,11 +175,15 @@ class WorkflowLintTest(unittest.TestCase):
         allowed = lambda job: re.findall(r"^      (\S+): (\w+)", job.split("    permissions:\n", 1)[1].split("    outputs:", 1)[0].split("    steps:", 1)[0], re.M)   # noqa: E731
         self.assertEqual(allowed(read), [("contents", "read"), ("issues", "read"), ("pull-requests", "read")])
         self.assertEqual(allowed(judge), [("contents", "read"), ("issues", "read"), ("pull-requests", "read")])
-        self.assertEqual(allowed(write), [("contents", "read"), ("issues", "write")])
+        self.assertEqual(allowed(write), [("contents", "read"), ("issues", "write"), ("pull-requests", "read")])      # the last: nothing is written beside a pull request
         self.assertEqual(text.count("persist-credentials: false"), text.count("uses: actions/checkout@"))
-        self.assertEqual(text.count("ref: ${{ github.event.repository.default_branch }}"), 3)
+        # one commit of the city's main for the whole run: `read` checks out the default branch and names the commit,
+        # `judge` and `write` check out that commit, so a main that moves while the run goes is not a second base
+        self.assertEqual(text.count("ref: ${{ github.event.repository.default_branch }}"), 1)
+        self.assertEqual(text.count("ref: ${{ needs.read.outputs.base }}"), 2)
         self.assertEqual(text.count("ref: ${{ env.CITYGML_TOOLS_REF }}"), 3)
-        self.assertEqual(re.findall(r"^\s+ref: (.*)$", body, re.M), ["${{ github.event.repository.default_branch }}", "${{ env.CITYGML_TOOLS_REF }}"] * 3)
+        self.assertEqual(re.findall(r"^\s+ref: (.*)$", body, re.M), ["${{ github.event.repository.default_branch }}", "${{ env.CITYGML_TOOLS_REF }}"] + ["${{ needs.read.outputs.base }}", "${{ env.CITYGML_TOOLS_REF }}"] * 2)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", read)
         # one run an issue, cancelled only by the proposer's newer event; the job starts for the proposer's edit of an own text
         self.assertIn("\nconcurrency:\n  group: proposal-checks-${{ github.event.issue.number }}-${{ github.event.sender.login == "
                       "github.event.issue.user.login && 'proposer' || github.run_id }}\n  cancel-in-progress: true\n", body)

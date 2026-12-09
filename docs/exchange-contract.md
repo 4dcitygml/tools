@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 4dcitygml -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# 4D-CityGML PR Exchange Contract v5.2.0
+# 4D-CityGML PR Exchange Contract v5.4.0
 
 This document is the **machine contract** between the city data repositories
 and *any* client that sends them proposals — the official editors, your own
@@ -9,7 +9,7 @@ scripts, a company product, a CAD add-in, or an automated agent. A proposal is
 sent as an issue that carries its commit; the city's checks judge it there, and
 the city publishes it as a pull request of its own, its fair copy (A12). What
 is not sent in that form, such as an image or a change described in an
-ordinary issue, is taken up by hand by the city's people, if at all.
+ordinary issue, is taken up by hand by the city's staff, if at all.
 Everything the automated review enforces is specified here;
 **a proposal that satisfies this contract is treated identically regardless
 of which tool produced it**. We actively welcome third-party clients: Part C
@@ -28,7 +28,7 @@ lists the resources provided to client developers.
 - The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as
   described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 - The contract is versioned with [Semantic Versioning](https://semver.org/)
-  (this is v5.2.0; v2.0.0 was the formalization of the previously internal
+  (this is v5.4.0; v2.0.0 was the formalization of the previously internal
   "exchange format v2"). A breaking change bumps the major version and is
   announced in the release notes of `4dcitygml/tools`; while cities are in
   production use it also gets a transition in which a city moves when it
@@ -101,7 +101,7 @@ only when every line of that paragraph is a trailer (a line starting with white
 space continues the one before). Keys are matched regardless of case.
 
 - A proposal's commit is the proposer's, and the city publishes it unchanged
-  (A12); a commit the city's people add on a branch of their own is theirs.
+  (A12); a commit the city's staff add on a branch of their own is theirs.
   Both are judged by these rules. A proposal carries no `Change-Type:` at all:
   every kind below is the city's own work, made in a pull request of the city's
   people, and the `commit-scope` row refuses a proposal that names one.
@@ -220,7 +220,7 @@ not block.
 - An image the change adds MUST be the kind of image its name says (it begins
   as a file of that kind).
 - Gate: `texture`. The rights confirmation for photos is a convention the
-  city's people review (Part B, "Photo rights"); no check judges it.
+  city's staff review (Part B, "Photo rights"); no check judges it.
 
 ### A5. The kind of a change is read from the change
 
@@ -283,9 +283,11 @@ fails the merge (strict gate).
 
 **Where the rows are judged.** The run of the city's workflow on a proposal's
 issue judges every row, once: it is the gate (A12). A row that should run and
-cannot is an `error`, never a pass. In the run, when no other row fails, a row
-that is an `error` makes the result of the run an `error` (nothing is closed
-and nothing is decided, A12); when another row fails, the proposal is refused
+cannot is an `error`, never a pass: the geometry check (`topology`) that lacks
+its tool, or cannot judge a building, is such a row. In the run, when no
+other row fails, a row that is an `error` makes the result of the run an `error`
+(nothing is closed and nothing is decided, A12), and why it could not judge
+stands on the run's page; when another row fails, the proposal is refused
 as a `fail` refuses it. A change
 that names a provenance manifest is refused there as a finding of `reproduction`,
 because a manifest is reproduced only on a pull request the city opens. A pull
@@ -343,7 +345,7 @@ manifest). Gates: `scope-reproducibility`,
 
 ### A8. No request for a re-inspection
 
-Withdrawn. A pull request's conversation is locked to the city's people, so a
+Withdrawn. A pull request's conversation is locked to the city's staff, so a
 request by a comment cannot reach CI, and a proposal's checks are not run again:
 they ran on its issue. A proposal whose checks did not finish is sent again as
 a new proposal (A12). A client MUST NOT offer a way to ask for a re-inspection
@@ -506,11 +508,21 @@ The `file-scope` gate accepts a change only when every changed file is:
 - **CI maintenance under the `tooling` label** (A9): any other change under
   `.github/**`, accepted only when a maintainer applied the label.
 
-The city declaration `4dcitygml.json` names the city and its dialect (the
+The city declaration `4dcitygml.json` names the city and, optionally, its
+`operator`: the organisation that runs the city's repository, per language as
+`name` gives the city's name (for example
+`{"en": "Example City Survey Office", "de": "Vermessungsamt Beispielstadt"}`;
+a text with `<`, `>`, `{` or `}` is not read). The hub's screens and the check
+reports on pull requests name its staff where they say who looks at a proposal, in their language as
+the name is picked (else English, else the first); without one they say the
+city's staff. The key is read at the city's tools pin: a city adds it once its
+pin is at this contract version or later (an earlier pin refuses a declaration
+that holds a key it does not know), and the check reports are written by the
+pinned tools, so they name the staff from that pin on. The declaration also names its dialect (the
 dialect pack, building ID, data folders, CRS), its presentation, its versions
 (`tools`, the CI tools pin above; `min_hub`, the oldest hub release the city
 takes proposals from, a hub release tag) and its intake: `proposal_reviewers`,
-a whole number of 1 or more, says how many of the city's people must give
+a whole number of 1 or more, says how many of the city's staff must give
 their OK before a proposal is published (A12); the proposer's own OK never
 counts, and a city that does not say gets 2. A value that is no whole number of
 1 or more is for the city to put right: until then nothing is published and
@@ -535,9 +547,9 @@ that carries the proposer's own commit. The issue is where a proposal is sorted
 out: a run of the city's workflow judges the commit there with the rows of A6 and
 writes its result on the issue; that run is the gate. When it finds something to
 put right, the proposer puts it right and sends the proposal again, as a new
-issue. When it finds nothing, the city's people look at the proposal there, and
+issue. When it finds nothing, the city's staff look at the proposal there, and
 the city **publishes** it as a pull request of its own: the fair copy of what
-was settled on the issue. The city's people are the accounts that may write to
+was settled on the issue. The city's staff are the accounts that may write to
 the city repository.
 
 The kit (`kit/` in `4dcitygml/tools`, Part C) is the reference implementation
@@ -649,36 +661,58 @@ holds as follows:
 | Kind | Meaning |
 |---|---|
 | `proposal` | Mark, JSON and every data block are there, and the SHA-256 matches. Shown, checked, can be published |
-| `incomplete` | Parts are missing: a send that stopped half way. Listed; stays until an admin deletes it |
+| `incomplete` | Parts are missing: a send that stopped half way. On no list of the city's tools while it is open; closed without having been taken up, it is on the clean-up list until an admin deletes it |
 | `mismatch` | The data is not what the proposal declares. Listed, not published |
 | `unknown-format` | The mark is there, but this reader does not know its version, content or encoding. Listed with the reason, never decoded by guess |
 | `off-format` | No mark, but image data: posted without the tool. For a person; taken up by hand if of use |
 | `text` | No mark and no image data: an ordinary issue. Left alone, not listed |
 <!-- end -->
 
-An issue that is too costly to read (the edit histories of its text and of its
-author's comments need more than 40 further requests, or more than 25 accounts
-wrote a line that reads as an OK or a return on it) is not read by the city's
-tools; a person looks at it on GitHub. The proposal's own texts are read first;
-a comment of anyone else is read with the requests that are left and cannot
-make the issue too costly, and one that is not read to its end is named among
-the comments an admin removes, since it may hold image data.
+Only an issue of kind `proposal` is a proposal. One that was opened as a
+proposal and is not whole (what a send that was cut left) is nowhere in the
+city's tools while it is open: it is on no list, nobody decides on it, no later
+send is counted from it, and it has no state (below). Closed and never taken
+up, it is on the clean-up list until an admin deletes it, as every such issue
+that holds data in its edit history is.
+
+A proposal is its author's own texts and nothing else: the issue's text and the
+author's comments on the first page of the issue's comments, where a send
+writes them, each with its edit history. The conversation is no part of it: no
+comment of anyone else changes what the proposal is or whether it is whole. An
+issue is too costly to read only when the edit histories of the proposal's own
+texts need more than 40 further requests: the city's tools do not read it, its
+number is named beside the city's list, the run writes an `error` for the commit
+its text names, and a person looks at it on GitHub. The conversation is read
+for what the city's staff decided, for the run's result and for the clean-up.
+An issue with more than 1,000 comments, or one on which more than 25 accounts
+besides the proposer wrote a line that reads as an OK or a return, stays the
+proposal it is: it is judged and listed, its OKs and returns are not counted
+here, the tools do not publish or merge it, and a person looks at it on GitHub.
+A comment of anyone else whose edit history is not read to its end with the
+requests that are left is named among the comments an admin removes, since it
+may hold image data.
 
 **The run on the issue.** A run of the city's workflow starts when the issue's
 author edits the issue's text or one of the author's own comments; nothing else
-starts it (not a new comment, not a line of the city's people, not the run's own
+starts it (not a new comment, not a line of the city's staff, not the run's own
 result). A newer edit of the author's cancels the run of that issue that is still
 going, so that the edit that takes the data out of sight, a moment after the edit
-that put it in, leaves one run and one result. A run writes nothing on an issue
+that put it in, leaves one run and one result. A run judges nothing on an issue
 that is closed or holds no complete proposal (the mark is not there, or the data
 is not all in: the edit that puts the last data in starts another run) or that has
 a pull request already. Otherwise it takes the commit out of the bundle, judges it
 beside the city's `main` with the thirteen rows (A6) as if no label were set, and
 writes one comment on the issue: the comment of the Actions bot whose first line
 is the mark below. It is done in three jobs: `read` takes the proposal out of the
-issue, `judge` judges the commit (it holds no token and pushes nothing), `write`
+issue and names the commit of the city's `main` it checked out, `judge` judges
+the proposal's commit on that commit (it holds no token, fetches nothing and
+pushes nothing), `write`
 makes the comment of what the other two handed on (two commit ids and the rows as
-text) and reads it back before it writes it. What a job that did not succeed
+text) and reads it back before it writes it. All three work on the commit of
+`main` that `read` named: a `main` that moves while the run goes changes nothing
+of it. `write` asks how the issue stands right before it writes: on an issue
+that is closed by then, or has its pull request, it writes nothing and closes
+nothing. What a job that did not succeed
 handed on is not relied on: when `judge` does not succeed, the result says that the
 judging did not finish (`error`).
 
@@ -694,7 +728,7 @@ result counts after it, and it is never read as a pass.
 <!-- from handover_run: outcomes -->
 | Outcome | Meaning | The comment's first line |
 |---|---|---|
-| `success` | The checks judged the commit and found nothing that has to be put right. The city's people look at the proposal next | `<!-- result v1 success <the 40 characters of the commit id> <the 40 characters of main's commit id> -->` |
+| `success` | The checks judged the commit and found nothing that has to be put right. The city's staff look at the proposal next | `<!-- result v1 success <the 40 characters of the commit id> <the 40 characters of main's commit id> -->` |
 | `failure` | The checks found something that has to be put right. The run closes the issue as not planned; the proposer proposes again | `<!-- result v1 failure <the 40 characters of the commit id> <the 40 characters of main's commit id> -->` |
 | `error` | The run could not finish judging. Nothing is closed and nothing is decided, and nothing follows by itself: the proposer sends the proposal again | `<!-- result v1 error <the 40 characters of the commit id> <the 40 characters of main's commit id> -->` |
 <!-- end -->
@@ -703,7 +737,8 @@ With `failure` the run closes the issue as not planned: the proposer puts the
 proposal right and sends it again. With `error` the run could not finish judging:
 nothing is closed and nothing is decided, and nothing follows by itself. A row
 that fails closes the issue also when another row could not run; the run is an
-`error` only when no row fails.
+`error` only when no row fails. Why a row could not judge stands on the page of
+the run, as its annotations, and not in the result.
 
 The text for people in the comment (it MUST NOT be parsed) is a sentence for the
 outcome and, when the checks said something, their findings as lines `row:
@@ -715,17 +750,18 @@ the rest as `(and n more)`; a finding that would count as image data or as the
 proposal's mark is shown as `(not shown here)`. When the findings are too many to
 reach the job that writes, they are cut the same way before they cross, never
 dropped, and the verdict of every row stays. A proposal whose checks did not finish (an
-`error`; no result, or data not all in, two hours after the issue was made) is
+`error`, or no result two hours after the issue was made) is
 sent again as a new proposal; nothing is run again, by nobody, and no client
 may promise it. A closed issue is never published, whoever closed it.
 
 **What the city does.** A proposal is published only when the newest result for
-its commit is `success` and as many of the city's people as `proposal_reviewers`
+its commit is `success` and as many of the city's staff as `proposal_reviewers`
 asks (A11; 2 when the city does not say) have given their OK, and the issue is
 open; the proposer's OK never counts, and each person counts once. The city's
 people are the accounts that may write to the city repository (GitHub's
-permission `admin`, `maintain` or `write`); an OK of anyone else counts for
-nothing. The city's intake judges the commit again before an OK, and a row that
+permission `admin`, `maintain` or `write`), asked of GitHub once for each
+account that wrote an OK or a return; an OK of anyone else counts for
+nothing, whatever its comment says of its writer. The city's intake judges the commit again before an OK, and a row that
 would block refuses it (`checks`). The machine refuses:
 
 <!-- from issue_publishable: refusals -->
@@ -760,7 +796,7 @@ would block refuses it (`checks`). The machine refuses:
 | `checks` | The city's checks find nothing in the commit that its pull request would fail (asked when the city's entry hands them in, of a commit the machine does not refuse already) | It could not be put right after publication: the proposer cannot change a published pull request | the city's checks found something that has to be put right: <rows> |
 <!-- end -->
 
-The city's people write their decisions as comments, and count only as their
+The city's staff write their decisions as comments, and count only as their
 author wrote them:
 
 <!-- from handover_reply: decisions -->
@@ -796,28 +832,38 @@ author wrote them:
 - A return names one or several of the reasons, separated by `; `. A returned
   proposal is not published; it stays open, and the proposer may send it again,
   as a new issue. A proposal that already has a pull request is not returned.
-  When a copy was made while the return was being written, the city takes it
-  back (auto-merge off, then closed); when it cannot (the copy is being taken in
-  already), nothing is written.
+  When a copy was made while the return was being written, the city closes
+  it; when it cannot (the copy is being taken in already), nothing is written.
+  A copy still open on a returned issue is let go by the city's staff later
+  (closed, its branch deleted; the issue stays as the return left it).
 - An issue that a later issue of the same sender follows is closed as not
   planned, with no comment. A published copy that was closed without a merge, or
-  is stuck (its check failed, it conflicts, or auto-merge is not on it: the copy
-  is closed first), is told by the line `Screening: closed` and its issue is
-  closed as not planned. After a return and each of these closings the branch the
+  that cannot be taken in (its check failed, or it conflicts: the copy is closed
+  first), is told by the line `Screening: closed` and its issue is closed as not
+  planned. After a return and each of these closings the branch the
   copy was pushed to is deleted, when there is one.
 - A published copy that is still open on an issue that was closed is closed by
-  the city (auto-merge off, then closed) and its branch is deleted; nothing is
-  written on the issue. When the copy is being taken in already, it stays.
+  the city and its branch is deleted; nothing is written on the issue. When the copy is being taken in already, it stays.
 - An admin of the city may delete the issue, for good. With a reason, the
   notice above is written first and the issue is deleted after the wait, so
   that its mail goes out. An admin never edits a proposal.
-- With the last OK the city pushes the commit, unchanged, to a branch of its
-  own, opens the pull request on `main`, and has GitHub merge it as a merge
-  commit: at once when GitHub reports it clean and its one check has passed,
-  else by GitHub's auto-merge once the check has passed. When GitHub does not
-  take auto-merge (the repository does not allow it), the copy stays published
-  and shows as stuck, and the city's people merge it or close it, or publish
-  again from it, which asks GitHub again. The pull
+- A proposal is taken in through two stages, each ended by one of the city's
+  people. The run on the issue comes first: only a proposal whose result is
+  `success` is looked at by people; any other result is answered by the
+  machine (the outcomes above), and the proposer sends the proposal again.
+- Stage 1, the OKs. With the last OK the city pushes the commit, unchanged, to
+  a branch of its own and opens the pull request on `main` (or finds the one
+  another of its people opened for that commit). It does not merge it, and it
+  asks GitHub for no auto-merge. When the pull request could not be made after
+  the last OK, the next OK makes it and writes no second line.
+- Stage 2, the final look. Once the pull request's one check has passed, one
+  of the city's staff takes it in: a merge commit, written with the noreply
+  address of that person's account. The merge is refused while OKs are
+  missing, while the check has not passed, when the copy conflicts or GitHub has not
+  yet said whether it can be merged, or when the
+  head is not the commit the run passed; whatever else holds it back is GitHub's to say. A copy that
+  GitHub can merge is taken in even when `main` has moved; only one that
+  conflicts is closed and the proposer is told (above). The pull
   request:
 
 <!-- from handover_pull_request: fair-copy -->
@@ -834,8 +880,8 @@ author wrote them:
 
 The closing line ties the pull request to the issue, which is then taken up,
 and the merge closes the issue. The proposer is the commit's author; the pull
-request's author is the one of the city's people who published it. A pull
-request's conversation is locked to the city's people, and the tools write
+request's author is the one of the city's staff who published it. A pull
+request's conversation is locked to the city's staff, and the tools write
 nothing into it: what a proposer is told is on the issue. What lasts in git is
 the proposer (the author of the unchanged commit), the version of the rights
 text (A2), those whose OK counted (the merge commit's `Reviewed-by:` trailers)
@@ -850,7 +896,7 @@ refuses an operation, a kind or a fixed name it does not know. The rights text's
 version is no field: it is the commit's `Rights-Text:` trailer (A2). Requests:
 
 <!-- from handover_app: send -->
-Send a prepared proposal (written by the app).
+Make GitHub hold a prepared proposal: the kit asks whether the account's open issues hold the proposal of this commit, sends it when they do not, and then closes what the send replaces (the account's other open proposals about the same tile and building that the city has not taken up, and the issues that sends which were cut left behind) (written by the app).
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
@@ -858,9 +904,6 @@ Send a prepared proposal (written by the app).
 | `id` | text | yes | Chosen by the application; every reply carries it |
 | `repository` | text | yes | The city repository, as owner/name |
 | `proposal` | proposal | yes | The prepared proposal |
-| `earlier` | text | no | The commit id of the earlier send this one follows (the application keeps a copy of what it sent). It is a send of the same building. The kit then looks whether the commit being sent has already arrived (an issue of this account in this repository that carries it as its head and holds all its data), and sends nothing if it has; a corrected commit is another commit and is sent |
-| `earlier_receipt` | number | no | The earlier send's receipt, when it is known (with `earlier`): that issue is read by its number for the look, and once this send is made the kit closes it (as not planned, no comment) if it is the account's own proposal of `earlier`, open, and still waits to be sent again. Without it the kit closes the issue its look found for `earlier`, under the same conditions |
-| `earlier_time` | text | no | When the earlier send was made (a time with its offset, like 2026-11-29T10:00:00Z or 2026-11-29T19:00:00+09:00): the kit looks among the issues made since the day before, in UTC; without it, among all of the account's. A look that cannot find out ends in the error outcome-unknown and nothing is sent: the person looks at the issues, or sends it again without `earlier` |
 <!-- end -->
 
 <!-- from handover_app: proposal -->
@@ -891,41 +934,15 @@ Ask how a submission stands (written by the app).
 
 Replies:
 
-<!-- from handover_app: progress -->
-Where a send stands (written by the kit).
-
-| Field | Type | Required | Meaning |
-|---|---|---|---|
-| `kind` | text | yes | The kind of reply: `"progress"` |
-| `id` | text | yes | The request's id |
-| `stage` | text | yes | One of the stages below |
-| `receipt` | number | no | The receipt, as soon as the issue exists |
-| `seconds` | number | no | How long the kit waits, with the stage waiting |
-| `part` | number | no | The part just added, with the stage data |
-| `parts` | number | no | How many parts there are |
-<!-- end -->
-
-<!-- from handover_app: stages -->
-| Stage | Meaning |
-|---|---|
-| `bundle` | The proposal's commit is being packed |
-| `waiting` | The issue exists (the receipt is known); the kit waits before it adds the data |
-| `data` | The data is being added, part by part |
-<!-- end -->
-
 <!-- from handover_app: sent -->
-A send is complete (written by the kit).
+GitHub holds the proposal: it was sent now, or it was there already (written by the kit).
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `kind` | text | yes | The kind of reply: `"sent"` |
 | `id` | text | yes | The request's id |
-| `receipt` | number | yes | The receipt: ask for the state with it |
-| `commit` | text | yes | The id of the commit that was sent |
-| `earlier_receipt` | number | no | With not_closed: the earlier issue that was left open (`earlier_receipt`, or the one the look found for `earlier`) |
-| `arrived` | number | no | The commit being sent had arrived already: this is its receipt (`commit` is that commit), and nothing was sent now |
-| `closed` | number | no | The earlier issue (`earlier_receipt`, or the one the look found for `earlier`) the kit closed because this send replaces it |
-| `not_closed` | text | no | Why the earlier issue was not closed (it is missing, not the account's, not that send's, closed already, or not waiting to be sent again), in plain English; the send itself stands |
+| `receipt` | number | yes | The receipt, the issue that holds the proposal: ask for the state with it |
+| `commit` | text | yes | The id of the proposal's commit |
 <!-- end -->
 
 <!-- from handover_app: state -->
@@ -952,8 +969,7 @@ A request failed (written by the kit).
 | `id` | text | yes | The request's id (empty when the request had none) |
 | `code` | text | yes | One of the codes below; act on the code, not on the message |
 | `message` | text | yes | What happened, in plain English, to show or to log |
-| `receipt` | number | no | With outcome-unknown: the receipt, when the issue is known to exist |
-| `status` | number | no | With github: the HTTP status GitHub answered (401 and 403 mean the account is the step; none when GitHub was not reached) |
+| `status` | number | no | With github: the HTTP status GitHub answered (401 and 403 mean the account is the step; none when GitHub gave no status: it was not reached, its answer lacked what it must hold, or git on this computer did not work) |
 | `size` | number | no | With refused, when the proposal is too large: the size of its bundle in bytes |
 | `limit` | number | no | With size: how many bytes of bundle a proposal with this text can carry |
 <!-- end -->
@@ -963,45 +979,42 @@ A request failed (written by the kit).
 |---|---|
 | `invalid-request` | The request does not keep this definition. Nothing was sent; correct the request |
 | `refused` | The kit refuses the proposal (for example too large, or no commit to send). Nothing was sent; show the reason |
-| `github` | GitHub refused the request, or could not be reached by a request that creates nothing. Nothing was sent; try again later |
-| `outcome-unknown` | The connection broke while sending. With a receipt: the issue exists; ask for the state before sending again. Without one: the issue may or may not have been created; look at the repository's issues before sending again |
+| `github` | GitHub refused a request, could not be reached, or answered what it must not, or git on this computer did not work. Of a send, wherever it broke: the proposal is not there yet. The same send can be repeated: it asks first whether GitHub holds the commit's proposal and, when it does not, sends it from the beginning |
 <!-- end -->
 
-**Sending again after a send.** A send that names an earlier one (`earlier`) first
-looks whether the commit being sent has already arrived, and sends nothing when it
-has: the reply is `sent` with `arrived`, the number of the issue that holds it as
-its head, and nothing was written now. An issue that still waits for a part of
-its data (a send that was cut short) has not arrived: the commit is sent as a
-new issue, and that issue is dealt with as the earlier send, below. A corrected
-commit is another commit and is sent. A send that names no earlier one does not look. With `earlier_receipt`
-the look reads that one issue by its number; without it the look searches the
-account's issues in the repository, made since the day before `earlier_time` (a
-UTC date; all of them without `earlier_time`). It reads each issue's text as it
-stands and every version of its history to the last page, and takes the commit
-from the whole value of `head` that the kit's reader finds. It makes at most 30
-requests. A look that cannot find out (GitHub did not answer, an answer lacked
-what it must hold, or more requests would be needed) is not "not found": the
-reply is the error `outcome-unknown`, with `receipt` set to `earlier_receipt`
-when it was given, and nothing is sent. When the send is made, the earlier issue
-(the one of `earlier_receipt`, else the one the look found for `earlier`) is
-closed as not planned, with no comment, and the reply says `closed` with its
-number, but only when it is all of: in this repository, the account's own, a
-proposal of the kit that carries the earlier commit as its head, open, and in a
-state whose `next` is `again`. Otherwise it is left, `not_closed` says why in
-words, and the send stands.
+**A send, and sending again.** A proposal is named by its commit: the same
+commit sent again is the same proposal. Whether GitHub holds it is asked of
+GitHub each time; the computer keeps the commit and nothing else of a send. A
+send is one act that can be repeated, "make GitHub hold this commit's
+proposal", in three steps. It asks first whether one of the account's open
+issues in the repository is the whole proposal of the commit (the issue carries
+the commit as its `head` and all its data is there): then nothing is sent. Else
+it sends the proposal from the beginning, as a new issue (above). Last, whether
+the proposal was sent now or was there already, it closes what the send
+replaces, as not planned and with no comment: the account's other open
+proposals about the same tile and building that the city has not taken up (no
+pull request of the city's for it and no return, whatever the checks say; a
+proposal that does not say both its tile and its building replaces nothing),
+and the account's open issues that were opened as a proposal and are not whole,
+which sends that were cut left. The reply is one, `sent`, with the receipt and
+the commit; nothing is said before it. A send that breaks, wherever, ends in
+the error `github`: the proposal is not there yet, nothing of the send is taken
+up again, and the same send is repeated. A closing that could not be made is
+such a break too: the same send repeated finds the proposal there and makes it.
 
 **The state of a proposal.** A client reads it from GitHub by its receipt, or
-asks the kit; nothing else is kept. The names, and what comes next for each
+asks the kit; nothing else is kept. Only a whole proposal has a state: an issue
+that was opened as a proposal and is not whole has no state name and is in no
+list of its sender's. The names, and what comes next for each
 (`next`: `wait` nothing to do, `again` the one action is to send the proposal
 again, `done` nothing more to do), are these, in the kit's one definition:
 
 <!-- from handover_app: statuses -->
 | Status | Next | Meaning |
 |---|---|---|
-| `sending` | `wait` | The issue exists, its data is not in yet |
 | `checking` | `wait` | The data is in; the checks on the issue have not given a result yet |
-| `screening` | `wait` | The checks found nothing to put right; waiting for the city's people |
-| `stalled` | `again` | The checks did not finish (they said so, or gave no result, or the data was not all in, two hours after the issue was made). Nothing follows by itself: it can be sent again |
+| `screening` | `wait` | The checks found nothing to put right; waiting for the city's staff |
+| `stalled` | `again` | The checks did not finish (they said so, or gave no result two hours after the issue was made). Nothing follows by itself: it can be sent again |
 | `failed` | `again` | The checks found something to put right; what they found is included. It will not be taken up as it is; it can be sent again |
 | `returned` | `again` | The city handed it back; the reason is included. It will not be published; it can be sent again |
 | `public` | `wait` | The city opened the pull request, the published copy; its address is included |
@@ -1019,12 +1032,11 @@ counts for nothing:
 
 | Status | What GitHub holds |
 |---|---|
-| `sending` | The issue's body does not end with the placeholder yet, or a comment of the sender's still holds `data part i/n (to follow)`; less than two hours since the issue was made |
-| `checking` | The data is in and the run has written no result yet |
+| `checking` | The run has written no result yet, and less than two hours have passed since the issue was made |
 | `screening` | The newest result is `success` |
-| `stalled` | The newest result is `error` (a result whose mark cannot be read is one), or two hours have passed since the issue was made and there is no result or the data is not all in |
+| `stalled` | The newest result is `error` (a result whose mark cannot be read is one), or two hours have passed since the issue was made and there is no result |
 | `failed` | The newest result is `failure`; `reason` is the text for people of that result |
-| `returned` | A comment of the city's people (below), not the proposer's, that begins `Screening: returned`; its reason is given when it is one of the fixed ones |
+| `returned` | A comment of the city's staff (below), not the proposer's, that begins `Screening: returned`; its reason is given when it is one of the fixed ones |
 | `public` | An open pull request that GitHub ties to the issue, from the city's own branch `intake/<issue>-...` (not from a fork) |
 | `merged` | That pull request, merged |
 | `closed` | That pull request, closed without a merge; `reason` is the city's fixed sentence of the line `Screening: closed` |
@@ -1035,9 +1047,10 @@ A return counts when GitHub names its writer as `OWNER`, `MEMBER` or
 `COLLABORATOR` of the repository and, where GitHub lets the reader's token ask
 for an account's permission (it refuses one that may not push, with 403; the
 comment's own word is the test then), the writer may write to the city
-repository. The city's intake counts by permission to write alone, so the two can
-differ for a member who may not write and for one whose membership is not
-public. A pull request of anyone else's that says it closes the issue takes
+repository. The city's intake counts by permission to write alone, asked of
+GitHub once for each account that wrote an OK or a return, and reads no word of
+a comment on its writer, so the two can differ for a member who may not write
+and for one whose membership is not public. A pull request of anyone else's that says it closes the issue takes
 nothing up: only one from the city's own branch `intake/<issue>-...` counts.
 
 **After publication.** The pull request is the city's record of a change it
@@ -1045,9 +1058,9 @@ has already looked at; the run on the issue was its check, and it is not judged
 again. A proposer cannot change a published proposal, for its branch is the
 city's: a correction is a new proposal (a new issue, published as a new pull
 request) or a change of the city's own, made after the merge. A published copy
-that cannot be merged (its check failed, it conflicts because `main` moved, or
-auto-merge is not on it) is closed, the issue says so, and the proposal is sent
-again.
+that cannot be merged (its check failed, or it conflicts because `main` moved)
+is closed, the issue says so, and the proposal is sent again. One that does not
+conflict is taken in though `main` moved.
 
 ## Part B — conventions (SHOULD / MAY)
 
@@ -1065,7 +1078,7 @@ again.
 - **Photo rights** (was A4): sending a proposal is agreeing to the
   [Data Contribution Policy](https://github.com/4dcitygml/city-template/blob/main/docs/data-contribution-policy.md)
   (own photo, lawful location, privacy masking, CC0 1.0); the version agreed to
-  is the `Rights-Text:` trailer of the commit (A2). The city's people look at
+  is the `Rights-Text:` trailer of the commit (A2). The city's staff look at
   the rights of each image before their OK; no check judges it.
 - **Client identification**: every commit created by a tool SHOULD carry a
   trailer `Created-By: <app>/<version> (<contact URL or email>)` — version and
@@ -1090,7 +1103,7 @@ again.
   (meshes, editions), the sources with their digests, the tool and its version
   (a `4dcitygml/tools` commit), the invocation, the order of the pull requests
   and the expected counts. That person needs no write permission and sends no
-  data. Since acceptance rests on reproduction, the city's people run the
+  data. Since acceptance rests on reproduction, the city's staff run the
   declared tool on the declared sources themselves, or have the city's
   automation run it, and open one pull request a mesh from the city's own
   branch, with the manifest in it and the plan issue linked (GitHub's issue
@@ -1105,7 +1118,7 @@ again.
 - **Sandbox**: the practice repositories (e.g. `sample-munich-station`,
   `sample-newyork-station`, `sample-tokyo-station`) run the **full real
   pipeline** — all gates and the strict gate, and the same intake (A12). A
-  proposal that adds or changes a texture image waits for the city's people to
+  proposal that adds or changes a texture image waits for the city's staff to
   look at its rights (an image, once merged, stays in the public history). A
   maintainer resets the data to its baseline when needed, by pull request,
   keeping the history. A practice repository takes proposals as A11 says for
@@ -1162,12 +1175,60 @@ A complete attribute proposal (A12):
 - Once judged and looked at: a pull request from `intake/<issue>-<commit>` whose
   text begins `Closes #<issue>`, merged by the city.
 
-A documentation-only pull request, opened by one of the city's people: branch
+A documentation-only pull request, opened by one of the city's staff: branch
 name free, no building trailers, the reason section still filled in (A1
 applies to every text).
 
 ## Contract changelog
 
+- **v5.4.0** (2026-12) — every v5.3.0 client stays valid: a proposal is sent
+  as the same issue and read as before; only the city's side changed. One
+  line each:
+  - A12: a proposal is taken in through two stages, each ended by one of the
+    city's staff: the last OK makes the pull request and never merges it, and
+    a person takes the copy in, once its check has passed, with the merge
+    commit as before. The city asks GitHub for no auto-merge.
+  - A12: only a copy that conflicts is closed and sent back to the proposer; a
+    copy that GitHub can merge is taken in even when `main` has moved.
+  - A12 (goes): a published copy left without auto-merge, and publishing again
+    from it. A copy that still carries auto-merge from an earlier version has
+    it taken off before it is closed.
+  - A12: a copy still open on a returned issue is let go (closed, its branch
+    deleted), as one still open on a closed issue is.
+  - Additive: the optional declaration key `operator`, the organisation that
+    runs the city's repository; the hub's screens and the check reports on
+    pull requests name its staff.
+- **v5.3.0** (2026-12) — every v5.2.0 client stays valid: a proposal is sent
+  in the same form (the issue and its steps are unchanged, the hubs from
+  `hub-v3.0.0` to `hub-v3.2.1` send as before and are read as before, and no
+  city has to raise `min_hub`); what goes is no longer said and no longer
+  read. One line each:
+  - A12: a proposal is named by its commit, and whether GitHub holds it is
+    asked of GitHub. A send is one act that can be repeated: it asks first,
+    sends from the beginning, and closes last what it replaces; its one reply
+    is `sent`.
+  - A12 (goes): of a `send`, `earlier`, `earlier_receipt` and `earlier_time`
+    (passed over when given); of `sent`, `earlier_receipt`, `arrived`,
+    `closed` and `not_closed`; the reply `progress` and its stages; the error
+    `outcome-unknown` and the `receipt` of an error; the 30 requests of the
+    look.
+  - A12 (goes): the state `sending`. Only an issue whose data is all there is
+    a proposal; one that is not whole has no state and is on no list while it
+    is open. `stalled` no longer says that data is missing.
+  - A12: a proposal is read from its author's own texts alone; only their edit
+    histories make an issue too costly to read. An issue with more than 1,000
+    comments, or with an OK or a return of more than 25 accounts, stays a
+    proposal: it is judged and listed, its OKs and returns are not counted,
+    and the tools do not publish or merge it.
+  - A12: who is of the city is asked of GitHub by permission to write, for
+    each account that wrote an OK or a return.
+  - A12: the jobs of the run judge and write on the commit of `main` that its
+    first job read; nothing is written on an issue that is closed or has its
+    pull request by then.
+  - A6: a geometry check that cannot judge a building is an `error`, never a
+    pass; why a run could not judge stands on the run's page.
+  - A10: the texts of the checks tell the proposer to send the proposal again;
+    they no longer speak of a pull request that is changed.
 - **v5.2.0** (2026-12, with the rebuilt hub) — additive; every v5.1.0 client
   stays valid. One line each:
   - A12 (addition): the state `dropped` (next: `again`): an issue closed with
@@ -1243,12 +1304,12 @@ applies to every text).
     may rely on.
   - A12: a text counts as the proposer's only when its last editor is the
     proposer, nobody, or the city's Actions bot.
-  - A12: an OK of the city's people names the commit and a digest of the issue's
+  - A12: an OK of the city's staff names the commit and a digest of the issue's
     title and text, and counts only while the issue's words give that digest.
   - A12: a proposal's commit holds no closing keyword with an issue after it, no
     `@` that names an account and no line that reads as someone's review, has at
     most 50 changed files, and carries no `Change-Type:`.
-  - A7, Part B: a bulk submission is a plan issue; the city's people run the
+  - A7, Part B: a bulk submission is a plan issue; the city's staff run the
     declared tool and open one pull request a mesh; a proposal that names a
     manifest is refused.
   Additive: the declaration key `proposal_reviewers`; the trailer `Reviewed-by:`

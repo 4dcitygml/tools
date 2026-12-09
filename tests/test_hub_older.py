@@ -141,6 +141,15 @@ class TestCommands(Base):
             self.assertEqual(older.processes(run=lambda cmd: "  12     5 /usr/bin/python3 hub.py\n  13     5 \n"),
                              [(12, 5, "/usr/bin/python3 hub.py"), (13, 5, "")])
 
+    def test_a_blank_line_in_the_listing_is_left_out(self):
+        """A listing with an empty or all-blank line among good ones still gives the good ones (both platforms)."""
+        command = "/usr/bin/python3 hub.py"
+        encoded = base64.b64encode(command.encode("utf-8")).decode("ascii")
+        for windows, answer in ((False, f"\n  12     5 {command}\n\n   \n  13     5 {command}\n"),
+                                (True, f"\r\n12 5 {encoded}\r\n\r\n   \r\n13 5 {encoded}\r\n")):
+            with self.subTest(windows=windows), patch.object(runtime, "WINDOWS", windows):
+                self.assertEqual(older.processes(run=lambda cmd: answer), [(12, 5, command), (13, 5, command)])
+
     def test_one_port_or_none(self):
         self.assertEqual(older.port_of(1, run=lambda cmd: "p1\nf5\nn127.0.0.1:8762\nf6\nn[::1]:8762\n"), 8762)
         self.assertEqual(older.port_of(1, run=lambda cmd: "8762\r\n"), 8762)

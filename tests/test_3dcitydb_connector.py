@@ -88,16 +88,16 @@ class ConnectorTests(_RepoFixture):
         building_id = plan.modified[0]
         proposal = connector.ProposalInput(
             building_id=building_id,
-            reason="現地確認による修正",
-            source="2026年度調査",
+            reason="Korrektur nach Prüfung vor Ort",
+            source="Erhebung 2026 (Grünfläche)",
             public_author="example-user",
         )
         body = connector.render_pr_body(plan, proposal)
         self.assertNotIn("<!--sec:reason-->", body)           # the reason is a field of the proposal: the kit writes its section
-        self.assertNotIn("現地確認による修正", body)
+        self.assertNotIn("Korrektur nach Prüfung vor Ort", body)
         self.assertIn(building_id, body)
         self.assertIn("example-user", body)
-        self.assertIn("2026年度調査", body)
+        self.assertIn("Erhebung 2026 (Grünfläche)", body)
 
     def test_normalize_default_core_namespace(self) -> None:
         raw = b'<CityModel xmlns="http://www.opengis.net/citygml/2.0"><cityObjectMember></cityObjectMember></CityModel>'
@@ -223,10 +223,9 @@ class ConnectorTests(_RepoFixture):
         self.assertIn("/api/prepare", javascript)
         # the approved texts of the send (maintainer, 2026-11-28)
         for text in ("Sending. This takes about two minutes. Please keep this window open.",
-                     "Your proposal has been received${number}. It will be published after the city's staff have looked at it.",
-                     "The connection was lost while sending. Your proposal may have arrived${number}. "
-                     "Please do not send it again; check its state in the hub."):
+                     "Your proposal has been received${number}. It will be published after the city's staff have looked at it."):
             self.assertIn(text, javascript)
+        self.assertNotIn("data.unknown", javascript)      # the kit's send ends as sent or as an error: nothing in between
         self.assertNotRegex(html + javascript, r"pull request|\bPR\b")
 
 
@@ -347,25 +346,37 @@ class SendThroughTheKitTests(_RepoFixture):
             result = self.send()
         self.assertEqual(result["receipt"], 1)
         said = result["checks"].splitlines()
-        self.assertEqual(said[0], "Sent. The check before sending noted the following; it does not hold your proposal up:")
+        self.assertEqual(said[0], "The check before sending noted the following; it does not hold your proposal up:")
         self.assertIn("• Attribute value plausibility", said)
         self.as_before(branches=1)
 
-    def test_a_lost_connection_after_the_issue_exists_says_it_may_have_arrived(self) -> None:
+    def test_a_connection_lost_after_the_issue_was_made_says_the_proposal_is_not_there_yet(self) -> None:
         self.hub.writes_left = 1                                        # the issue is created, then the line breaks
-        self.assertEqual(self.send(), {"receipt": 1, "url": f"https://github.com/{CITY}/issues/1", "unknown": True})
-        self.as_before(branches=1)                                      # it may have arrived: kept
-
-    def test_no_answer_to_the_creating_request_says_it_may_have_arrived_without_a_number(self) -> None:
-        self.hub.down = True
-        self.assertEqual(self.send(), {"unknown": True})
-        self.as_before(branches=1)
-
-    def test_a_failed_send_leaves_the_repository_as_before(self) -> None:
-        self.hub.users.pop("tok-a")                                     # GitHub refuses: nothing was sent
         with self.assertRaises(connector.SyncError) as ctx:
             self.send()
-        self.assertIn("The proposal could not be sent to GitHub. Nothing was sent.", str(ctx.exception))
+        self.assertIn("The proposal could not be sent to GitHub: it is not there yet. Sending again is safe.", str(ctx.exception))
+
+    def test_a_send_that_broke_leaves_no_branch(self) -> None:
+        self.hub.down = True                                            # the line breaks before GitHub answers
+        with self.assertRaises(connector.SyncError):
+            self.send()
+        self.as_before(branches=0)
+
+    def test_git_not_working_during_a_send_is_not_told_as_the_internet_alone(self) -> None:
+        fault = connector.propose.GitFault("git bundle: no answer in time")      # git on the computer, not GitHub
+        with unittest.mock.patch.object(connector.propose, "make_bundle", side_effect=fault), self.assertRaises(connector.SyncError) as ctx:
+            self.send()
+        self.assertEqual(str(ctx.exception), "The proposal could not be sent to GitHub: it is not there yet. Sending again is safe. "
+                                             "If this stays so, the line below names the cause: GitHub, the internet connection or git on this computer.\ngit bundle: no answer in time",
+                         "a fault of git during a send is shown with another sentence than the one a send that broke has")
+        self.assertEqual((self.hub.nodes, self.hub.writes), ({}, 0), "a send that git could not pack wrote to GitHub")
+        self.as_before(branches=0)
+
+    def test_a_failed_send_leaves_the_repository_as_before(self) -> None:
+        self.hub.users.pop("tok-a")                                     # GitHub refuses the account
+        with self.assertRaises(connector.SyncError) as ctx:
+            self.send()
+        self.assertIn("The proposal could not be sent to GitHub: it is not there yet.", str(ctx.exception))
         self.assertIn("Bad credentials", str(ctx.exception))
         self.assertEqual(self.hub.nodes, {})
         self.as_before(branches=0)

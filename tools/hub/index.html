@@ -107,11 +107,11 @@
   <div class="grid">
     <div>
       <section id="reviewEntry" hidden>
-        <h2 data-i18n="hub.admin_section">For the city's people</h2>
+        <h2 data-i18n="hub.admin_section">For the city's staff</h2>
         <div class="reviewRow">
           <div class="reviewIcon">✅</div>
           <div class="reviewMeta"><b data-i18n="hub.review_entry_title">Review proposals per building</b>
-            <span data-i18n="hub.review_entry_desc">Look at the automated checks, the before and after values, the 3D view and the history, then give your OK.</span></div>
+            <span data-i18n="hub.review_entry_desc">Review proposals on one page per step: give your OK on your own waiting page, and take proposals in on the final look.</span></div>
           <a class="btnlink" href="/city-screen.html"><button class="primary" data-i18n="hub.review_open">Open the review screen</button></a>
         </div>
       </section>
@@ -323,7 +323,6 @@ function reasonOf(it) {
 function lineOf(it) {
   const reason = reasonOf(it);
   const line = {
-    sending: t('hub.line_sending'),
     checking: t('hub.line_checking'),
     screening: t('hub.line_screening'),
     public: t('hub.line_public'),
@@ -333,12 +332,11 @@ function lineOf(it) {
     returned: t('hub.line_returned', { reason }),
     closed: t('hub.line_closed'),
     dropped: t('hub.line_dropped'),
-    nothing_sent: t('hub.line_nothing_sent'),
-    may_not_have_arrived: t('hub.line_may_not_have_arrived'),
+    order: t('hub.line_order'),
   }[it.status] || '';
   if (it.next !== 'again' || it.open) return line;
   const notKept = t('hub.line_not_kept');
-  return it.number == null ? notKept : line + ' ' + notKept;     // a copy with no row that cannot be opened here: no invitation to open it
+  return line + ' ' + notKept;
 }
 // A proposal that has to be sent again opens in its editor on the copy of what was sent, where this computer holds one; else it says so
 function againPart(it) {
@@ -368,7 +366,9 @@ function rows(items, kind) {
 function openAgain(button) {
   window.open(`${button.dataset.url}?tile=${encodeURIComponent(button.dataset.tile)}&bid=${encodeURIComponent(button.dataset.bid)}&copy=${encodeURIComponent(button.dataset.copy)}`, '_blank', 'noopener');
 }
-document.addEventListener('click', e => { if (e.target.classList.contains('again')) openAgain(e.target); });
+document.addEventListener('click', e => {
+  if (e.target.classList.contains('again')) openAgain(e.target);
+});
 async function loadContributions(force) {
   try {
     const r = force

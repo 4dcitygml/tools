@@ -10,12 +10,17 @@ comment a run, and an issue whose proposal has a defect is closed as not planned
 commands, one a step:
 
     read    (a token that reads) the issue is read back in the proposer's own versions; a
-            complete proposal is kept for the next step, anything else ends the run quietly
+            complete proposal is kept for the next step, anything else ends the run quietly;
+            an issue that costs too much to read and is known, from what was read of it, to be
+            a whole proposal is kept as that with its commit, and the judging ends on it, so that
+            the result says that the run could not finish; for any other such issue the step ends
+            with the error of the reading
     judge   (no token) the bundle is taken in beside a clone of the runner's checkout of the
-            city's main, and the checks judge its commit; nothing is pushed anywhere
+            city's main, and the checks judge its commit on the commit of main that is checked
+            out (the one `read` named); nothing is fetched and nothing is pushed anywhere
     write   (another job, a token that writes issues) what the judging found is written on
             the issue, and the issue is closed when a row refuses; nothing is written on an
-            issue that was closed while the run judged
+            issue that was closed or got its pull request while the run judged
 
 The proposer's commit is data. Nothing of it is run: git reads it with hooks off and with
 no configuration but git's own, its files are written from git's objects into a folder only for the checks to read (nothing is checked out), and
@@ -27,9 +32,11 @@ handed in by an entry outside the kit (the tools' scripts/intake.py: `run read`,
     load(gh, repo, number, decisions=False)
                                    the issue read back (issue_intake.load); of what it gives,
                                    TAKES and "kind", "pulls", "abandoned" are read
-    received(clone, got, checks)   the bundle taken in beside `clone`, as a context that gives
-                                   (repository, found) (issue_receiving.received); of `found`,
-                                   "problems" and "checked" are read
+    received(clone, got, checks, base)
+                                   the bundle taken in beside `clone` and judged on `base`, the
+                                   commit of the city's main the run works on, as a context that
+                                   gives (repository, found) (issue_receiving.received); of
+                                   `found`, "problems" and "checked" are read
     refused                        what a ValueError of `received` begins with when the bundle
                                    itself is refused (issue_receiving.REFUSED)
     checks                         the city's checks (issue_receiving.CHECKS)
@@ -47,7 +54,7 @@ import tempfile
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # the kit's folder, when this file is run by itself
 
-from interfaces import handover_run
+from interfaces import handover_pull_request, handover_run
 from interfaces.handover_issue import MARK_RE, PLACEHOLDER, PROPOSAL, TEXT_LIMIT, has_image_data
 from shared.gh_client import GitHub, GitHubError
 from shared.git_client import git
@@ -57,6 +64,10 @@ from shared.git_client import git
 OWN_ROW = "The proposal itself"
 TAKES = ("number", "author", "author_id", "head", "words", "cargo")      # what is kept of the issue's record for the judging
 KEPT = "proposal.json"       # the proposal between the steps `read` and `judge`, in the runner's temporary folder
+UNREAD = "unread"            # in KEPT, in place of a proposal: why the issue was not read (it costs too much); `judge` ends on it
+# What `write` asks of the issue right before it writes: its state, and the pull requests tied to it (a page of them; handover_pull_request.ours reads on).
+NOW_Q = ("query($owner:String!,$name:String!,$num:Int!," + handover_pull_request.TIED_FROM + "){repository(owner:$owner,name:$name){issue(number:$num){state "
+         + handover_pull_request.TIED + "}}}")
 CROSSES = 100000             # characters of rows that cross to the job that writes: it takes them as one environment variable (Linux: 128 KB)
 # git, while it reads a proposer's commit: no hook, and no configuration of the runner's (a filter or a template named there)
 GIT_READS = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "1",
@@ -89,6 +100,20 @@ def proposal(event: dict, repo: str, gh: GitHub, load) -> "dict | None":
     return got if got["kind"] == PROPOSAL and not got["pulls"] and not got["abandoned"] else None
 
 
+def named(event: dict, repo: str, gh: GitHub, load) -> tuple:
+    """(the commit to judge, what is kept of it for `judge`); ("", "") when there is nothing to judge. An issue that costs too much to
+    read (a ValueError of `load` that names the commit of the whole proposal it is known to be: its `head`) is no proposal to judge and not nothing: the
+    commit is named, and what is kept says why it was not read (UNREAD). `taken` ends the judging on that, and `write`, handed no
+    rows, writes for the commit that the run could not finish; nothing is closed."""
+    try:
+        got = proposal(event, repo, gh, load)
+    except ValueError as exc:
+        if not getattr(exc, "head", ""):
+            raise
+        return exc.head, json.dumps({UNREAD: str(exc)})
+    return (got["head"], kept(got)) if got else ("", "")
+
+
 def kept(got: dict) -> str:
     """A proposal as it is kept between two steps of the job: TAKES of it, as text."""
     return json.dumps({**{name: got[name] for name in TAKES}, "cargo": base64.b64encode(got["cargo"]).decode("ascii")})
@@ -96,6 +121,8 @@ def kept(got: dict) -> str:
 
 def taken(text: str) -> dict:
     got = json.loads(text)
+    if UNREAD in got:
+        raise ValueError(got[UNREAD])
     return {**got, "cargo": base64.b64decode(got["cargo"])}
 
 
@@ -103,20 +130,23 @@ def taken(text: str) -> dict:
 @contextlib.contextmanager
 def cloned(city: str):
     """A clone of the runner's checkout of the city's main, for the time the judging takes:
-    its `origin` is that checkout, a folder of the runner, so nothing here can reach GitHub."""
+    its `origin` is that checkout, a folder of the runner, so nothing here can reach GitHub.
+    It holds the commit that is checked out there and what that commit builds on, also when
+    the checkout was made by commit id and has no branch."""
     with tempfile.TemporaryDirectory() as tmp:
         git(tmp, "clone", "-q", "--no-checkout", os.path.abspath(city), os.path.join(tmp, "city"))
         yield os.path.join(tmp, "city")
 
 
-def judge(got: dict, clone: str, received, refused: str, checks) -> list:
-    """What the checks say of a proposal's commit, as handover_run.comment takes it:
+def judge(got: dict, clone: str, received, refused: str, checks, base: str) -> list:
+    """What the checks say of a proposal's commit, judged on `base` (the commit of the
+    city's main the run works on, which `clone` holds), as handover_run.comment takes it:
     [(row, whether it refuses, its findings)]. The kit's own refusals are one row
     (OWN_ROW); the city's checks judge only a commit the kit does not refuse, and then
     the rows are theirs. ValueError when the judging could not be done (the city's
     declaration, the checks, git): that is no refusal."""
     try:
-        with received(clone, got, checks) as (_repository, found):
+        with received(clone, got, checks, base) as (_repository, found):
             if found["checked"] is not None:
                 return list(found["checked"])
             return [(OWN_ROW, True, list(found["problems"]))] if found["problems"] else []
@@ -162,24 +192,33 @@ def rows(crossed: str) -> "list | None":
     return [tuple(row) for row in found]
 
 
+def _of_a_proposal(text: str) -> bool:
+    """Whether a text would be taken for a part of a proposal: image data, or the proposal's mark."""
+    return has_image_data(text) or bool(MARK_RE.search(text))
+
+
 def write(gh: GitHub, repo: str, number: int, head: str, base: str, crossed: str) -> "str | None":
     """Write the result on the issue, as a new comment, and close the issue as not planned
     when it says so; returns the outcome written. The text is made here, of the commit ids
     and the rows that crossed, and read back with the interface's reader before it is
     written. Rows that are none give the result of a run that could not finish, and a
     ValueError after it is written; ids that are none give a ValueError and nothing written.
-    The issue's state is asked right before the writing, not taken from the event that
-    started the run: on an issue that is closed by now (taken in, closed by its proposer or
-    by the city meanwhile) nothing is written and nothing is closed again, as a run that
-    started now would find nothing to judge; None then."""
+    The issue's state and the pull requests tied to it are asked right before the writing,
+    not taken from the event that started the run: on an issue that is closed by now (taken
+    in, closed by its proposer or by the city meanwhile) or has a pull request made for it
+    (handover_pull_request.ours: it is taken up, and what counts from then on is the pull
+    request's own check) nothing is written and nothing is closed, as a run that started
+    now would find nothing to judge; None then."""
     try:
-        text, wrong = handover_run.comment(head, base, rows(crossed)), None
+        text, wrong = handover_run.comment(head, base, rows(crossed), _of_a_proposal), None
     except (ValueError, RecursionError) as exc:
-        text, wrong = handover_run.comment(head, base, None), exc
+        text, wrong = handover_run.comment(head, base, None, _of_a_proposal), exc
     got = handover_run.read(text)
     if not got or got["why"] or (got["head"], got["base"]) != (head, base) or len(text) > TEXT_LIMIT or has_image_data(text):
         raise ValueError("the result is not one its readers take: nothing is written")
-    if gh.rest("GET", f"/repos/{repo}/issues/{number}")["state"] != "open":
+    ask = lambda tied=None: gh.gql(NOW_Q, repo, num=number, tied=tied)["repository"]["issue"]      # noqa: E731
+    issue = ask()
+    if issue["state"] != "OPEN" or handover_pull_request.ours(number, issue, ask):
         return None
     gh.comment(repo, number, text)
     if handover_run.closes(got):
@@ -202,23 +241,23 @@ def main(argv=None, load=None, received=None, refused: str = "", checks=None) ->
         event = json.load(fh)
     repo, held = env["GITHUB_REPOSITORY"], os.path.join(env.get("RUNNER_TEMP", ""), KEPT)
     if command == "read":
-        got = proposal(event, repo, GitHub(env["GH_TOKEN"], pause=0), load)
-        if got:
+        head, text = named(event, repo, GitHub(env["GH_TOKEN"], pause=0), load)
+        if head:
             with open(held, "w", encoding="utf-8") as fh:
-                fh.write(kept(got))
-            _output(head=got["head"], base=git(env["GITHUB_WORKSPACE"], "rev-parse", "HEAD").stdout.strip())
-        print("a proposal to judge:", got["head"] if got else "none")
+                fh.write(text)
+            _output(head=head, base=git(env["GITHUB_WORKSPACE"], "rev-parse", "HEAD").stdout.strip())
+        print("a proposal to judge:", head or "none")
     elif command == "judge":
         env.update(GIT_READS)
         with open(held, encoding="utf-8") as fh:
             got = taken(fh.read())
-        with cloned(env["GITHUB_WORKSPACE"]) as clone:
-            found = judge(got, clone, received, refused, checks)
+        with cloned(env["GITHUB_WORKSPACE"]) as clone:       # judged on the commit that is checked out: the one `read` named
+            found = judge(got, clone, received, refused, checks, git(env["GITHUB_WORKSPACE"], "rev-parse", "HEAD").stdout.strip())
         _output(found=crossing(found))
         print("rows:", [(row, refuses, len(findings)) for row, refuses, findings in found])
     elif command == "write":
         print("written:", write(GitHub(env["GH_TOKEN"], pause=0), repo, int(event["issue"]["number"]),
-                                env.get("HEAD", ""), env.get("BASE", ""), env.get("FOUND", "")) or "nothing: the issue is closed")
+                                env.get("HEAD", ""), env.get("BASE", ""), env.get("FOUND", "")) or "nothing: the issue is closed or has a pull request")
     else:
         sys.exit(f"not a step of the run: {command}")
 

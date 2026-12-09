@@ -14,15 +14,15 @@
   "common.confirm_identity_unset": "(nicht gesetzt – wählen Sie zuerst das Konto im Hub)",
   "common.confirm_destination": "Wird gesendet an: {city}",
   "common.confirm_lead": "Das geschieht, wenn Sie „Wie angezeigt senden“ drücken:",
-  "common.send_sending": "Wird gesendet. Das dauert etwa zwei Minuten. Bitte lassen Sie dieses Fenster geöffnet.",
-  "common.send_no_answer": "Vom Editor kam keine Antwort. Ihr Vorschlag wurde möglicherweise gesendet oder wird noch gesendet. Warten Sie einige Minuten und sehen Sie im Hub unter „Meine Vorschläge“ nach, bevor Sie erneut senden.",
-  "common.send_received": "Ihr Vorschlag ist eingegangen (Nr. {n}) und auf GitHub lesbar. Zuerst laufen die Prüfungen, danach sehen sich die Personen der Stadt den Vorschlag an. Wie es steht, zeigt der Hub unter „Meine Vorschläge“.",
-  "common.sent_view_github": "Ihren Vorschlag auf GitHub ansehen",
+  "common.send_sending": "Ihr Vorschlag wird vorbereitet und auf diesem Computer geprüft. Das dauert einen Moment.",
+  "common.send_no_answer": "Der Editor hat keine Antwort erhalten. Ihr Vorschlag ist möglicherweise bereits zum Senden vorgemerkt: Sehen Sie im Hub unter „Meine Vorschläge“ nach. Erneutes Senden ist unbedenklich.",
+  "common.send_handed_over": "Ihr Vorschlag wird im Hintergrund gesendet. Das dauert einige Minuten; Sie können weiterarbeiten. Wie es steht, zeigt der Hub unter „Meine Vorschläge“. Wird der Hub geschlossen, bevor der Vorschlag gesendet ist, wird er beim nächsten Start des Hubs gesendet.",
   "common.copy_note": "Dies ist die Kopie eines Vorschlags, den Sie früher gesendet haben. Es wird nichts gesendet, bis Sie ihn erneut senden; er wird dann zu einem neuen Vorschlag.",
-  "common.send_arrived": "Ihr früherer Vorschlag war bereits angekommen (Nr. {n}); es wurde nichts ein zweites Mal gesendet.",
   "common.agree_policy": "Mit dem Senden stimmen Sie der hier gezeigten Richtlinie der Stadt für Datenbeiträge (Version {version}) zu.",
   "common.agree_policy_box": "Ich habe die unten gezeigte Richtlinie für Datenbeiträge gelesen und stimme ihr zu.",
   "common.err_copy_building": "Das Gebäude dieses Vorschlags ist in den Daten auf diesem Computer nicht mehr vorhanden.",
   "common.choose_other_building": "← Anderes Gebäude wählen",
-  "common.open_in_tool": "Im {tool} öffnen"
+  "common.open_in_tool": "Im {tool} öffnen",
+  "common.staff_of": "Mitarbeitenden der Organisation {operator}",
+  "common.staff_city": "Mitarbeitenden der Stadt"
 }

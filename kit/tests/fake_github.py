@@ -40,27 +40,23 @@ job whose token only reads can read an issue's edit histories.
 
 Assumed from GitHub's documentation, not observed: the search finds an account's issues or
 pull requests in a repository (`repo:`, `author:`, `type:`), the latest updated first, a page
-at a time; `userContentEdits(last:1)` is the oldest version of a text. A pull request answered
+at a time; `userContentEdits(last:1)` is the oldest version of a text; a repository's issues are
+listed for one creator by `issues(filterBy:{createdBy:...})`. A pull request answered
 by its number carries no checks here (no workflow runs in this GitHub).
 
 The merge of a pull request (GraphQL `mergePullRequest`), assumed from GitHub's documentation and to try
 on GitHub: it needs write permission; `expectedHeadOid` must be the head; a pull request that is not open,
 or one that a rule of the repository holds back (`merge_refused`: GitHub's own words, as a required
 approval), is answered with an error; the title, the message and `authorEmail` handed in become the merge
-commit's (`merge` of the pull request, as it was asked). `email_refused` is what is said, here and to
-auto-merge, when the address is not accepted. A request without an address is answered with an error here
-(GitHub would choose one itself). A pull request answered at its own path names its head: the
+commit's (`merge` of the pull request, as it was asked). `email_refused` is what is said when the address
+is not accepted. A request without an address is answered with an error here (GitHub would choose one itself).
+A pull request answered at its own path names its head: the
 branch, the commit (`heads`, or `head_of` asks a real repository) and the repository it comes from.
 
-Auto-merge (GraphQL `enablePullRequestAutoMerge`, and `disablePullRequestAutoMerge` which takes it off; GitHub's page on auto-merge:
-"People with write permissions to a repository and pull request authors can disable auto-merge for a pull request"; what closing a pull
-request does to an auto-merge on it is not documented: the kit disables first; here a closed pull request is not merged and is refused a new request), assumed from GitHub's documentation and from memory of its messages, to try
-on GitHub: a pull request's one check (`ci-report`) is pending until `check_run` says how it ended; with auto-merge on, the pull
-request is merged when that check succeeds (the merge commit as asked); one whose check has passed already has `mergeStateStatus` CLEAN
-(any other pull request: BLOCKED, or UNKNOWN while `unknown` is set); a repository that does not allow it (`auto_merge_allowed`) answers
-"Auto merge is not allowed for this repository". `conflicting` marks a pull request that cannot be merged because main moved. `merge_state` sets `mergeStateStatus` by hand: a repository that
-requires no check says CLEAN before the check has run (GitHub's enum: CLEAN means nothing is pending; the check's own state is read apart).
-A pull request asked by its number answers `mergeable`, `autoMergeRequest` and its checks' state.
+A pull request's one check (`ci-report`) is pending until `check_run` says how it ended; `conflicting` marks a pull request that
+cannot be merged because main moved, `mergeable` ("UNKNOWN") one whose conflict GitHub has not worked out yet. The kit asks GitHub for
+no auto-merge; `auto_merge` marks a copy that an earlier version published with one, and disablePullRequestAutoMerge takes it off.
+A pull request asked by its number answers `mergeable` and its checks' state.
 
 Assumed, not observed: the list of issues honours the
 states and the "updated since" it is asked for; edit histories and the pull requests tied
@@ -102,11 +98,10 @@ class FakeGitHub:
         self.branch_exists = lambda name: name in self.branches     # or ask a real repository
         self.heads: dict = {}        # branch -> the commit it holds, as whoever pushed it says
         self.head_of = lambda name: self.heads.get(name, "")         # or ask a real repository
+        self.auto_merge_off: list = []     # (pull request, its state then) for each auto-merge request taken off
         self.merge_refused = ""      # GitHub's words when a rule of the repository holds a merge back
         self.email_refused = ""      # GitHub's words when it does not accept the address given for a merge commit
         self.permission_open = False       # True: any account may ask the permission endpoint (GitHub's page names no requirement; it was measured to refuse a token that does not push)
-        self.auto_merge_allowed = True      # the repository's setting "Allow auto-merge"
-        self.auto_merge_text = "Auto merge is not allowed for this repository"      # what GitHub says when it is not allowed (the kit reads none of it)
         self.issue_page_size = 50
         self.edit_page_size = 100    # versions of one edit history in an answer
         self.tied_page_size = 100    # pull requests tied to one issue in an answer
@@ -127,11 +122,11 @@ class FakeGitHub:
     # ---- the transport -------------------------------------------------------
     def call(self, path: str, token: str, method: str = "GET", payload=None):
         self.calls.append((method, path))
-        if method != "GET" and (path != "/graphql" or "mutation" in (payload or {}).get("query", "")):
-            if self.writes_left is not None:
-                if self.writes_left <= 0:
-                    self.down = True
-                self.writes_left -= 1
+        writing = method != "GET" and (path != "/graphql" or "mutation" in (payload or {}).get("query", ""))      # a query is asked with POST and writes nothing
+        if writing and self.writes_left is not None:
+            if self.writes_left <= 0:
+                self.down = True
+            self.writes_left -= 1
         if self.down:
             raise ConnectionError("connection lost")
         user = self.users.get(token)
@@ -142,7 +137,7 @@ class FakeGitHub:
         if self.limited:
             self.limited -= 1
             return 403, {"message": "You have exceeded a secondary rate limit"}, {"retry-after": "7"}
-        if method != "GET":
+        if writing:
             self.writes += 1
         url = urllib.parse.urlsplit(path)
         query = dict(urllib.parse.parse_qsl(url.query))
@@ -191,7 +186,7 @@ class FakeGitHub:
         out.update(user=self._user(node["user"]), node_id=node["node_id"],
                    comments=sum(1 for c in self.comments.values() if c["number"] == node["number"]))
         if node["pull"]:
-            out["pull_request"] = {}
+            out["pull_request"], out["auto_merge"] = {}, node.get("auto_merge")
             out["html_url"] = f"https://example.invalid/{self.repo}/pull/{node['number']}"
         return out
 
@@ -407,14 +402,8 @@ class FakeGitHub:
         return 200, self._view(node)
 
     def check_run(self, number: int, conclusion: str) -> None:
-        """The pull request's one check (`ci-report`) ends as `conclusion` ("success" or "failure"); with auto-merge on and a success,
-        GitHub merges the pull request as it was asked."""
-        node = self.nodes[number]
-        node["check"] = conclusion
-        if conclusion == "success" and node.get("auto") and node["state"] == "open" and not node.get("conflicting"):
-            node["merge"] = {"merge_method": "merge", "sha": node["auto"]["head"], "commit_title": node["auto"]["title"],
-                             "commit_message": node["auto"]["body"], "author_email": node["auto"]["email"], "by": node["auto"]["by"]}
-            self.close_pull(number, merged=True)
+        """The pull request's one check (`ci-report`) ends as `conclusion` ("success" or "failure"): nothing is merged by it."""
+        self.nodes[number]["check"] = conclusion
 
     def close_pull(self, number: int, merged: bool) -> None:
         """What GitHub does when a pull request is merged or closed."""
@@ -465,18 +454,6 @@ class FakeGitHub:
                     if terms["repo"] == self.repo and n["pull"] == (terms["type"] == "pr") and self._name(n["user"]) == terms["author"]]
             page = self._page(rows, variables.get("after"), self.search_page_size)
             return {"data": {"search": {**page, "nodes": [self._found(n, "userContentEdits(first:" in query) for n in page["nodes"]]}}}
-        if "enablePullRequestAutoMerge" in query:
-            node = next((n for n in self.nodes.values() if n["node_id"] == variables["id"] and n["pull"]), None)
-            error = (None if node else ("NOT_FOUND", f"Could not resolve to a node with the global id of '{variables['id']}'")) \
-                or (None if user["role"] in MAY_WRITE else ("FORBIDDEN", "Resource not accessible by personal access token")) \
-                or (None if node["state"] == "open" else ("UNPROCESSABLE", "Pull request is not open")) \
-                or (None if self.auto_merge_allowed else ("UNPROCESSABLE", self.auto_merge_text)) \
-                or (None if variables["head"] == self.head_of(node["head"]) else ("UNPROCESSABLE", "Head branch was modified")) \
-                or self._address_error(query, variables)
-            if error:
-                return {"errors": [{"type": error[0], "message": error[1]}]}
-            node["auto"] = {"head": variables["head"], "title": variables["title"], "body": variables["body"], "email": variables["email"], "by": user["login"]}
-            return {"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}}
         if "mergePullRequest(" in query:
             node = next((n for n in self.nodes.values() if n["node_id"] == variables["id"] and n["pull"]), None)
             error = (None if node else ("NOT_FOUND", f"Could not resolve to a node with the global id of '{variables['id']}'")) \
@@ -491,23 +468,21 @@ class FakeGitHub:
                              "commit_message": variables["body"], "author_email": variables["email"], "by": user["login"]}
             self.close_pull(node["number"], merged=True)
             return {"data": {"mergePullRequest": {"pullRequest": {"mergeCommit": {"oid": "c" * 40}}}}}
-        if "disablePullRequestAutoMerge" in query:
+        if "disablePullRequestAutoMerge(" in query:
             node = next((n for n in self.nodes.values() if n["node_id"] == variables["id"] and n["pull"]), None)
-            if node is None:
-                return {"errors": [{"type": "NOT_FOUND", "message": f"Could not resolve to a node with the global id of '{variables['id']}'"}]}
-            if user["role"] not in MAY_WRITE:
+            if node is None or user["role"] not in MAY_WRITE:
                 return {"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by personal access token"}]}
-            node.pop("auto", None)
+            node["auto_merge"] = None
+            self.auto_merge_off.append((node["number"], node["state"]))
             return {"data": {"disablePullRequestAutoMerge": {"clientMutationId": None}}}
-        if "autoMergeRequest" in query:          # one pull request's state: its conflict, its auto-merge, how its check stands
+        if "checkRuns(" in query:                # one pull request's state: its conflict, how its check stands
             node = self.nodes.get(variables["num"])
             if node is None or not node["pull"]:
                 return {"data": {"repository": {"pullRequest": None}}}
             run = {"success": {"status": "COMPLETED", "conclusion": "SUCCESS"}, "failure": {"status": "COMPLETED", "conclusion": "FAILURE"},
                    "skipped": {"status": "COMPLETED", "conclusion": "SKIPPED"}, "running": {"status": "IN_PROGRESS", "conclusion": None}}.get(node["check"])
-            state = node.get("merge_state") or ("DIRTY" if node.get("conflicting") else "UNKNOWN" if node.get("unknown") else "CLEAN" if node["check"] == "success" else "BLOCKED")
             return {"data": {"repository": {"pullRequest": {
-                "mergeable": "CONFLICTING" if node.get("conflicting") else "MERGEABLE", "mergeStateStatus": state, "autoMergeRequest": node.get("auto") and {"enabledAt": "x"},
+                "mergeable": node.get("mergeable") or ("CONFLICTING" if node.get("conflicting") else "MERGEABLE"),
                 "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": [run] if run else []}}]}}}]}}}}}
         if "pullRequest(number:" in query:       # pull requests by their numbers, each under a name of its own
             pulls = {alias: self.nodes.get(int(number)) for alias, number in re.findall(r"(\w+):\s*pullRequest\(number:\s*(\d+)\)", query)}
@@ -516,10 +491,14 @@ class FakeGitHub:
                 "reviewDecision": None, "labels": {"nodes": []}, "commits": {"nodes": []}} or None for alias, pull in pulls.items()}}}
         if "issues(" in query:
             states = variables.get("states") or re.findall(r"states:([A-Z]+)", query) or ["OPEN", "CLOSED"]   # as asked for
+            by = variables.get("by") if "createdBy:$by" in query else None      # filterBy:{createdBy:$by}: only a query that asks so is answered so
+            after = int(variables.get("cursor") or 0)      # the cursor names the last issue of the page before: an issue closed meanwhile moves no other
             rows = [n for n in sorted(self.nodes.values(), key=lambda n: -n["number"]) if not n["pull"]
-                    and n["state"].upper() in states and n["updated"] >= (variables.get("since") or "")]
-            page = self._page(rows, variables.get("cursor"), self.issue_page_size)
-            return {"data": {"repository": {"issues": {**page, "nodes": [self._issue_node(n, {}) for n in page["nodes"]]}}}}
+                    and n["state"].upper() in states and n["updated"] >= (variables.get("since") or "")
+                    and by in (None, self._name(n["user"])) and (not after or n["number"] < after)]
+            nodes, more = rows[:self.issue_page_size], len(rows) > self.issue_page_size
+            return {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(nodes[-1]["number"]) if more else None},
+                                                       "nodes": [self._issue_node(n, {}) for n in nodes]}}}}
         node = self.nodes.get(variables.get("num"))
         if ("userContentEdits" not in query and "closedByPullRequestsReferences" not in query and "comments(" not in query) or node is None or node["pull"]:
             return {"data": {"repository": {"issue": None}}}
@@ -643,11 +622,11 @@ class World:
                 return ended("cancelled")
             head = base = crossed = ""
             try:                                                                             # the job `judge`
-                got = issue_run.proposal(event, self.repo, reads, issue_intake.load)
-                if got:
-                    head, base = got["head"], issue_run.git(city, "rev-parse", "HEAD").stdout.strip() if city else "b" * 40
+                head, text = issue_run.named(event, self.repo, reads, issue_intake.load)
+                if head:
+                    base = issue_run.git(city, "rev-parse", "HEAD").stdout.strip() if city else "b" * 40
                     with issue_run.cloned(city) if city else contextlib.nullcontext() as clone:
-                        found = issue_run.judge(issue_run.taken(issue_run.kept(got)), clone, received, issue_receiving.REFUSED, checks)
+                        found = issue_run.judge(issue_run.taken(text), clone, received, issue_receiving.REFUSED, checks, base)
                     crossed = issue_run.crossing(found)
             except Exception as exc:  # noqa: BLE001 - whatever ends a step red
                 self.failed.append(("judge", str(exc)))

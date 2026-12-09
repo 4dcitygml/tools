@@ -1,9 +1,9 @@
 # Copyright (c) 2026 4dcitygml
 # SPDX-License-Identifier: Apache-2.0
-"""Issue stage: the proposals as the screen of the city's people shows them, and what that screen does.
+"""Issue stage: the proposals as the screen of the city's staff shows them, and what that screen does.
 
-One owner of both ways in (the hub's screen and the command line): the list, one proposal with what
-its commit brings and how the run on the issue stands, and the four actions. It reads what
+One owner of both ways in (the hub's screen and the command line): the lists, one page a step (handover_screen.PAGES), one
+proposal with what its commit brings and how the run on the issue stands, and the actions. It reads what
 issue_intake.py read back and what issue_receiving.py found, hands them over as handover_screen.py lays
 down, and calls the functions that write (issue_intake.publish, merge, return_proposal, close_unmerged).
 Nothing here decides: the gate is the run on the issue, kept by issue_intake.
@@ -15,18 +15,16 @@ from __future__ import annotations
 
 import base64
 
-from interfaces import handover_reply, handover_screen as laid
+from interfaces import handover_reply, handover_run, handover_screen as laid
 from interfaces.handover_reply import words_digest
 from issue_stage import issue_intake, issue_receiving
 from issue_stage.issue_publishable import handed
-from issue_stage.issue_showing import findings, followed, shown
+from issue_stage.issue_showing import Refused, Said, findings, followed, shown
 
 ROW, HEAD, CONTENT, SOURCES = tuple(laid.ROW), tuple(laid.HEAD), tuple(laid.CONTENT), tuple(laid.SOURCES)
 KEPT = 4        # for how many proposals what was received is kept (`kept`): the screen asks for the parts one at a time
 NOT_A_PROPOSAL = "issue #{number} is no proposal (kind: {kind}): it is for a person to look at on GitHub's page"
-MERGES_BY_ITSELF = "published; GitHub merges it by itself once its check has passed"
-MERGED_AT_ONCE = "published and merged: its check had passed already"
-WAITS = "published and waits: GitHub would not merge it by itself ({why}); it is listed as stuck"
+PUBLISHED = "published: once its check has passed, one of the city's staff takes it in (merge)"
 NOT_YES = "an OK is given when every point is answered yes"
 NO_NO = "a proposal is handed back for a point answered no: there is none"
 ALREADY = "you have given your OK for this commit already: the others it waits for are not given yet"
@@ -39,15 +37,23 @@ UNKNOWN = "the action {action} is not known (known: {known})"
 _MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 
 
+# What the record says of a proposal (ROW `progress`): of its published copy's check while one is open, else of the run on the issue.
+_OF_CHECK = {issue_intake.PENDING: "running", issue_intake.PASSED: "passed", issue_intake.FAILED_CHECK: "to-fix"}
+_OF_RUN = {handover_run.SUCCESS: "passed", handover_run.FAILURE: "to-fix", handover_run.ERROR: "did-not-finish"}
+
+
 def row(got: dict, needed: int, state: "dict | None" = None, later: int = 0) -> dict:
-    """A line of the list (ROW) for an issue as issue_intake read it back; `state` is `issue_intake.stuck` of its published copy,
-    `later` the number of the same sender's later issue for the same building (0: none)."""
-    state = state or {"stuck": "", "mergeable": False}
+    """A line of a list (ROW) for an issue as issue_intake read it back; `state` is `issue_intake.stuck` of its open published copy (None
+    without one), `later` the number of the same sender's later issue for the same building (0: none)."""
     about = got["words"]["about"] or ("", "")
     outcome = got["result"]["outcome"] if got["result"] else ""
+    looked = len(got["ok"].get(got["head"], []))
+    progress = _OF_CHECK[state["check"]] if state else "did-not-finish" if got["state"] == "stalled" else _OF_RUN.get(outcome, "running")
     return handed(ROW, number=got["number"], title=shown(got["words"]["title"], line=True), author=got["author"], kind=got["kind"],
                   why=shown(got["why"] or "", line=True), tile=shown(about[0], line=True), gid=shown(about[1], line=True), run=outcome,
-                  state=got["state"], later=later, returned=bool(got["returned"]), over=bool(got["over"]), looked=len(got["ok"].get(got["head"], [])), needed=needed, **state)
+                  state=got["state"], progress=progress, open=not got["closed"], later=later, returned=bool(got["returned"]), over=bool(got["over"]),
+                  crowded=got["crowded"], looked=looked, needed=needed, unfinished=0 < needed <= looked and not got["pulls"],
+                  check=state["check"] if state else "", conflict=bool(state and state["conflict"]), mergeable=bool(state and state["mergeable"]))
 
 
 def _needed(clone: str, reviewers) -> int:
@@ -55,15 +61,40 @@ def _needed(clone: str, reviewers) -> int:
     return issue_receiving.declared(clone, reviewers) or issue_intake.NEEDED
 
 
-def lists(gh, repo: str, clone: str, reviewers=None) -> dict:
-    """{"waiting": [row], "stuck": [row]}: what waits for the city's people, and what is published and cannot go on by itself
-    (`issue_intake.stuck`). A proposal handed back is on none. A published copy that GitHub is to merge is on no list: nobody has anything to do with it."""
-    waiting, _cleanup, published = issue_intake.intake_list(gh, repo, closed=False)
-    later = followed(waiting)                                                 # before the handed back are left out: a later send follows any of them
-    waiting = [got for got in waiting if not got["returned"]]                 # handed back: done, its proposer proposes again
+def _copy(gh, repo: str, got: dict) -> "dict | None":
+    """`issue_intake.stuck` of the issue's open published copy, None without one."""
+    return issue_intake.stuck(gh, repo, got["pull"]["number"]) if got["pull"] and got["pull"]["state"] == issue_intake.OPEN else None
+
+
+def _proposal(got: dict) -> bool:
+    """Whether an issue is a proposal a page shows: one whose conversation was read (a crowded one is for a person on GitHub's page)."""
+    return got["cargo"] is not None and got["kind"] == issue_intake.PROPOSAL and not got["crowded"]
+
+
+def lists(gh, repo: str, clone: str, reviewers=None, pulls: list = (), cursor: "str | None" = None) -> dict:
+    """The pages of the screen, one a step (laid.PAGES): {"person": [the rows of person 1 .. needed], "final", "maintenance", "record",
+    "cursor", "open", "skipped"}. `pulls` are the repository's open pull requests as GitHub's REST list gives them (for the copies left
+    open on a closed issue), `cursor` the record's page (None: its first). Every open issue is read for the steps; the record is one page
+    (issue_intake.record). Nothing here decides: each proposal is placed by what the kit read of it."""
+    skipped: list = []
+    waiting, _cleanup, published = issue_intake.intake_list(gh, repo, closed=False, skipped=skipped)
+    later = followed(waiting)
     needed = _needed(clone, reviewers)
-    states = [(got, issue_intake.stuck(gh, repo, got["pull"]["number"])) for got in published]
-    return {"waiting": [row(got, needed, later=later.get(got["number"], 0)) for got in waiting], "stuck": [row(got, needed, state) for got, state in states if state["stuck"]]}
+    person, final, issues = [[] for _ in range(needed)], [], []
+    aside = [got["number"] for got in waiting + published if not _proposal(got)]
+    for got in sorted(filter(_proposal, waiting + published), key=lambda got: -got["number"]):
+        state = _copy(gh, repo, got)
+        issues.append((got, state))
+        line = row(got, needed, state, later.get(got["number"], 0))
+        if state and not got["returned"]:
+            final.append(line)                         # every open copy: taken in once its check passed, closed when it conflicts or failed, else it waits
+        elif not got["pulls"] and not got["returned"] and handover_run.passed(got["result"]) == got["head"]:
+            person[min(line["looked"], needed - 1)].append(line)      # n-1 OKs given: person n; every OK given, no pull request: the last, unfinished
+    page, after = issue_intake.record(gh, repo, cursor, skipped)
+    aside += [got["number"] for got in page if got["cargo"] is not None and got["crowded"]]
+    record = [row(got, needed, _copy(gh, repo, got), later.get(got["number"], 0)) for got in page if _proposal(got)]
+    return {"person": person, "final": final, "maintenance": issue_intake.forsaken(gh, repo, list(pulls), issues), "record": record,
+            "cursor": after, "open": len(issues), "skipped": sorted({*aside, *(number for number, _why in skipped)})}
 
 
 def _image(path: str, after: bytes, before: "bytes | None", size: tuple) -> dict:
@@ -72,26 +103,25 @@ def _image(path: str, after: bytes, before: "bytes | None", size: tuple) -> dict
             "media": _MEDIA.get(path[path.rfind("."):].lower(), "application/octet-stream"), "before": text(before), "after": text(after)}
 
 
-FATES = {"returned": "handed back to its proposer", "merging": "published, and GitHub merges it by itself once its check has passed", "taken-in": "taken into the city's data", "closed": "closed"}
+FATES = {"returned": "handed back to its proposer", "taken-in": "taken into the city's data", "closed": "closed"}
 
 
-class Gone(ValueError):
-    """The issue is on no list any more: nobody has anything to decide on it. `fate` says what became of it (FATES)."""
+class Gone(Refused):
+    """The issue is on no list any more: nobody has anything to decide on it. `fate` says what became of it (FATES); its code is
+    "gone-" and the fate (handover_screen.SAID)."""
 
     def __init__(self, number: int, fate: str):
-        super().__init__(f"issue #{number} is {FATES[fate]}: there is nothing to decide on it")
+        super().__init__("gone-" + fate, "issue #{number} is {what}: there is nothing to decide on it", number=number, what=FATES[fate])
         self.fate = fate
 
 
 def _fate(got: dict, state: "dict | None") -> str:
-    """What became of a proposal that is on no list of the screen (waiting or stuck), "" when it is on one."""
+    """What became of a proposal that is on no step of the screen (a person's, the final one, the maintenance walk), "" when it is on one."""
     if got["pull"] and got["pull"]["state"] == issue_intake.MERGED:
         return "taken-in"
     if got["closed"]:
         return "closed"
-    if got["returned"]:
-        return "returned"
-    return "merging" if state and not state["stuck"] else ""
+    return "returned" if got["returned"] else ""
 
 
 def _looked_at(gh, repo: str, number: int) -> tuple:
@@ -99,8 +129,8 @@ def _looked_at(gh, repo: str, number: int) -> tuple:
     screen. ValueError for an issue that is no proposal, `Gone` for one that is on no list any more."""
     got = issue_intake.load(gh, repo, number)
     if got["cargo"] is None or got["kind"] != issue_intake.PROPOSAL:
-        raise ValueError(NOT_A_PROPOSAL.format(number=number, kind=got["kind"]))
-    state = issue_intake.stuck(gh, repo, got["pull"]["number"]) if got["pull"] and got["pull"]["state"] == issue_intake.OPEN else None
+        raise Refused("not-a-proposal", NOT_A_PROPOSAL, number=number, kind=got["kind"])
+    state = _copy(gh, repo, got)
     if fate := _fate(got, state):
         raise Gone(number, fate)
     return got, state
@@ -109,9 +139,9 @@ def _looked_at(gh, repo: str, number: int) -> tuple:
 def head(gh, repo: str, number: int) -> dict:
     """One proposal as GitHub alone says it (HEAD): its row, the words that become the pull request, how the run stands and what it
     wrote. No git is started and the commit is not looked at: what a person may decide without the content is shown from this
-    (the run has not passed, one's own proposal, the OK given, a published copy that is stuck). ValueError and `Gone` as `_looked_at`."""
+    (the run has not passed, one's own proposal, the OK given, how a published copy stands). ValueError and `Gone` as `_looked_at`."""
     got, state = _looked_at(gh, repo, number)
-    return handed(HEAD, **{name: value for name, value in row(got, 0, state).items() if name not in ("needed", "later")}, description=shown(got["words"]["text"]),
+    return handed(HEAD, **{name: value for name, value in row(got, 0, state).items() if name in HEAD}, description=shown(got["words"]["text"]),
                   head=got["head"], oks=got["ok"].get(got["head"], []), pull=got["pull"],
                   result=shown(got["result"]["text"]) if got["result"] else "")
 
@@ -189,59 +219,67 @@ def _answered(gh, repo: str, clone: str, number: int, action: str, answers: dict
     Returns the reasons of a return."""
     got = issue_intake.load(gh, repo, number)
     if action == "ok" and reviewed != got["head"]:
-        raise ValueError(CHANGED)                  # before anything is received: the commit that is there now is not the one looked at
+        raise Refused("changed", CHANGED)                  # before anything is received: the commit that is there now is not the one looked at
     received = _received(clone, got, reviewers, kept)
     applicable = handover_reply.boxes(bool(received["report"]["images"]))
     me = gh.rest("GET", "/user")["login"]
     if me == got["author"] and action == "return":
-        raise ValueError(OWN)
+        raise Refused("own-return", OWN)
     looked = got["ok"].get(got["head"], [])
     if action == "ok" and me in looked and len(looked) < max(received["needed"], more or 0):
-        raise ValueError(ALREADY)
+        raise Refused("already", ALREADY)
     no = [name for name in applicable if answers.get(name) == "no"]
     if action == "ok" and any(answers.get(name) != "yes" for name in applicable):
-        raise ValueError(NOT_YES)
+        raise Refused("not-yes", NOT_YES)
     if action == "return" and not no:
-        raise ValueError(NO_NO)
+        raise Refused("no-no", NO_NO)
     return no
 
 
 def act(gh, repo: str, clone: str, number: int, action: str, *, reviewed: str = "", reasons: list = (), answers: "dict | None" = None,
         needed: "int | None" = None, checks=None, reviewers=None, kept: "dict | None" = None) -> dict:
-    """Do one of laid.ACTIONS for an issue: {"text": what is said of it, "note": a line for its writer or None}, and for an `ok` that published also
-    {"merge": as issue_intake.publish says it}. `checks`
+    """Do one of laid.ACTIONS for an issue: {"text": what is said of it, "note": a line for its writer or None, "outcome": the action's name,
+    or for an `ok` "published" (its pull request is made) or "more" (OKs are still missing), "said": the parts of the text and the note
+    (handover_screen.SAID)}: a screen words them from `outcome` and `said`; `text` and `note` are the command line's. `checks`
     and `reviewers` are the entry's (issue_receiving.CHECKS, REVIEWERS); `needed` only for `ok`. `answers` is the screen's
     {point: "yes" | "no"} (`_answered`): a dict, empty when nothing is answered; None on the command line, which names the
     reasons itself. `kept` is what `content` keeps: an action that changes the proposal's state (the last OK, a merge, a return,
     a close) drops its entry. ValueError, or GitHubError, for what the kit refuses; `told` puts it in words."""
     if answers is not None and action == "ok" and kept is not None and (number, reviewed) not in kept:
-        raise ValueError(NOT_SEEN)                 # an OK is for what was shown: the entry kept for this commit is what the screen handed out
+        raise Refused("not-seen", NOT_SEEN)                 # an OK is for what was shown: the entry kept for this commit is what the screen handed out
     if answers is not None and action in ("ok", "return"):
         reasons = _answered(gh, repo, clone, number, action, answers, reviewers, kept, reviewed, needed)
     if action == "ok":
         seen = (kept or {}).get((number, reviewed), {}).get("words") if answers is not None else None      # the words this person was shown
         done = issue_intake.publish(gh, repo, number, reviewed, issue_receiving.gate(clone, checks, reviewers), needed, seen)
         if done["pull"] is None:
-            changed = REWORDED.format(who=_names(done["reworded"])) if done["reworded"] else ""
-            return {"text": f"your OK is written; {len(done['looked'])} of {done['needed']} have looked: {_names(done['looked'])}{changed}", "note": None}
+            changed = Said("reworded", REWORDED, who=_names(done["reworded"]), reworded=list(done["reworded"])) if done["reworded"] else None
+            return _reply(Said.joined(Said("ok-more", "your OK is written; {n} of {needed} have looked: {names}", n=len(done["looked"]), needed=done["needed"],
+                                           names=_names(done["looked"]), looked=list(done["looked"])), changed, sep=""), None, "more")
         drop(kept, number)
-        later = {"auto": MERGES_BY_ITSELF, "merged": MERGED_AT_ONCE}.get(done["merge"]) or WAITS.format(why=shown(done.get("why", ""), line=True))
-        return {"text": f"pull request #{done['pull']} {done['url'] or ''}: {later}", "note": None, "merge": done["merge"]}
+        return _reply(Said("published", "pull request #{pull} {url}: " + PUBLISHED, pull=done["pull"], url=done["url"] or ""), None, "published")
     if action == "dismiss":
         if number not in followed(issue_intake.intake_list(gh, repo, closed=False)[0]):
-            raise ValueError(NOT_FOLLOWED.format(number=number))
+            raise Refused("not-followed", NOT_FOLLOWED, number=number)
         issue_intake.close_earlier(gh, repo, number)
         drop(kept, number)
-        return {"text": f"issue #{number} closed: a later send of its sender follows it", "note": None}
+        return _reply(Said("dismissed", "issue #{number} closed: a later send of its sender follows it", number=number), None, action)
     if action == "merge":
         done = issue_intake.merge(gh, repo, number, issue_receiving.declared(clone, reviewers))
         drop(kept, number)
-        return {"text": f"pull request #{done['pull']} merged; the merge commit names those who looked: {_names(done['looked'])}", "note": None}
+        return _reply(Said("merged", "pull request #{pull} merged; the merge commit names those who looked: {names}", pull=done["pull"],
+                           names=_names(done["looked"]), looked=list(done["looked"])), None, action)
     if action in ("return", "close"):
         note = issue_intake.return_proposal(gh, repo, number, list(reasons)) if action == "return" else issue_intake.close_unmerged(gh, repo, number)
         drop(kept, number)
-        return {"text": f"issue #{number} returned" if action == "return" else f"issue #{number}: said that its pull request was closed without merging, and closed", "note": note}
-    raise ValueError(UNKNOWN.format(action=shown(action, line=True), known=", ".join(laid.ACTIONS)))
+        text = (Said("returned", "issue #{number} returned", number=number) if action == "return"
+                else Said("closed", "issue #{number}: said that its pull request was closed without merging, and closed", number=number))
+        return _reply(text, note, action)
+    raise Refused("unknown-action", UNKNOWN, action=shown(action, line=True), known=", ".join(laid.ACTIONS))
+
+
+def _reply(text: Said, note: "Said | None", outcome: str) -> dict:
+    return {"text": str(text), "note": str(note) if note else None, "outcome": outcome, "said": text.parts + (note.parts if note else [])}
 
 
 def told(exc: Exception) -> str:

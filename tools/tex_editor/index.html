@@ -1221,7 +1221,6 @@ async function showCopy(copy) {
 $('btnSubmit').onclick = async () => {
   $('btnSubmit').disabled = true;
   $('modalResult').innerHTML = sendingHtml();
-  whileSending(true);
   try {
     const images = [];
     let smaller = false;
@@ -1237,14 +1236,12 @@ $('btnSubmit').onclick = async () => {
       gid: selected.gid,
       faceCount: changedFaces.size,
       faces: [...changedFaces],   // kept with the copy: the images alone do not say which faces were changed
-      earlier,
       policyVersion: shownPolicy,
       reason: $('prReason').value,
       consentCC0: $('ccAgree').checked,
       images,
     }).catch(unanswered);
-    whileSending(false);
-    submitBlocked = true;   // received: ticking the consent box again cannot send it a second time
+    submitBlocked = true;   // handed over: ticking the consent box again cannot send it a second time
     $('modalResult').innerHTML = sentHtml(res) + (smaller
       ? '<br>' + t('tex.image_fitted') : '');
     for (const a of atlases.values()) a.work = null;
@@ -1255,8 +1252,7 @@ $('btnSubmit').onclick = async () => {
     // Load the building again (after the send the clone is back where it was, so the original textures are shown)
     await openBuilding();
   } catch (e) {
-    whileSending(false);
-    earlierAfter(e);   // a send that did not end as received leaves its copy; the next send names it
+    earlierAfter(e);   // a send the checks stopped leaves its copy; a reload opens on it
     $('modalResult').innerHTML = '<span style="color:var(--danger)">' +
       t('tex.pr_error', { msg: esc(e.message) }) + '</span>';
     if (e.noAnswer) submitBlocked = true;   // the consent box cannot turn Send on again; a newly opened dialog can

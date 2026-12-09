@@ -10,7 +10,7 @@ repository judges it on the issue and writes its result there, as one comment:
 
     <which rows found what, as text that nothing is made of>
 
-That run is the gate. With `success` the city's people look at the proposal and give
+That run is the gate. With `success` the city's staff look at the proposal and give
 their lines (handover_reply.py). With `failure` the run closes the issue as not planned
 (GitHub's reason for an issue that is not taken up), and the proposer proposes again,
 as a new issue. With `error` the run could not finish judging: nothing is closed and
@@ -33,21 +33,21 @@ it says how a proposal stands and decides nothing.
 How a proposal stands is said here once (`stands`), of plain facts that each reader gathers
 its own way (the proposer's side from the issue's comments, the intake from the issue's
 histories): the one owner of the state, with what comes next (handover_app.NEXT_OF). A
-proposal whose checks did not finish (an `error` result; no result, or data not all in,
-after LATE seconds from the issue's creation) is ONE state, `stalled`, with ONE sentence,
+proposal whose checks did not finish (an `error` result; no result after LATE seconds
+from the issue's creation) is ONE state, `stalled`, with ONE sentence,
 NOTHING_FOLLOWS: the way out is that the proposer sends it again.
 
 Compatibility: the mark names the version of this layout. A reader that meets a mark it
 cannot read takes it for a run that did not finish judging (`error`), never for a pass.
 
-The text for people is read by the proposer and by the city's people. Findings come from
+The text for people is read by the proposer and by the city's staff. Findings come from
 the checks and may repeat words of the proposal, so they stand in a code block, where
 GitHub makes nothing of them (no mention, no link, no image), each cut to one short
 line; a line that would be taken for a part of a proposal (image data, or the proposal's
 mark, as handover_issue.py knows them) is not shown.
 
-No network, no git, standard library only. Of this work it reads handover_issue.py, for
-what a part of a proposal is.
+No network, no git, standard library only. Of this work it reads nothing: what a part of
+a proposal is (handover_issue.py), the run says when it writes (`comment`).
 """
 from __future__ import annotations
 
@@ -55,16 +55,14 @@ import calendar
 import re
 import time
 
-from interfaces.handover_issue import MARK_RE, has_image_data
-
 FORMAT = 1
 SUCCESS, FAILURE, ERROR = "success", "failure", "error"      # the names GitHub gives a commit status
 OUTCOMES = {
-    SUCCESS: "The checks judged the commit and found nothing that has to be put right. The city's people look at the proposal next",
+    SUCCESS: "The checks judged the commit and found nothing that has to be put right. The city's staff look at the proposal next",
     FAILURE: "The checks found something that has to be put right. The run closes the issue as not planned; the proposer proposes again",
     ERROR: "The run could not finish judging. Nothing is closed and nothing is decided, and nothing follows by itself: the proposer sends the proposal again",
 }
-LATE = 7200      # seconds after the issue was made: then a result, or the rest of the data, is not coming (the run's own limits are 60 and 5 minutes)
+LATE = 7200      # seconds after the issue was made: then a result is not coming (the run's own limits are 60 and 5 minutes)
 # The one sentence for a proposal whose checks did not finish: in the result, in the intake's refusals, on the city's screen and in the proposer's list.
 NOTHING_FOLLOWS = "Nothing follows by itself: the proposer sends the proposal again."
 NOT_PLANNED = "not_planned"      # GitHub's `state_reason` with which the run closes an issue whose result is `failure`
@@ -80,7 +78,7 @@ ACTIONS_BOT = ("github-actions[bot]", "github-actions")
 
 # The text for people. One sentence per outcome, addressed to nobody in particular; a proposer is told "proposal".
 SAYS = {
-    SUCCESS: "The checks found nothing to put right in this proposal. The city's people look at it next.",
+    SUCCESS: "The checks found nothing to put right in this proposal. The city's staff look at it next.",
     FAILURE: ("The checks found something to put right in this proposal. It is closed and will not be taken up as it is; "
               "put it right and propose again."),
     ERROR: ("The checks could not be finished for this proposal. That says nothing about the proposal. " + NOTHING_FOLLOWS
@@ -92,7 +90,6 @@ MORE = "(and {more} more)"
 NOT_SHOWN = "(not shown here)"
 MAX_LINES = 20      # findings shown of each kind, at most
 LINE = 300          # characters of one finding, at most
-TITLE_LIMIT = 256   # GitHub: characters in the title of an issue or a pull request
 
 # What `read` and `result` give. "text" is the text for people; "why" is empty for a result this reader can read,
 # and says what it does not know otherwise ("version", "content"), with the outcome `error` and no commit.
@@ -130,50 +127,46 @@ def inert(text: str) -> str:
     """A stranger's text, several lines of it, as Markdown that GitHub makes nothing of: in a fenced code block, whose fence is longer than
     any run of backticks inside the text, so that nothing in the text can end it. No mention, reference, link, image or HTML is made of what
     stands in it, and it stays readable as written. The one owner, with `_plain` (a finding, one short line), of making a stranger's words
-    inert: the pull request's text and title are made with it (handover_pull_request)."""
+    inert: the pull request's text and title are made with it (issue_intake)."""
     body = _CONTROL.sub(" ", str(text or "").replace("\r\n", "\n").replace("\r", "\n")).strip("\n")
     fence = "`" * max(3, max((len(run) for run in _FENCE.findall(body)), default=0) + 1)
     return f"{fence}\n{body}\n{fence}"
 
 
-def inert_line(text: str) -> str:
+def inert_line(text: str, limit: int) -> str:
     """A stranger's title as one line GitHub makes nothing of: `_plain`'s line, in a code span when it holds what GitHub would act on (an @, a
-    #, a link, a bracket or a tag); a title without such a thing stays as it is. At most TITLE_LIMIT characters, the span's included."""
-    line = _plain(text, TITLE_LIMIT)
-    return f"`{_plain(text, TITLE_LIMIT - 2)}`" if re.search(r"[@#<>\[\]&]|://|www\.", line) else line      # the span's two backticks stay within the title's limit
+    #, a link, a bracket or a tag); a title without such a thing stays as it is. At most `limit` characters, the span's included."""
+    line = _plain(text, limit)
+    return f"`{_plain(text, limit - 2)}`" if re.search(r"[@#<>\[\]&]|://|www\.", line) else line      # the span's two backticks stay within the title's limit
 
 
-def _of_a_proposal(text: str) -> bool:
-    """Whether a text would be taken for a part of a proposal: image data, or the proposal's mark."""
-    return has_image_data(text) or bool(MARK_RE.search(text))
-
-
-def _lines(found: list, refusing: bool) -> list:
+def _lines(found: list, refusing: bool, of_a_proposal) -> list:
     """The rows that refuse, or those that only note, each finding as `row: finding`."""
     lines = []
     for row, refuses, findings in found:
         if bool(refuses) is refusing:
             for finding in findings or [""]:
                 whole = f"{row}: {finding}" if finding else str(row)
-                lines.append(NOT_SHOWN if _of_a_proposal(whole) or _of_a_proposal(_plain(whole)) else _plain(whole))      # as given, and as cut
+                lines.append(NOT_SHOWN if of_a_proposal(whole) or of_a_proposal(_plain(whole)) else _plain(whole))      # as given, and as cut
     return lines[:MAX_LINES] + [MORE.format(more=len(lines) - MAX_LINES)] * (len(lines) > MAX_LINES)
 
 
-def comment(head: str, base: str, found: "list | None") -> str:
+def comment(head: str, base: str, found: "list | None", of_a_proposal) -> str:
     """The result as the run writes it on the issue. `head` is the commit judged and `base`
     the commit of the city's main it was judged against, both as full ids. `found` is what
     the checks said, [(row, whether it refuses, its findings)], and None when the run could
     not finish judging. The outcome follows from it and is not handed in: a row that
-    refuses makes a `failure`, none a `success`, None an `error`."""
+    refuses makes a `failure`, none a `success`, None an `error`. `of_a_proposal` says
+    whether a text would be taken for a part of a proposal; the caller hands it in."""
     if not (_COMMIT.fullmatch(head or "") and _COMMIT.fullmatch(base or "")):
         raise ValueError("a result names the commit judged and the main it was judged against, each by its full id")
     outcome = ERROR if found is None else FAILURE if any(refuses for _, refuses, _ in found) else SUCCESS
     parts = [SAYS[outcome]]
     for lead, refusing in ((FOUND, True), (NOTED, False)):
-        lines = _lines(found or [], refusing)
+        lines = _lines(found or [], refusing, of_a_proposal)
         if lines:
             parts.append(lead + "\n\n```text\n" + "\n".join(lines) + "\n```")
-    if _of_a_proposal("\n\n".join(parts)):                  # lines that are harmless one by one, and not together
+    if of_a_proposal("\n\n".join(parts)):                  # lines that are harmless one by one, and not together
         parts = [SAYS[outcome], FOUND + " " + NOT_SHOWN] if outcome == FAILURE else [SAYS[outcome]]
     return MARK.format(format=FORMAT, outcome=outcome, head=head, base=base) + "\n" + "\n\n".join(parts) + "\n"
 
@@ -222,12 +215,12 @@ def passed(got: "dict | None") -> "str | None":
     return got["head"] if got and got["outcome"] == SUCCESS else None
 
 
-def stands(*, pull: "str | None" = None, returned: bool = False, unfinished: bool = False, outcome: "str | None" = None,
-           created: str = "", now: "float | None" = None) -> str:
+def stands(*, pull: "str | None" = None, returned: bool = False, outcome: "str | None" = None, created: str = "", now: "float | None" = None) -> str:
     """How a proposal stands, as a name of interface A's STATUSES (handover_app), of what GitHub holds: the state of the pull request
-    made for it (OPEN, MERGED, CLOSED; None without one), whether the city's people handed it back, whether its data is not all in,
+    made for it (OPEN, MERGED, CLOSED; None without one), whether the city's staff handed it back,
     the outcome of the newest result that counts (SUCCESS, FAILURE, ERROR; None for no result) and the time the issue was made
-    (GitHub's `2026-11-29T10:00:00Z`; empty when unknown, which is never late). `now` is the time of the reader, in seconds."""
+    (GitHub's `2026-11-29T10:00:00Z`; empty when unknown, which is never late). `now` is the time of the reader, in seconds. Only a whole proposal stands in any way: an issue whose data is
+    not all there is none (handover_issue.parse), and its readers leave it out before they ask."""
     if pull:
         return {"OPEN": "public", "MERGED": "merged"}.get(pull, "closed")
     if returned:
@@ -236,8 +229,6 @@ def stands(*, pull: "str | None" = None, returned: bool = False, unfinished: boo
         late = (time.time() if now is None else now) - calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ")) > LATE
     except ValueError:                  # no time, or one that cannot be read: never late
         late = False
-    if unfinished:
-        return "stalled" if late else "sending"
     if outcome == FAILURE:
         return "failed"
     return {SUCCESS: "screening", ERROR: "stalled"}.get(outcome) or ("stalled" if late else "checking")
